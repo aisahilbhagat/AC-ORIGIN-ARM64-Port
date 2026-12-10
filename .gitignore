@@ -1,0 +1,30 @@
+﻿# Toolchains & local virtual environment
+tools/
+.venv/
+__pycache__/
+*.pyc
+
+# Compiled binaries & build artifacts
+work/stub_build/
+work/ghidra_import.log
+*.exe
+*.dll
+*.obj
+*.o
+*.a
+
+# Files exceeding GitHub's 100 MB limit (reproducible via phase1/scripts/ or attach to a GitHub Release)
+phase1/output/unwind_tables.json
+phase1/output/batches/batch_03_engine_core.json
+
+# Ghidra binary project & scratch validation outputs
+work/ghidra_proj/
+work/cfg_validate/
+work/cfg_validate20k/
+work/*.log
+
+# Ghidra binary project & scratch validation outputs
+work/ghidra_proj/
+work/cfg_validate/
+work/cfg_validate20k/
+work/*.log

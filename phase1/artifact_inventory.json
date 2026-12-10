@@ -1,0 +1,199 @@
+{
+ "schema": "ac-origins-phase1-artifact-inventory-v1",
+ "generated_utc": "2026-12-10T16:58:00Z",
+ "root": "F:\\AC-ORIGIN\\phase1",
+ "file_count": 38,
+ "total_bytes": 302136179,
+ "files": [
+  {
+   "path": "output/iat_classification.json",
+   "bytes": 957448,
+   "sha256": "0ad8427d4772fe1bd08dd23c012df8e2595ff1255332b0e858aab927192d4f5d"
+  },
+  {
+   "path": "output/pe_manifest.json",
+   "bytes": 337954,
+   "sha256": "aecd953ec70f9d6e6be07f416275123a99b39a9875c4336c67c7307fca14135a"
+  },
+  {
+   "path": "output/rtti_classes.json",
+   "bytes": 1881975,
+   "sha256": "bc239108d7e603e9424fff537faea2c6df5ef53d8199440501c2fb8f50011d4b"
+  },
+  {
+   "path": "output/unwind_tables.json",
+   "bytes": 127522929,
+   "sha256": "08185236a590e8911367af77f39fa280fdd4d9439d5d0f86987fbdfc0bff3378"
+  },
+  {
+   "path": "output/batches/batch_01_math_simd.json",
+   "bytes": 11587548,
+   "sha256": "bbc115754e2a31e338ca4f47a44e1c6aac07a1f85124136594b7de31b755aefd"
+  },
+  {
+   "path": "output/batches/batch_02_crt_runtime.json",
+   "bytes": 12575,
+   "sha256": "6424475d90de3197cd36930715190c2858e68b3d797b010eb5a45568f07c95b5"
+  },
+  {
+   "path": "output/batches/batch_03_engine_core.json",
+   "bytes": 157908364,
+   "sha256": "361b26bcb4ed50fcf38744936d60031926b0ed73a4e93a2beb352324b8af2317"
+  },
+  {
+   "path": "output/batches/batch_04_physics_animation.json",
+   "bytes": 677064,
+   "sha256": "b39c1f9a3c49b1778ae61b067dd4bb026447256d190aa5cc7a9d1312b7be370d"
+  },
+  {
+   "path": "output/batches/batch_05_audio.json",
+   "bytes": 62278,
+   "sha256": "b0dc58d42b46c11632e0c067f34e62aa5e1407b2bcba50584c355a6492f67dee"
+  },
+  {
+   "path": "output/batches/batch_06_platform_online_io.json",
+   "bytes": 614550,
+   "sha256": "8acd30f9d1000aae72988312de9f98bafa6ca2c4398a4d07397640fa8c4352c6"
+  },
+  {
+   "path": "output/batches/batch_07_d3d11_render_frontend.json",
+   "bytes": 383919,
+   "sha256": "692c796cb036284d2234243b495da02c9d2470d8ddea5ef12438ddd3e97080af"
+  },
+  {
+   "path": "output/batches/batch_manifest.json",
+   "bytes": 6088,
+   "sha256": "2960c8ca0abdea24703519e065d817c4a80910d99485aaa70f858b81eb11e40f"
+  },
+  {
+   "path": "stubs/CMakeLists.txt",
+   "bytes": 1218,
+   "sha256": "1aa281aa8bfaa2af909dbf771feb4b28c4e532781d0f2a5f49cb9cb08bb83335"
+  },
+  {
+   "path": "stubs/README.md",
+   "bytes": 1683,
+   "sha256": "5a2c13ee6a6628fb2bbd5b935558ce2291a0e511f9e6cbc04d8b2d68fc470f57"
+  },
+  {
+   "path": "stubs/phase1_stubs.hpp",
+   "bytes": 408,
+   "sha256": "af5f3ce986c7d611d1c4287702548803b0d415a9c7f6cb389900a863ca223004"
+  },
+  {
+   "path": "stubs/online_and_platform/IPHLPAPI.cpp",
+   "bytes": 397,
+   "sha256": "6d4b8ce0f913dfa009511469c71045a1123ecb93c94c0a4c43581feaddfe5e2f"
+  },
+  {
+   "path": "stubs/online_and_platform/IPHLPAPI.def",
+   "bytes": 103,
+   "sha256": "16f7a678460871190637c4e2059ac104be84954ce43a2ea371712d36e05fc0e2"
+  },
+  {
+   "path": "stubs/online_and_platform/IPHLPAPI.hpp",
+   "bytes": 1014,
+   "sha256": "46afa03d32dc352ac5d1b256e85fa4964b18556a97407495df26555d74d7b27d"
+  },
+  {
+   "path": "stubs/online_and_platform/WS2_32.cpp",
+   "bytes": 3100,
+   "sha256": "95a3eb151d2980118b4803d50ca69c607e3b7da967b004c643a766572d1b30a8"
+  },
+  {
+   "path": "stubs/online_and_platform/WS2_32.def",
+   "bytes": 622,
+   "sha256": "cca24f68930f371a6d310349174e917f3780829222d5870e807ecfa5c69f7c6b"
+  },
+  {
+   "path": "stubs/online_and_platform/WS2_32.hpp",
+   "bytes": 5975,
+   "sha256": "715746d4d7869d72980e7e220a73d618dc3c57c0777b3f4c551b13e600474be4"
+  },
+  {
+   "path": "stubs/online_and_platform/steam_api64.cpp",
+   "bytes": 935,
+   "sha256": "47b4c3db838cbc70b24b3affa10d532f532da868b7cbcb7a910ae9845ae4b9b4"
+  },
+  {
+   "path": "stubs/online_and_platform/steam_api64.def",
+   "bytes": 305,
+   "sha256": "2ad71de7debf8ae542f0e5d041979835b4a1460e86045ead30cd0304bb144e67"
+  },
+  {
+   "path": "stubs/online_and_platform/steam_api64.hpp",
+   "bytes": 1953,
+   "sha256": "7ba11d1394332b540eb1f95980402d157803a954977e2881a0f65950491f2e6b"
+  },
+  {
+   "path": "stubs/online_and_platform/uplay_r1_loader64.cpp",
+   "bytes": 3828,
+   "sha256": "e8cab6df7e1f2f4714d06dc688c3e4bf9416765bad6d7e2d92349ebe554937be"
+  },
+  {
+   "path": "stubs/online_and_platform/uplay_r1_loader64.def",
+   "bytes": 1238,
+   "sha256": "0e7faff91cc0f1b72d157be5c8a68f41a85a4d78dd56e2d2d114248419d557d5"
+  },
+  {
+   "path": "stubs/online_and_platform/uplay_r1_loader64.hpp",
+   "bytes": 7174,
+   "sha256": "d22c7d63f985b18cebe21f111f6ea827496e5979eb1e9aafd74bf1bef1870665"
+  },
+  {
+   "path": "stubs/vendor_extensions/GFSDK_Aftermath_Lib_x64.cpp",
+   "bytes": 670,
+   "sha256": "704fbc432dc540dd8f7ab535f3c5ce5b8e9e45a37620ab26dbc506f992e52a5e"
+  },
+  {
+   "path": "stubs/vendor_extensions/GFSDK_Aftermath_Lib_x64.def",
+   "bytes": 264,
+   "sha256": "307b5e1b7654c6b7b00aa353a1033d07d2b1a1dd325fc0ceeb3d2b8b49e6f6fb"
+  },
+  {
+   "path": "stubs/vendor_extensions/GFSDK_Aftermath_Lib_x64.hpp",
+   "bytes": 1458,
+   "sha256": "0e83f08584723818a2672621dfbe0a181db6fc947b2febf449becca9588e24f2"
+  },
+  {
+   "path": "stubs/vendor_extensions/Tobii_GameIntegration.cpp",
+   "bytes": 1226,
+   "sha256": "e2054adb81e1dc37c35f07bf4116986eccf7a63235cfe647c2cd4397e7103090"
+  },
+  {
+   "path": "stubs/vendor_extensions/Tobii_GameIntegration.def",
+   "bytes": 431,
+   "sha256": "a4b8eb593eedf7220d2fa12786071161306654ae72f9960b90286e446db1c20c"
+  },
+  {
+   "path": "stubs/vendor_extensions/Tobii_GameIntegration.hpp",
+   "bytes": 2668,
+   "sha256": "6c489659aeed1c6254d26809d5ceb791db11122427c7d1917668109fa5933ecc"
+  },
+  {
+   "path": "scripts/cfg_scan.py",
+   "bytes": 37585,
+   "sha256": "bf1a2b165b6820ac149bce0c68d54242c72727f2e38bc6426ab35dd93073af90"
+  },
+  {
+   "path": "scripts/common.py",
+   "bytes": 22412,
+   "sha256": "9dd4471c4592f1ef621571cb5aa08e6d73838427e353471706907ce444d165cc"
+  },
+  {
+   "path": "scripts/pe_scan.py",
+   "bytes": 30497,
+   "sha256": "a4912498ccea436deb50b6fdc3bf5c9ab1b6635f88c4bda274c4e18e2bcafb13"
+  },
+  {
+   "path": "scripts/rtti_scan.py",
+   "bytes": 16612,
+   "sha256": "3a4aaa8ec56583434213c9c497b5f03d5662eab74ac77125825e15d9977f3d1e"
+  },
+  {
+   "path": "scripts/unwind_scan.py",
+   "bytes": 39711,
+   "sha256": "f3af83babb28e31eff06afe5d0369417bf31badbac3153fc3d193b63648250c4"
+  }
+ ]
+}

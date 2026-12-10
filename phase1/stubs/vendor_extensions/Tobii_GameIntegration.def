@@ -1,0 +1,16 @@
+LIBRARY Tobii.GameIntegration.dll
+EXPORTS
+  GetInfiniteScreenAngles
+  GetNewGazePoints
+  GetNewHeadPoses
+  GetUpdateRate
+  GetUserPresence
+  IsConnected
+  SetWindow
+  Start
+  Stop
+  TimeSinceLastGazePacket
+  Update
+  UpdateInfiniteScreenSettings
+  UpdateInteraction
+  "??0InfiniteScreenSettings@GameIntegration@Tobii@@QEAA@XZ"=REA_STUB_Tobii_GameIntegration___0InfiniteScreenSettings_GameIntegration_Tobii__QEAA_XZ

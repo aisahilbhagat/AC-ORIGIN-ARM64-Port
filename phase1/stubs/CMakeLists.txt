@@ -1,0 +1,24 @@
+cmake_minimum_required(VERSION 3.20)
+project(rea_phase1_stubs LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_library(rea_stub_GFSDK_Aftermath_Lib_x64_dll STATIC vendor_extensions/GFSDK_Aftermath_Lib_x64.cpp)
+target_include_directories(rea_stub_GFSDK_Aftermath_Lib_x64_dll PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(rea_stub_IPHLPAPI_DLL STATIC online_and_platform/IPHLPAPI.cpp)
+target_include_directories(rea_stub_IPHLPAPI_DLL PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(rea_stub_Tobii_GameIntegration_dll STATIC vendor_extensions/Tobii_GameIntegration.cpp)
+target_include_directories(rea_stub_Tobii_GameIntegration_dll PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(rea_stub_WS2_32_dll STATIC online_and_platform/WS2_32.cpp)
+target_include_directories(rea_stub_WS2_32_dll PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(rea_stub_steam_api64_dll STATIC online_and_platform/steam_api64.cpp)
+target_include_directories(rea_stub_steam_api64_dll PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(rea_stub_uplay_r1_loader64_dll STATIC online_and_platform/uplay_r1_loader64.cpp)
+target_include_directories(rea_stub_uplay_r1_loader64_dll PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
