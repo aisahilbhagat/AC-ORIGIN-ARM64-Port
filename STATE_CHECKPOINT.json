@@ -1,0 +1,340 @@
+{
+  "schema": "ac-origins-port-state-checkpoint-v1",
+  "generated_utc": "2026-12-10T17:04:36Z",
+  "project": "Assassin's Creed Origins x86-64 (AnvilNext 2.0) -> ARM64 Android arm64-v8a C++20 AOT port",
+  "phase": "PHASE_1_STATIC_DECOMPOSITION",
+  "phase_status": "complete_verified",
+  "phase_2_started": false,
+  "gate": "Do not begin Phase 2 lifting until this checkpoint and PHASE1_EVIDENCE_REPORT.md are reviewed. All Phase 1 artifacts exist and pass integrity checks.",
+  "target": {
+    "game_dir": "E:\\Assassins-Creed-Origin-SteamRIP.com\\Assassins Creed Origins",
+    "main_binary": "ACOrigins.exe",
+    "sha256": "6ecbeba0de33daae0f51bd78c695f85988d30326e7e7bcfc0e965871cf0c4b65",
+    "size_bytes": 79880192,
+    "image_base": "0x140000000",
+    "size_of_image": "0x5761000",
+    "entry_rva": "0x3244dfc",
+    "machine": "AMD64",
+    "subsystem": "WINDOWS_GUI",
+    "text": {
+      "rva": "0x1000",
+      "size": "0x3491000"
+    },
+    "pdata": {
+      "rva": "0x52ab000",
+      "virtual_size": "0x321a00",
+      "records": 273579
+    },
+    "read_only": true
+  },
+  "toolchain": {
+    "python_venv": "F:\\AC-ORIGIN\\tools\\.venv",
+    "python_packages": {
+      "lief": "installed",
+      "pefile": "2024.8.26",
+      "capstone": "5.0.7",
+      "networkx": "installed",
+      "numpy": "installed"
+    },
+    "rea": {
+      "package": "rea-agents",
+      "version": "7.1.0",
+      "mcp_protocol": "2025-11-25",
+      "catalog": "285 tools / 6 prompts",
+      "mcp_doctor": "healthy"
+    },
+    "ghidra": {
+      "version": "12.2",
+      "install_dir": "F:\\AC-ORIGIN\\tools\\ghidra\\ghidra_12.2_PUBLIC",
+      "project": "F:\\AC-ORIGIN\\work\\ghidra_proj\\ACPhase1",
+      "import_mode": "-noanalysis (cross-check only)"
+    },
+    "jdk": "F:\\AC-ORIGIN\\tools\\jdk25\\jdk-25.0.5.1+2 (Temurin 25.0.5.1+2 LTS)",
+    "gcc": "F:\\AC-ORIGIN\\tools\\w64devkit\\w64devkit (GCC 16.2, x86-64 MinGW)"
+  },
+  "rea_registration": {
+    "client": "opencode",
+    "config_path": "C:\\Users\\sahil\\.config\\opencode\\opencode.json",
+    "state": "aligned",
+    "command_identity": "owned",
+    "provider": "ghidra",
+    "provider_version": "12.2",
+    "provider_available": true,
+    "registration_environment": {
+      "GHIDRA_INSTALL_DIR": "F:\\AC-ORIGIN\\tools\\ghidra\\ghidra_12.2_PUBLIC",
+      "JAVA_HOME": "F:\\AC-ORIGIN\\tools\\jdk25\\jdk-25.0.5.1+2"
+    },
+    "skill": {
+      "path": "C:\\Users\\sahil\\.agents\\skills\\reverse-engineer-anything",
+      "version": "63",
+      "tool_count": 285,
+      "state": "aligned"
+    },
+    "mcp_tools_live_in_session": true,
+    "restart_required": false,
+    "note": "REA MCP registration was applied and the tool catalog refreshed in-session. No session reload was required. A future session will load the registration from opencode.json automatically. The setup doctor reports healthy=true with environment_healthy=false; the latter reflects optional IDA/JADX/Kuna providers not being configured, not a Ghidra problem. The Ghidra provider is configured and available."
+  },
+  "artifacts": {
+    "root": "F:\\AC-ORIGIN\\phase1",
+    "inventory": "F:\\AC-ORIGIN\\phase1\\artifact_inventory.json",
+    "evidence_report": {
+      "path": "F:\\AC-ORIGIN\\phase1\\PHASE1_EVIDENCE_REPORT.md",
+      "bytes": 29177,
+      "sha256": "1aa7d9048b979dd2ea91c0d08b6f76da7aec2cadcf43b3a6632e4400f5823b09"
+    },
+    "outputs": [
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\pe_manifest.json",
+        "bytes": 337954,
+        "sha256": "aecd953ec70f9d6e6be07f416275123a99b39a9875c4336c67c7307fca14135a"
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\iat_classification.json",
+        "bytes": 957448,
+        "sha256": "0ad8427d4772fe1bd08dd23c012df8e2595ff1255332b0e858aab927192d4f5d"
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\unwind_tables.json",
+        "bytes": 127522929,
+        "sha256": "08185236a590e8911367af77f39fa280fdd4d9439d5d0f86987fbdfc0bff3378"
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\rtti_classes.json",
+        "bytes": 1881975,
+        "sha256": "bc239108d7e603e9424fff537faea2c6df5ef53d8199440501c2fb8f50011d4b"
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\batches\\batch_manifest.json",
+        "bytes": 6088,
+        "sha256": "2960c8ca0abdea24703519e065d817c4a80910d99485aaa70f858b81eb11e40f"
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\batches\\batch_01_math_simd.json",
+        "bytes": 11587548,
+        "sha256": "bbc115754e2a31e338ca4f47a44e1c6aac07a1f85124136594b7de31b755aefd",
+        "functions": 17964
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\batches\\batch_02_crt_runtime.json",
+        "bytes": 12575,
+        "sha256": "6424475d90de3197cd36930715190c2858e68b3d797b010eb5a45568f07c95b5",
+        "functions": 14
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\batches\\batch_03_engine_core.json",
+        "bytes": 157908364,
+        "sha256": "361b26bcb4ed50fcf38744936d60031926b0ed73a4e93a2beb352324b8af2317",
+        "functions": 253492
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\batches\\batch_04_physics_animation.json",
+        "bytes": 677064,
+        "sha256": "b39c1f9a3c49b1778ae61b067dd4bb026447256d190aa5cc7a9d1312b7be370d",
+        "functions": 831
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\batches\\batch_05_audio.json",
+        "bytes": 62278,
+        "sha256": "b0dc58d42b46c11632e0c067f34e62aa5e1407b2bcba50584c355a6492f67dee",
+        "functions": 75
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\batches\\batch_06_platform_online_io.json",
+        "bytes": 614550,
+        "sha256": "8acd30f9d1000aae72988312de9f98bafa6ca2c4398a4d07397640fa8c4352c6",
+        "functions": 685
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\phase1\\output\\batches\\batch_07_d3d11_render_frontend.json",
+        "bytes": 383919,
+        "sha256": "692c796cb036284d2234243b495da02c9d2470d8ddea5ef12438ddd3e97080af",
+        "functions": 506
+      }
+    ],
+    "stubs_root": "F:\\AC-ORIGIN\\phase1\\stubs",
+    "stub_dlls": [
+      {
+        "path": "F:\\AC-ORIGIN\\work\\stub_build\\dist\\GFSDK_Aftermath_Lib.x64.dll",
+        "sha256": "cd614915e61856945bdb3fcba21785f9fd586005045c23ce65cede0091ab6b41",
+        "exports": 6
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\work\\stub_build\\dist\\Tobii.GameIntegration.dll",
+        "sha256": "809faa2707432ec3b1e642cf6f93ee2f781fadf696cec2c6488dcaf1036cf4fe",
+        "exports": 14
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\work\\stub_build\\dist\\IPHLPAPI.dll",
+        "sha256": "e788b33aa23fdd88e906902067ac150ca55a4e52066fea77b67a7769ba408898",
+        "exports": 4
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\work\\stub_build\\dist\\WS2_32.dll",
+        "sha256": "d79f58eb030e19b389ce9427501672deda0dd70a524639ac0b5d5771c91b20de",
+        "exports": 43
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\work\\stub_build\\dist\\steam_api64.dll",
+        "sha256": "7e7cb0ddbf2189f1532270b1ad987d50918365f51e6a6667d566b0c2428ce55d",
+        "exports": 10
+      },
+      {
+        "path": "F:\\AC-ORIGIN\\work\\stub_build\\dist\\uplay_r1_loader64.dll",
+        "sha256": "f7b6681001cc13f88a17782a9f1f29645b970e0ca31e5530243f8a6cca200663",
+        "exports": 45
+      }
+    ]
+  },
+  "results": {
+    "pe_iat": {
+      "modules": 11,
+      "imports_total": 1658,
+      "main_exe_imports": 562,
+      "delay_imports_total": 18,
+      "buckets": {
+        "WIN32_CORE_OS": 1480,
+        "GRAPHICS_AND_AUDIO": 44,
+        "ONLINE_AND_PLATFORM": 114,
+        "VENDOR_EXTENSIONS": 20
+      },
+      "stub_rows": 134,
+      "unique_stub_symbols": 122,
+      "stub_export_coverage": "134/134 rows, 122/122 unique symbols, 0 missing, 0 extra"
+    },
+    "unwind_eh": {
+      "pdata_records": 273579,
+      "valid_functions": 273567,
+      "zero_length": 10,
+      "invalid_ranges": 2,
+      "chained": 105710,
+      "unique_unwind_infos": 127395,
+      "unique_funcinfos": 551,
+      "overlapping_ranges": 322,
+      "handler_census": {
+        "__CxxFrameHandler3": 832,
+        "__GSHandlerCheck": 822,
+        "__C_specific_handler": 88,
+        "__GSHandlerCheck_EH": 67,
+        "unknown_0xAC47510": 2
+      },
+      "try_blocks": 348,
+      "typed_catches": 1,
+      "typed_catch": ".?AVValueTypeMismatch@NameValuePairs@CryptoPP@@",
+      "out_of_image_catch_handlers": 11
+    },
+    "rtti": {
+      "classes": 839,
+      "vtables": 889,
+      "col_references": 889,
+      "base_class_entries": 2873,
+      "virtual_method_slots": 7019,
+      "method_slots_mapped_to_pdata": 3082,
+      "multiple_inheritance_vtables": 106,
+      "classes_with_multiple_vtables": 43,
+      "havok_related_classes": 664,
+      "cryptopp_related_classes": 42
+    },
+    "cfg": {
+      "functions": 273567,
+      "instructions": 11283796,
+      "instruction_bytes": 45843608,
+      "calls": 585391,
+      "switch_tables": 857,
+      "functions_with_switch_tables": 747,
+      "switch_kinds": {
+        "relative_image_i32": 841,
+        "absolute_qword": 16
+      },
+      "embedded_table_functions": 471,
+      "invalid_byte_functions": 347,
+      "simd_functions": 50543,
+      "avx_functions": 20,
+      "x87_functions": 49,
+      "atomic_functions": 15005,
+      "scc_count": 273428,
+      "scc_edges": 409850,
+      "largest_scc": 26,
+      "elapsed_seconds": 619
+    },
+    "batches": {
+      "total_functions": 273567,
+      "batch_01_math_simd": 17964,
+      "batch_02_crt_runtime": 14,
+      "batch_03_engine_core": 253492,
+      "batch_04_physics_animation": 831,
+      "batch_05_audio": 75,
+      "batch_06_platform_online_io": 685,
+      "batch_07_d3d11_render_frontend": 506
+    }
+  },
+  "verification": {
+    "batch_integrity": {
+      "command": "F:\\AC-ORIGIN\\tools\\.venv\\Scripts\\python.exe F:\\AC-ORIGIN\\work\\verify_batches.py",
+      "errors": 0,
+      "functions": "273567/273567",
+      "duplicates": 0,
+      "missing": 0,
+      "extra": 0,
+      "manifest_totals_match": true,
+      "switch_tables_inside_image_or_text_targets_valid": true,
+      "note": "The 16 absolute_qword tables live outside .text (in .data); their entries are .text VA targets and are validated separately."
+    },
+    "stub_exports": {
+      "command": "F:\\AC-ORIGIN\\tools\\.venv\\Scripts\\python.exe F:\\AC-ORIGIN\\work\\verify_stub_exports.py",
+      "result": "PASS",
+      "missing": 0,
+      "extra": 0
+    },
+    "stub_build": {
+      "build_system": "CMake + Ninja",
+      "compiler": "MinGW GCC 16.2 (x86-64 host only)",
+      "static_libs": 6,
+      "dlls": 6,
+      "status": "clean build and link"
+    },
+    "artifact_inventory": {
+      "command": "F:\\AC-ORIGIN\\tools\\.venv\\Scripts\\python.exe F:\\AC-ORIGIN\\work\\verify_inventory.py",
+      "files": 38,
+      "bytes": 302136179,
+      "hash_mismatches": 0,
+      "result": "PASS"
+    },
+    "ghidra_cross_check": {
+      "script": "F:\\AC-ORIGIN\\work\\ghidra_scripts\\PePhase1Check.java",
+      "image_base": "0x140000000",
+      "language": "x86:LE:64:default",
+      "blocks": 10,
+      "pdata_row0": {
+        "begin": "0x1000",
+        "end": "0x21d0",
+        "unwind": "0x3bae74c"
+      },
+      "rtti_col": "0x3934e18",
+      "rtti_td": "0x478cda0",
+      "rtti_td_name": ".?AVValueTypeMismatch@NameValuePairs@CryptoPP@@",
+      "rtti_checks": "col_ptr=true self=true td=true",
+      "switch_table": "0x7f4f38",
+      "switch_first_entry": "0x7efecf",
+      "switch_decode": "MOV EDX,[R14+RCX*4+0x7f4f38]; ADD RDX,R14; JMP RDX",
+      "external_symbols": 562
+    }
+  },
+  "known_limitations": [
+    "The image is stripped (272 exports only); batch domains are evidence-scored heuristics. 253,492/273,567 functions (92.7%) fall back to batch_03_engine_core.",
+    "Indirect and virtual calls are not CFG edges; cross-batch dependency counts therefore undercount virtual dispatch.",
+    "Batch files are domain partitions; lift_order is SCC-topological inside each file. Mutual cross-batch edges exist, so Phase 2 must use extern declarations instead of assuming batch-number order.",
+    "Two corrupt .pdata ranges and 10 zero-length records are excluded from lifting; 5 UNWIND_INFO records have corrupted prolog/code-offset bytes and are flagged poisoned.",
+    "108 EH IP-map entries and 11 catch handlers use out-of-image RVAs (stale absolute addresses from an older 0x0A000000 image base); preserved verbatim, not normalized.",
+    "3,937 RTTI virtual method slots are not in .pdata (leaf thunks/adjustors) and must be lifted from raw .text.",
+    "No ARM64 NDK/Clang cross-build has been attempted yet; stubs are only verified on the x86-64 MinGW host.",
+    "GRAPHICS_AND_AUDIO imports are classified but not stubbed in Phase 1 (Phase 4 DXVK/Vulkan scope).",
+    "No runtime execution, emulation, or behavioral equivalence testing was performed."
+  ],
+  "next_actions": [
+    "Review PHASE1_EVIDENCE_REPORT.md and the artifact inventory.",
+    "Freeze Phase 1 artifacts and open Phase 2 against batch_01_math_simd.json first, then batch_02_crt_runtime.json and the batch_03_engine_core.json bulk.",
+    "In Phase 2, emit extern declarations for cross-batch and unresolved import callees; do not reorder SCCs.",
+    "Provision an Android NDK r27+ toolchain and re-verify the C++20 stub ABI on arm64-v8a before lifting the first batch.",
+    "Optionally attach REA MCP to the existing Ghidra project for per-function decompilation checks during lifting."
+  ]
+}
