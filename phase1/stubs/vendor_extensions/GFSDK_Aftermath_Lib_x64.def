@@ -1,0 +1,8 @@
+LIBRARY GFSDK_Aftermath_Lib.x64.dll
+EXPORTS
+  GFSDK_Aftermath_DX11_CreateContextHandle
+  GFSDK_Aftermath_DX11_Initialize
+  GFSDK_Aftermath_GetData
+  GFSDK_Aftermath_GetDeviceStatus
+  GFSDK_Aftermath_GetPageFaultInformation
+  GFSDK_Aftermath_SetEventMarker

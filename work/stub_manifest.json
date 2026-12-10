@@ -1,0 +1,64 @@
+{
+  "modules": [
+    {
+      "module": "GFSDK_Aftermath_Lib.x64.dll",
+      "bucket": "VENDOR_EXTENSIONS",
+      "header": "vendor_extensions/GFSDK_Aftermath_Lib_x64.hpp",
+      "source": "vendor_extensions/GFSDK_Aftermath_Lib_x64.cpp",
+      "def": "vendor_extensions/GFSDK_Aftermath_Lib_x64.def",
+      "symbols": 6,
+      "c_symbols": 6,
+      "mangled_symbols": 0
+    },
+    {
+      "module": "IPHLPAPI.DLL",
+      "bucket": "ONLINE_AND_PLATFORM",
+      "header": "online_and_platform/IPHLPAPI.hpp",
+      "source": "online_and_platform/IPHLPAPI.cpp",
+      "def": "online_and_platform/IPHLPAPI.def",
+      "symbols": 4,
+      "c_symbols": 4,
+      "mangled_symbols": 0
+    },
+    {
+      "module": "Tobii.GameIntegration.dll",
+      "bucket": "VENDOR_EXTENSIONS",
+      "header": "vendor_extensions/Tobii_GameIntegration.hpp",
+      "source": "vendor_extensions/Tobii_GameIntegration.cpp",
+      "def": "vendor_extensions/Tobii_GameIntegration.def",
+      "symbols": 14,
+      "c_symbols": 13,
+      "mangled_symbols": 1
+    },
+    {
+      "module": "WS2_32.dll",
+      "bucket": "ONLINE_AND_PLATFORM",
+      "header": "online_and_platform/WS2_32.hpp",
+      "source": "online_and_platform/WS2_32.cpp",
+      "def": "online_and_platform/WS2_32.def",
+      "symbols": 43,
+      "c_symbols": 43,
+      "mangled_symbols": 0
+    },
+    {
+      "module": "steam_api64.dll",
+      "bucket": "ONLINE_AND_PLATFORM",
+      "header": "online_and_platform/steam_api64.hpp",
+      "source": "online_and_platform/steam_api64.cpp",
+      "def": "online_and_platform/steam_api64.def",
+      "symbols": 10,
+      "c_symbols": 10,
+      "mangled_symbols": 0
+    },
+    {
+      "module": "uplay_r1_loader64.dll",
+      "bucket": "ONLINE_AND_PLATFORM",
+      "header": "online_and_platform/uplay_r1_loader64.hpp",
+      "source": "online_and_platform/uplay_r1_loader64.cpp",
+      "def": "online_and_platform/uplay_r1_loader64.def",
+      "symbols": 45,
+      "c_symbols": 45,
+      "mangled_symbols": 0
+    }
+  ]
+}

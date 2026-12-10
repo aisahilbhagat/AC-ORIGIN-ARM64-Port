@@ -1,0 +1,6 @@
+LIBRARY IPHLPAPI.DLL
+EXPORTS
+  GetAdaptersAddresses
+  GetBestInterface
+  GetIfEntry
+  GetIfTable
