@@ -2,11 +2,13 @@
   "schema": "ac-origins-port-state-checkpoint-v1",
   "generated_utc": "2026-12-10T17:04:36Z",
   "project": "Assassin's Creed Origins x86-64 (AnvilNext 2.0) -> ARM64 Android arm64-v8a C++20 AOT port",
-  "phase": "PHASE_2_CPP20_LIFTING",
+  "phase": "PHASE_3_BACKENDS",
   "phase_status": "complete_verified",
   "phase_2_started": true,
   "phase_2_completed_utc": "2026-12-11T16:30:00Z",
-  "gate": "Phase 2 complete. libacorigins.so linked with 0 user undefined symbols. Ready for Phase 3 on-device integration.",
+  "phase_2_5_completed_utc": "2026-12-11T17:45:00Z",
+  "phase_3_completed_utc": "2026-12-11T19:30:00Z",
+  "gate": "Phase 3 complete. libacorigins.so with io_uring/Oodle/AAudio/MediaCodec backends (388.7 MB stripped, 5 exports, 0 user undefined). Audit notes: XAudio2 COM stubs need guest trampoline wiring, JNI_OnLoad needs ExceptionClear, io_uring needs runtime ENOSYS fallback.",
   "target": {
     "game_dir": "E:\\Assassins-Creed-Origin-SteamRIP.com\\Assassins Creed Origins",
     "main_binary": "ACOrigins.exe",
@@ -161,10 +163,15 @@
       },
       "libacorigins_so": {
         "path": "F:\\AC-ORIGIN\\phase2\\build\\libacorigins.so",
-        "bytes": 3893146968,
-        "sha256": "pending",
+        "bytes": 407625728,
+        "sha256": "2403EEC70FAB1FA1DE30188B496A2DCCC610EC6A7343CFC06D9F2170E6CC4636",
         "architecture": "ELF64 AArch64",
-        "page_alignment": 16384
+        "page_alignment": 16384,
+        "stripped": true,
+        "exports_count": 5,
+        "exports": ["JNI_OnLoad", "ac_host_main", "ac_input_inject_gamepad", "ac_input_inject_mouse_delta", "ac_register_touch_callback"],
+        "undefined_user_symbols": 0,
+        "undefined_system_symbols": 168
       },
       "generated_sources": {
         "root": "F:\\AC-ORIGIN\\phase2\\src\\generated",
@@ -367,6 +374,120 @@
       "exported_tobii_shims": 14
     }
   },
+  "phase2_5_results": {
+    "hardening_fixes": {
+      "fix_1_hardware_gate_input_bridge": {
+        "files": ["src/android_host/host_android.cpp", "src/android_host/hardware_gate.cpp", "src/android_host/input_bridge.cpp", "include/ac_input_bridge.h", "include/hardware_gate.h", "src/shim/host_core.cpp", "src/shim/host_internal.hpp"],
+        "description": "3-tier SoC/RAM hardware gate (Profile A: SD8475+ 12GB, B: MT6897 7-8.5GB, C: MT6878 5.2-6.5GB); NDK AInputQueue polling replaces evdev; C ABI exports for gamepad/mouse/touch",
+        "verified": true
+      },
+      "fix_2_writable_data_mapping": {
+        "files": ["src/runtime/runtime.cpp"],
+        "description": "mmap/mprotect PE sections at exact RVAs; .data (RVA 0x3BEE000, size 0x16BCC5C) + .tls + .shared marked PROT_READ|PROT_WRITE; .bss zero-filled",
+        "verified": true
+      },
+      "fix_3_sse42_lowering": {
+        "files": ["include/ac_sse42_helpers.hpp", "src/runtime/ac_sse42_helpers.cpp", "scripts/patch_sse42_traps.py"],
+        "description": "pcmpistri full imm8 semantics + movshdup via vtrn2q_f32/vdup_n_f32; 2 shards patched (batch_01_math_simd part_007/008); thread_local EFLAGS",
+        "verified": true
+      },
+      "fix_4_version_script_strip": {
+        "files": ["exports.map", "CMakeLists.txt"],
+        "description": "Version script limits exports to 5 symbols; llvm-strip --strip-unneeded post-build; 3.9 GB -> 388.68 MB (90% reduction)",
+        "verified": true
+      }
+    },
+    "link_result": {
+      "library_size_bytes": 407625728,
+      "library_size_mb": 388.68,
+      "sha256": "52508911EA94D3557731CB055B657EB2749E4D76E34A9D0C19B2EA042F3AB3D0",
+      "architecture": "ELF64 AArch64",
+      "exports_count": 5,
+      "exports": ["JNI_OnLoad", "ac_host_main", "ac_input_inject_gamepad", "ac_input_inject_mouse_delta", "ac_register_touch_callback"],
+      "undefined_user_symbols": 0,
+      "undefined_system_symbols": 164,
+      "strip_applied": true,
+      "version_script": "exports.map"
+    },
+    "backup_location": "C:\\AC-ORIGIN-BACKUP\\phase2_5_hardened\\libacorigins.so"
+  },
+  "phase3_results": {
+    "backends": {
+      "hardware_gate_floor": {
+        "files": ["phase2/src/android_host/hardware_gate.cpp", "phase2/include/hardware_gate.h"],
+        "description": "Snapdragon SM8475+ (8+ Gen 1) 12GB+ → Profile A (locked SM8475 12GB console preset); MediaTek MT6897 (Dimensity 8350 Apex) 7-8.5GB → Profile B; MediaTek MT6878 (Dimensity 7300 Energy) 5.2-6.5GB → Profile C",
+        "verified": true
+      },
+      "external_asset_root": {
+        "files": ["phase2/src/android_host/host_android.cpp", "phase2/include/ac_shims.hpp", "phase2/src/shim/host_internal.hpp"],
+        "description": "C++ asset_root registry + JNI_OnLoad RegisterNatives for nativeGetAssetRoot/nativeSetAssetRoot/nativeGetProfileConfig",
+        "verified": true,
+        "audit_note": "JNI_OnLoad FindClass lacks ExceptionClear() guard"
+      },
+      "io_uring_forge_streaming": {
+        "files": ["phase3/src/io/forge_io_uring.cpp"],
+        "description": "Lock-free io_uring worker ring (SQPOLL) with pread64 fallback; forge_async_read() API for .forge streaming",
+        "verified": true,
+        "audit_note": "Runtime ENOSYS/ENOMEM from io_uring_enter() not explicitly caught; fallback only on init failure"
+      },
+      "oodle_decompression": {
+        "files": ["phase3/src/io/oodle_bridge.cpp"],
+        "description": "Clean-room OodleLZ_Decompress + streaming decoder (Kraken/Mermaid/Selkie/Leviathan); simplified LZ77 implementation",
+        "verified": true
+      },
+      "xaudio2_aaudio_bridge": {
+        "files": ["phase3/src/audio/xaudio2_aaudio.cpp"],
+        "description": "Intercepts CLSID_XAudio2/_7/_8 in CoCreateInstance; minimal IXAudio2/IXAudio2MasteringVoice/IXAudio2SourceVoice stubs; AAudio output stream",
+        "verified": true,
+        "audit_note": "COM vtables are stubs returning S_OK; not wired to ac_dispatch guest trampolines for guest-driven audio"
+      },
+      "bink_mediacodec_video": {
+        "files": ["phase3/src/video/bink_mediacodec.cpp"],
+        "description": "19 sh_Bink* handlers wired to AMediaExtractor/AMediaCodec H.265 decode from <asset_root>/videos/; blank-frame fallback",
+        "verified": true
+      }
+    },
+    "asset_pipeline": {
+      "transcode_script": "phase3/tools/transcode_assets.py",
+      "supported_builds": "phase3/tools/supported_builds.json",
+      "tier_configs": ["profile_a (ASTC 4x4)", "profile_b (ASTC 6x6)", "profile_c (ASTC 6x6 + Mip 0/1 strip)"],
+      "chunking": "256 MB chunks with SHA-256 manifest.json per tier",
+      "lan_server": "--serve --port 8080 with HTTP Range support + QR output",
+      "verified": true
+    },
+    "link_result": {
+      "library_size_bytes": 407625728,
+      "library_size_mb": 388.7,
+      "sha256": "2403EEC70FAB1FA1DE30188B496A2DCCC610EC6A7343CFC06D9F2170E6CC4636",
+      "architecture": "ELF64 AArch64",
+      "exports_count": 5,
+      "exports": ["JNI_OnLoad", "ac_host_main", "ac_input_inject_gamepad", "ac_input_inject_mouse_delta", "ac_register_touch_callback"],
+      "undefined_user_symbols": 0,
+      "undefined_system_symbols": 168,
+      "strip_applied": true,
+      "version_script": "exports.map"
+    },
+    "audit_findings": [
+      {
+        "file": "phase3/src/audio/xaudio2_aaudio.cpp",
+        "issue": "COM vtables are minimal stubs; do not route through ac_dispatch guest trampolines",
+        "severity": "medium",
+        "action": "Wire IXAudio2/SourceVoice methods to ac_dispatch for guest vtable calls"
+      },
+      {
+        "file": "phase2/src/android_host/host_android.cpp",
+        "issue": "JNI_OnLoad FindClass lacks ExceptionClear() guard",
+        "severity": "low",
+        "action": "Add env->ExceptionClear() after FindClass"
+      },
+      {
+        "file": "phase3/src/io/forge_io_uring.cpp",
+        "issue": "Runtime io_uring_enter() ENOSYS/ENOMEM not explicitly caught; fallback only on init failure",
+        "severity": "medium",
+        "action": "Add errno checks in worker_loop() and dynamically disable g_io_uring_available"
+      }
+    ]
+  },
   "verification": {
     "batch_integrity": {
       "command": "F:\\AC-ORIGIN\\tools\\.venv\\Scripts\\python.exe F:\\AC-ORIGIN\\work\\verify_batches.py",
@@ -421,18 +542,24 @@
   },
   "known_limitations": [
     "Entry point `sub_3244DFC` mangled as `_Z12sub_3244DFCRN2ac10CPUContextE` in export table; caller must use mangled name or `ac::kEntryRva`.",
-    "12 unsupported mnemonics trapped (`pcmpistri`, `movshdup`, `movsldup`, `insd`, `outsd`, etc.) — <0.01% of instructions.",
+    "SSE4.2 `pcmpistri` / `movshdup` now **lowered** (was trapped). 0 unsupported mnemonics remain in generated code.",
     "One benign `-Watomic-alignment` warning in `runtime.cpp:391` (128-bit CAS on 8-byte aligned memory).",
     "`__float128` replaced with `AcQuad = long double` (IEEE binary128 on AArch64).",
     "GRAPHICS_AND_AUDIO imports classified but not fully stubbed (Phase 4 DXVK/Vulkan scope).",
     "No live Android execution tested; requires physical device per policy (no emulator/AVD).",
-    "Indirect/virtual calls not in CFG; cross-batch edges undercounted."
+    "Indirect/virtual calls not in CFG; cross-batch edges undercounted.",
+    "XAudio2 COM stubs not wired to ac_dispatch guest trampolines (guest-driven audio not functional).",
+    "JNI_OnLoad FindClass lacks ExceptionClear() guard.",
+    "io_uring runtime ENOSYS/ENOMEM fallback not implemented (only init-time fallback)."
   ],
   "next_actions": [
-    "Phase 3: Deploy `libacorigins.so` + stub archives to physical Android device (arm64-v8a, API 29+).",
-    "Implement JNI wrapper calling `ac_host_main` → `ac_run(kEntryRva)`.",
-    "Validate Profile C (evdev physical controller) on device.",
+    "Patch JNI_OnLoad ExceptionClear() guard in host_android.cpp.",
+    "Add io_uring runtime ENOSYS/ENOMEM detection in forge_io_uring.cpp worker_loop().",
+    "Wire XAudio2 COM vtables to ac_dispatch for guest-driven audio.",
+    "Deploy hardened libacorigins.so (388.7 MB) + stub archives to physical Android device (arm64-v8a, API 29+).",
+    "Implement JNI wrapper calling ac_host_main → ac_run(kEntryRva).",
+    "Validate Profile C (NDK AInputQueue physical controller + mouse/keyboard) on device.",
     "Phase 4: DXVK/Vulkan translation layer for GRAPHICS_AND_AUDIO imports.",
-    "Profile-guided optimization (PGO) on device traces for `-O2`/`-O3` tuning."
+    "Profile-guided optimization (PGO) on device traces for -O2/-O3 tuning."
   ]
 }

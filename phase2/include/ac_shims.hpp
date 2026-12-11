@@ -62,4 +62,10 @@ void finish_import(CPUContext& c, uint64_t ret, uint32_t float_kind);
 void* guest_to_host(uint64_t addr);
 uint64_t host_to_guest_ptr(void* p);
 
+// ------------------------------------------------------------- external asset root
+// Path to external assets (.forge, ASTC textures, video files) on Android storage.
+// Defaults to /sdcard/Android/data/com.acorigins.port/files/
+void set_asset_root(const char* path);
+const char* asset_root();
+
 } // namespace acshim
