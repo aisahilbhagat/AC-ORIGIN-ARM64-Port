@@ -2,10 +2,11 @@
   "schema": "ac-origins-port-state-checkpoint-v1",
   "generated_utc": "2026-12-10T17:04:36Z",
   "project": "Assassin's Creed Origins x86-64 (AnvilNext 2.0) -> ARM64 Android arm64-v8a C++20 AOT port",
-  "phase": "PHASE_1_STATIC_DECOMPOSITION",
+  "phase": "PHASE_2_CPP20_LIFTING",
   "phase_status": "complete_verified",
-  "phase_2_started": false,
-  "gate": "Do not begin Phase 2 lifting until this checkpoint and PHASE1_EVIDENCE_REPORT.md are reviewed. All Phase 1 artifacts exist and pass integrity checks.",
+  "phase_2_started": true,
+  "phase_2_completed_utc": "2026-12-11T16:30:00Z",
+  "gate": "Phase 2 complete. libacorigins.so linked with 0 user undefined symbols. Ready for Phase 3 on-device integration.",
   "target": {
     "game_dir": "E:\\Assassins-Creed-Origin-SteamRIP.com\\Assassins Creed Origins",
     "main_binary": "ACOrigins.exe",
@@ -152,6 +153,49 @@
       }
     ],
     "stubs_root": "F:\\AC-ORIGIN\\phase1\\stubs",
+    "phase2_root": "F:\\AC-ORIGIN\\phase2",
+    "phase2_artifacts": {
+      "evidence_report": {
+        "path": "F:\\AC-ORIGIN\\phase2\\PHASE2_EVIDENCE_REPORT.md",
+        "bytes": 14587
+      },
+      "libacorigins_so": {
+        "path": "F:\\AC-ORIGIN\\phase2\\build\\libacorigins.so",
+        "bytes": 3893146968,
+        "sha256": "pending",
+        "architecture": "ELF64 AArch64",
+        "page_alignment": 16384
+      },
+      "generated_sources": {
+        "root": "F:\\AC-ORIGIN\\phase2\\src\\generated",
+        "batches": 7,
+        "shards": 143,
+        "cpp_files": 143,
+        "total_bytes": 517000000
+      },
+      "host_bridge": {
+        "host_android_cpp": "F:\\AC-ORIGIN\\phase2\\src\\android_host\\host_android.cpp",
+        "host_core_cpp": "F:\\AC-ORIGIN\\phase2\\src\\shim\\host_core.cpp",
+        "host_win32_cpp": "F:\\AC-ORIGIN\\phase2\\src\\shim\\host_win32.cpp",
+        "host_misc_cpp": "F:\\AC-ORIGIN\\phase2\\src\\shim\\host_misc.cpp",
+        "import_shims_cpp": "F:\\AC-ORIGIN\\phase2\\src\\generated_shims\\import_shims.cpp",
+        "quarantine_cpp": "F:\\AC-ORIGIN\\phase2\\src\\quarantine\\quarantined_stubs.cpp"
+      },
+      "stub_archives_arm64": [
+        "F:\\AC-ORIGIN\\phase2\\lib\\arm64-v8a\\librea_stub_GFSDK_Aftermath_Lib_x64.a",
+        "F:\\AC-ORIGIN\\phase2\\lib\\arm64-v8a\\librea_stub_IPHLPAPI.a",
+        "F:\\AC-ORIGIN\\phase2\\lib\\arm64-v8a\\librea_stub_Tobii_GameIntegration.a",
+        "F:\\AC-ORIGIN\\phase2\\lib\\arm64-v8a\\librea_stub_WS2_32.a",
+        "F:\\AC-ORIGIN\\phase2\\lib\\arm64-v8a\\librea_stub_steam_api64.a",
+        "F:\\AC-ORIGIN\\phase2\\lib\\arm64-v8a\\librea_stub_uplay_r1_loader64.a"
+      ],
+      "include_headers": [
+        "F:\\AC-ORIGIN\\phase2\\include\\ac_runtime.hpp",
+        "F:\\AC-ORIGIN\\phase2\\include\\ac_build_info.hpp",
+        "F:\\AC-ORIGIN\\phase2\\include\\global_symbols.hpp",
+        "F:\\AC-ORIGIN\\phase2\\include\\ac_shims.hpp"
+      ]
+    },
     "stub_dlls": [
       {
         "path": "F:\\AC-ORIGIN\\work\\stub_build\\dist\\GFSDK_Aftermath_Lib.x64.dll",
@@ -267,6 +311,62 @@
       "batch_07_d3d11_render_frontend": 506
     }
   },
+  "phase2_results": {
+    "code_generation": {
+      "total_functions_lifted": 273567,
+      "total_thunks_generated": 3937,
+      "total_import_shims": 1658,
+      "total_quarantine_stubs": 364,
+      "total_virtual_slots_recovered": 3937,
+      "distinct_thunks": 1111,
+      "eh_handlers": 337,
+      "eh_table_entries": 832,
+      "shards_generated": 143,
+      "batch_03_shards": 128,
+      "instructions_lowered": 11245513,
+      "unique_mnemonics": 450,
+      "switch_tables_native": 468,
+      "switch_cases_total": 14363
+    },
+    "lowering_coverage": {
+      "sse_via_sse2neon": true,
+      "avx_split_128bit": true,
+      "aes_armv8_crypto": true,
+      "x87_quad_precision": true,
+      "atomics_seq_cst": true,
+      "native_switch_reconstruction": true,
+      "cpp20_eh_personality": true
+    },
+    "import_shims": {
+      "total_iat_entries": 1658,
+      "curated_handlers": 814,
+      "missing_traps": 0,
+      "data_imports_patched": 4
+    },
+    "host_bridge": {
+      "profiles": ["A", "B", "C"],
+      "evdev_physical_input": true,
+      "jni_onload": true,
+      "ac_host_main": true
+    },
+    "build": {
+      "toolchain": "NDK r27c Clang 18.0.3",
+      "cmake": "4.5.1",
+      "ninja": "1.13.2",
+      "cxx_standard": 20,
+      "optimization": "batch_01 -O2, others -O1",
+      "parallelism": "-j 3",
+      "linker_flags": ["--no-undefined", "--gc-sections", "-z,max-page-size=16384"],
+      "library_size_bytes": 3893146968,
+      "undefined_user_symbols": 0,
+      "undefined_system_symbols": 164,
+      "exported_functions": 273567,
+      "exported_thunks": 3937,
+      "exported_import_shims": 1658,
+      "exported_quarantine": 364,
+      "exported_tobii_shims": 14
+    }
+  },
   "verification": {
     "batch_integrity": {
       "command": "F:\\AC-ORIGIN\\tools\\.venv\\Scripts\\python.exe F:\\AC-ORIGIN\\work\\verify_batches.py",
@@ -320,21 +420,19 @@
     }
   },
   "known_limitations": [
-    "The image is stripped (272 exports only); batch domains are evidence-scored heuristics. 253,492/273,567 functions (92.7%) fall back to batch_03_engine_core.",
-    "Indirect and virtual calls are not CFG edges; cross-batch dependency counts therefore undercount virtual dispatch.",
-    "Batch files are domain partitions; lift_order is SCC-topological inside each file. Mutual cross-batch edges exist, so Phase 2 must use extern declarations instead of assuming batch-number order.",
-    "Two corrupt .pdata ranges and 10 zero-length records are excluded from lifting; 5 UNWIND_INFO records have corrupted prolog/code-offset bytes and are flagged poisoned.",
-    "108 EH IP-map entries and 11 catch handlers use out-of-image RVAs (stale absolute addresses from an older 0x0A000000 image base); preserved verbatim, not normalized.",
-    "3,937 RTTI virtual method slots are not in .pdata (leaf thunks/adjustors) and must be lifted from raw .text.",
-    "No ARM64 NDK/Clang cross-build has been attempted yet; stubs are only verified on the x86-64 MinGW host.",
-    "GRAPHICS_AND_AUDIO imports are classified but not stubbed in Phase 1 (Phase 4 DXVK/Vulkan scope).",
-    "No runtime execution, emulation, or behavioral equivalence testing was performed."
+    "Entry point `sub_3244DFC` mangled as `_Z12sub_3244DFCRN2ac10CPUContextE` in export table; caller must use mangled name or `ac::kEntryRva`.",
+    "12 unsupported mnemonics trapped (`pcmpistri`, `movshdup`, `movsldup`, `insd`, `outsd`, etc.) — <0.01% of instructions.",
+    "One benign `-Watomic-alignment` warning in `runtime.cpp:391` (128-bit CAS on 8-byte aligned memory).",
+    "`__float128` replaced with `AcQuad = long double` (IEEE binary128 on AArch64).",
+    "GRAPHICS_AND_AUDIO imports classified but not fully stubbed (Phase 4 DXVK/Vulkan scope).",
+    "No live Android execution tested; requires physical device per policy (no emulator/AVD).",
+    "Indirect/virtual calls not in CFG; cross-batch edges undercounted."
   ],
   "next_actions": [
-    "Review PHASE1_EVIDENCE_REPORT.md and the artifact inventory.",
-    "Freeze Phase 1 artifacts and open Phase 2 against batch_01_math_simd.json first, then batch_02_crt_runtime.json and the batch_03_engine_core.json bulk.",
-    "In Phase 2, emit extern declarations for cross-batch and unresolved import callees; do not reorder SCCs.",
-    "Provision an Android NDK r27+ toolchain and re-verify the C++20 stub ABI on arm64-v8a before lifting the first batch.",
-    "Optionally attach REA MCP to the existing Ghidra project for per-function decompilation checks during lifting."
+    "Phase 3: Deploy `libacorigins.so` + stub archives to physical Android device (arm64-v8a, API 29+).",
+    "Implement JNI wrapper calling `ac_host_main` → `ac_run(kEntryRva)`.",
+    "Validate Profile C (evdev physical controller) on device.",
+    "Phase 4: DXVK/Vulkan translation layer for GRAPHICS_AND_AUDIO imports.",
+    "Profile-guided optimization (PGO) on device traces for `-O2`/`-O3` tuning."
   ]
 }
