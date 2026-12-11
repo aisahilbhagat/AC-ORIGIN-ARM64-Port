@@ -1,30 +1,44 @@
-﻿# Toolchains & local virtual environment
+﻿# === Game Binaries & Proprietary Assets (Never Commit) ===
+*.exe
+*.dll
+*.so
+*.dylib
+*.forge
+*.pck
+*.bnk
+*.bik
+*.bk2
+
+# === Generated Lifted Code & Extracted PE Data Blobs ===
+phase2/src/batch_*/
+phase2/src/quarantine/
+phase2/src/vtable_thunks*
+phase2/src/runtime/pe_image_data*
+*.bin
+*.dat
+*.spv
+*.vkcache
+
+# === Large Static Analysis Outputs & Ghidra Databases ===
+phase1/output/
+work/stub_build/
+work/ghidra_project*/
+work/*.gpr
+work/*.rep/
+work/*.log
+
+# === Build Artifacts, Toolchains & Logs ===
+phase2/build/
+phase2/lib/
+phase2/logs/
+build/
+*.o
+*.obj
+*.a
+*.lib
 tools/
 .venv/
 __pycache__/
 *.pyc
-
-# Compiled binaries & build artifacts
-work/stub_build/
-work/ghidra_import.log
-*.exe
-*.dll
-*.obj
-*.o
-*.a
-
-# Files exceeding GitHub's 100 MB limit (reproducible via phase1/scripts/ or attach to a GitHub Release)
-phase1/output/unwind_tables.json
-phase1/output/batches/batch_03_engine_core.json
-
-# Ghidra binary project & scratch validation outputs
-work/ghidra_proj/
-work/cfg_validate/
-work/cfg_validate20k/
-work/*.log
-
-# Ghidra binary project & scratch validation outputs
-work/ghidra_proj/
-work/cfg_validate/
-work/cfg_validate20k/
-work/*.log
+.DS_Store
+Thumbs.db
