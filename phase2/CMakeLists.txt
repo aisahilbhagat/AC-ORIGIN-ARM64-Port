@@ -54,12 +54,20 @@ set_source_files_properties(${AC_BATCH03_SOURCES} PROPERTIES COMPILE_OPTIONS "-O
 
 set(AC_CORE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/runtime.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/ac_sse42_helpers.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/shim/host_core.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/shim/host_win32.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/shim/host_misc.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/generated_shims/import_shims.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/quarantine/quarantined_stubs.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/android_host/host_android.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/android_host/hardware_gate.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/android_host/input_bridge.cpp
+  # Phase 3: io_uring forge streaming, Oodle, XAudio2/AAudio, Bink/MediaCodec
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/io/forge_io_uring.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/io/oodle_bridge.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/audio/xaudio2_aaudio.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/video/bink_mediacodec.cpp
 )
 
 file(GLOB AC_STUB_LIBS ${CMAKE_CURRENT_SOURCE_DIR}/lib/${ANDROID_ABI}/librea_stub_*.a)
@@ -69,12 +77,29 @@ add_library(acorigins SHARED
   ${AC_GENERATED_SOURCES}
 )
 
-target_include_directories(acorigins PRIVATE ${AC_INCLUDES})
-target_link_libraries(acorigins PRIVATE ${AC_STUB_LIBS} log atomic)
+target_include_directories(acorigins PRIVATE
+  ${AC_INCLUDES}
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/io
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/audio
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/video
+)
+target_link_libraries(acorigins PRIVATE ${AC_STUB_LIBS} log atomic android aaudio mediandk)
 target_link_options(acorigins PRIVATE
   -Wl,--no-undefined
   -Wl,--gc-sections
+  -Wl,--strip-debug
+  -Wl,--threads=1
   -Wl,-z,max-page-size=16384
   -Wl,-soname,libacorigins.so
+  -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map
 )
+
+# Strip unneeded symbols post-build (removes internal sub_XXXXXXXX, debug info)
+add_custom_command(TARGET acorigins POST_BUILD
+  COMMAND ${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${CMAKE_HOST_SYSTEM_NAME}-x86_64/bin/llvm-strip
+          --strip-unneeded $<TARGET_FILE:acorigins>
+  COMMENT "Stripping libacorigins.so"
+)
+
 set_target_properties(acorigins PROPERTIES OUTPUT_NAME acorigins)

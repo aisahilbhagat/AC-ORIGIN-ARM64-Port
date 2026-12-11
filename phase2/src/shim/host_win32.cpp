@@ -1,0 +1,1014 @@
+// Phase 2/3 host shim Win32 surface: files, console, registry, user32/gdi,
+// networking, COM, graphics and vendor SDK entry points.
+// Phase 3: io_uring .forge streaming, Oodle decompression, XAudio2/AAudio, Bink/MediaCodec
+#include "host_internal.hpp"
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <cerrno>
+#include <algorithm>
+#include <random>
+#include <string>
+#include <mutex>
+#include <functional>
+
+// Windows type definitions for COM
+typedef long HRESULT;
+#define S_OK 0
+#define E_INVALIDARG 0x80070057
+#define E_NOINTERFACE 0x80004002
+#define CLASS_E_CLASSNOTAVAILABLE 0x80040111
+#define E_POINTER 0x80004003
+
+// Forward declarations for Phase 3 components
+extern "C" {
+    void forge_io_init();
+    bool forge_async_read(int fd, uint64_t guest_buffer, uint64_t offset, uint32_t length,
+                          std::function<void(int)> callback, int* out_bytes);
+    void forge_io_shutdown();
+    size_t OodleLZ_Decompress(const void* src_buf, size_t src_len,
+                              void* dst_buf, size_t dst_len,
+                              int compressor, int level, int thread_phase, void* dst_base, size_t dst_base_size,
+                              void* cb, void* cb_ctx, void* scratch, size_t scratch_size);
+    void* OodleLZDecoder_Create(int compressor, int max_window_size);
+    int OodleLZDecoder_DecodeSome(void* decoder, const void* src_buf, size_t src_len,
+                                  void* dst_buf, size_t dst_len,
+                                  int flush, int* used_input);
+    void OodleLZDecoder_Destroy(void* decoder);
+    uint64_t BinkOpen(const char* filename, uint32_t flags);
+    void BinkClose(uint64_t handle);
+    int BinkDoFrame(uint64_t handle);
+    int BinkNextFrame(uint64_t handle);
+    int BinkWait(uint64_t handle);
+    int BinkCopyToBuffer(uint64_t handle, void* buffer, uint32_t pitch, uint32_t height, uint32_t format, uint32_t flags);
+    void BinkSetVolume(uint64_t handle, int volume);
+    void BinkSetSpeakerVolumes(uint64_t handle, int num_speakers, const int* volumes);
+    void BinkPause(uint64_t handle, int pause);
+    void BinkGoto(uint64_t handle, uint32_t frame, int pause);
+    void BinkSetSoundTrack(uint64_t handle, int track);
+    void BinkSetSoundSystem2(uint64_t handle, void* system);
+    void BinkSetOSFileCallbacks(uint64_t handle, void* callbacks);
+    void BinkSetIOSize(uint64_t handle, uint32_t size);
+    void BinkSetMemory(uint64_t handle, void* memory, uint32_t size);
+    int BinkGetFrameBuffersInfo(uint64_t handle, void* info);
+    int BinkRegisterFrameBuffers(uint64_t handle, void* buffers);
+    int BinkShouldSkip(uint64_t handle);
+    int BinkOpenXAudio27(uint64_t handle, void* xaudio2);
+    int BinkOpenXAudio28(uint64_t handle, void* xaudio2);
+    bool is_xaudio2_clsid(const void* clsid);
+    HRESULT xaudio2_cocreate(const void* clsid, const void* iid, void** ppv);
+}
+
+namespace acshim {
+
+extern "C" uint64_t sh_VirtualQuery(CPUContext&, uint64_t*);
+uint64_t create_file(uint64_t* a, bool wide);
+uint64_t create_mapping(uint64_t* a, bool wide);
+
+static inline uint32_t U32(uint64_t* a, int i) { return (uint32_t)a[i]; }
+static inline int32_t I32(uint64_t* a, int i) { return (int32_t)a[i]; }
+static std::string path_of(uint64_t p, bool wide) {
+    std::string s = wide ? wide_to_utf8(read_wide(p)) : read_ansi(p);
+    std::replace(s.begin(), s.end(), '\\', '/');
+    return s;
+}
+static void zero_guest(uint64_t a, size_t n) { if (a) std::memset(guest_buf(a), 0, n); }
+
+// Resolve game asset paths using asset_root for .forge, ASTC, video files
+static std::string resolve_asset_path(const std::string& path) {
+    // If path is already absolute or contains asset root, use as-is
+    if (!path.empty() && (path[0] == '/' || path.find(":") != std::string::npos)) {
+        return path;
+    }
+    // Check for known game asset prefixes
+    static const char* prefixes[] = {
+        "data/", "Data/", "forge/", "Forge/", "videos/", "Videos/",
+        "textures/", "Textures/", "audio/", "Audio/", "sound/", "Sound/"
+    };
+    for (const char* p : prefixes) {
+        if (path.rfind(p, 0) == 0) {
+            return std::string(asset_root()) + path;
+        }
+    }
+    // Check for .forge extension
+    if (path.size() >= 6 && path.substr(path.size() - 6) == ".forge") {
+        return std::string(asset_root()) + "forge/" + path;
+    }
+    // Check for video extensions
+    if (path.size() >= 4) {
+        std::string ext = path.substr(path.size() - 4);
+        if (ext == ".bik" || ext == ".bk2" || ext == ".mp4") {
+            return std::string(asset_root()) + "videos/" + path;
+        }
+    }
+    return path;
+}
+
+// ------------------------------------------------------------------ files
+extern "C" uint64_t sh_CreateFileA(CPUContext&, uint64_t* a) { return acshim::create_file(a, false); }
+uint64_t create_file(uint64_t* a, bool wide) {
+    std::string path = path_of(a[0], wide);
+    path = resolve_asset_path(path);
+    uint32_t access = U32(a, 1), disp = U32(a, 4);
+    bool want_write = (access & 0x40000000u) != 0;
+    const char* mode = "rb";
+    if (want_write) {
+        switch (disp) {
+            case 1: case 2: mode = "w+b"; break;
+            case 5: mode = "w+b"; break;
+            case 4: mode = "r+b"; break;
+            default: mode = "r+b"; break;
+        }
+    }
+    FILE* f = std::fopen(path.c_str(), mode);
+    if (!f && want_write && (disp == 4 || disp == 3)) f = std::fopen(path.c_str(), "w+b");
+    if (!f) { set_last_error((uint32_t)win_error_from_errno(errno)); return kInvalidHandleValue; }
+    HObj* o = new HObj(); o->kind = HK_FILE; o->fp = f;
+    return handle_new(o);
+}
+extern "C" uint64_t sh_CreateFileW(CPUContext& c, uint64_t* a) { (void)c; return create_file(a, true); }
+extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]);
+    if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
+    size_t n = std::fread(guest_buf(a[1]), 1, (size_t)a[2], o->fp);
+    if (a[3]) s32(a[3], (uint32_t)n);
+    if (a[4]) zero_guest(a[4], 32);
+    return 1;
+}
+extern "C" uint64_t sh_WriteFile(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]);
+    if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
+    size_t n = std::fwrite((const void*)xlate(a[1]), 1, (size_t)a[2], o->fp);
+    if (a[3]) s32(a[3], (uint32_t)n);
+    if (a[4]) zero_guest(a[4], 32);
+    return 1;
+}
+extern "C" uint64_t sh_SetFilePointer(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]);
+    if (!o || !o->fp) return 0xffffffffu;
+    int64_t dist = (int64_t)((uint64_t)U32(a, 1) | ((uint64_t)U32(a, 2) << 32));
+    int r = std::fseek(o->fp, (long)dist, (int)a[3]);
+    if (r) { set_last_error((uint32_t)win_error_from_errno(errno)); return 0xffffffffu; }
+    set_last_error(0);
+    return (uint64_t)(uint32_t)std::ftell(o->fp);
+}
+extern "C" uint64_t sh_SetFilePointerEx(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]);
+    if (!o || !o->fp) return 0;
+    if (std::fseek(o->fp, (long)(int64_t)a[1], (int)a[3])) return 0;
+    if (a[2]) s64(a[2], (uint64_t)std::ftell(o->fp));
+    return 1;
+}
+extern "C" uint64_t sh_GetFileSize(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]);
+    if (!o || !o->fp) return 0xffffffffu;
+    long cur = std::ftell(o->fp);
+    std::fseek(o->fp, 0, SEEK_END); long n = std::ftell(o->fp); std::fseek(o->fp, cur, SEEK_SET);
+    if (a[1]) s32(a[1], (uint32_t)((uint64_t)n >> 32));
+    return (uint64_t)(uint32_t)n;
+}
+extern "C" uint64_t sh_GetFileSizeEx(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]);
+    if (!o || !o->fp) return 0;
+    long cur = std::ftell(o->fp); std::fseek(o->fp, 0, SEEK_END); long n = std::ftell(o->fp);
+    std::fseek(o->fp, cur, SEEK_SET); s64(a[1], (uint64_t)n); return 1;
+}
+extern "C" uint64_t sh_FlushFileBuffers(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]); if (o && o->fp) std::fflush(o->fp); return 1;
+}
+extern "C" uint64_t sh_DeleteFileA(CPUContext&, uint64_t* a) { return std::remove(path_of(a[0], false).c_str()) == 0; }
+extern "C" uint64_t sh_DeleteFileW(CPUContext&, uint64_t* a) { return std::remove(path_of(a[0], true).c_str()) == 0; }
+extern "C" uint64_t sh_MoveFileW(CPUContext&, uint64_t* a) { return std::rename(path_of(a[0], true).c_str(), path_of(a[1], true).c_str()) == 0; }
+extern "C" uint64_t sh_MoveFileExW(CPUContext&, uint64_t* a) { return std::rename(path_of(a[0], true).c_str(), path_of(a[1], true).c_str()) == 0; }
+extern "C" uint64_t sh_CopyFileW(CPUContext&, uint64_t* a) {
+    std::string s = path_of(a[0], true), d = path_of(a[1], true);
+    FILE* fi = std::fopen(s.c_str(), "rb"); if (!fi) return 0;
+    FILE* fo = std::fopen(d.c_str(), "wb"); if (!fo) { std::fclose(fi); return 0; }
+    char buf[65536]; size_t n; while ((n = std::fread(buf, 1, sizeof buf, fi)) > 0) std::fwrite(buf, 1, n, fo);
+    std::fclose(fi); std::fclose(fo); return 1;
+}
+extern "C" uint64_t sh_GetFileAttributesA(CPUContext&, uint64_t* a) {
+    struct stat st; if (stat(path_of(a[0], false).c_str(), &st)) return 0xffffffffu;
+    return (st.st_mode & S_IFDIR) ? 0x10u : 0x80u;
+}
+extern "C" uint64_t sh_GetFileAttributesW(CPUContext&, uint64_t* a) {
+    struct stat st; if (stat(path_of(a[0], true).c_str(), &st)) return 0xffffffffu;
+    return (st.st_mode & S_IFDIR) ? 0x10u : 0x80u;
+}
+extern "C" uint64_t sh_SetFileAttributesW(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetFileAttributesExW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetFileTime(CPUContext&, uint64_t* a) {
+    if (a[1]) s64(a[1], 0); if (a[2]) s64(a[2], 0); if (a[3]) s64(a[3], 0); return 1;
+}
+extern "C" uint64_t sh_SetFileTime(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetEndOfFile(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]); if (!o || !o->fp) return 0;
+    long cur = std::ftell(o->fp);
+    if (cur < 0) return 0;
+    return ftruncate(fileno(o->fp), cur) == 0;
+}
+extern "C" uint64_t sh_GetFileInformationByHandle(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CreateDirectoryA(CPUContext&, uint64_t* a) {
+    std::string p = path_of(a[0], false);
+    if (mkdir(p.c_str(), 0777) == 0) return 1;
+    set_last_error(errno == EEXIST ? 183 : (uint32_t)win_error_from_errno(errno));
+    return 0;
+}
+extern "C" uint64_t sh_CreateDirectoryW(CPUContext&, uint64_t* a) {
+    std::string p = path_of(a[0], true);
+    if (mkdir(p.c_str(), 0777) == 0) return 1;
+    set_last_error(errno == EEXIST ? 183 : (uint32_t)win_error_from_errno(errno));
+    return 0;
+}
+extern "C" uint64_t sh_RemoveDirectoryW(CPUContext&, uint64_t* a) { return rmdir(path_of(a[0], true).c_str()) == 0; }
+extern "C" uint64_t sh_LockFile(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_LockFileEx(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UnlockFile(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CancelIo(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CancelIoEx(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetOverlappedResult(CPUContext&, uint64_t* a) { if (a[2]) s32(a[2], 0); return 1; }
+extern "C" uint64_t sh_DeviceIoControl(CPUContext&, uint64_t* a) { if (a[6]) s32(a[6], 0); return 0; }
+extern "C" uint64_t sh_PeekNamedPipe(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CreateNamedPipeA(CPUContext&, uint64_t*) { return kInvalidHandleValue; }
+extern "C" uint64_t sh_WaitNamedPipeA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetNamedPipeHandleState(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_ConnectNamedPipe(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CallNamedPipeA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CreateFileMappingA(CPUContext&, uint64_t* a) { return acshim::create_mapping(a, false); }
+extern "C" uint64_t sh_CreateFileMappingW(CPUContext&, uint64_t* a) { return acshim::create_mapping(a, true); }
+uint64_t create_mapping(uint64_t* a, bool wide) {
+    (void)wide;
+    uint64_t size = a[3] ? a[3] : a[4];
+    if (!size) size = 1 << 20;
+    HObj* o = new HObj(); o->kind = HK_MISC; o->map_size = (size_t)size; o->map = (uint8_t*)std::malloc((size_t)size);
+    if (!o->map) { delete o; return 0; }
+    std::memset(o->map, 0, (size_t)size);
+    return handle_new(o);
+}
+extern "C" uint64_t sh_MapViewOfFile(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]); if (!o || !o->map) return 0;
+    uint64_t off = a[2];
+    return (uint64_t)(o->map + (off % (o->map_size ? o->map_size : 1)));
+}
+extern "C" uint64_t sh_MapViewOfFileEx(CPUContext& c, uint64_t* a) { return sh_MapViewOfFile(c, a); }
+extern "C" uint64_t sh_UnmapViewOfFile(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_FlushViewOfFile(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_FlushViewOfFile(CPUContext&, uint64_t*);
+
+// ------------------------------------------------------------- find files
+static void fill_find_data(uint64_t dst, const std::string& name, bool wide) {
+    if (!dst) return;
+    zero_guest(dst, wide ? 592 : 320);
+    s32(dst, 0x80);
+    std::string base = name;
+    size_t slash = base.find_last_of('/');
+    if (slash != std::string::npos) base = base.substr(slash + 1);
+    if (wide) write_wide(dst + 44, utf8_to_wide(base), 260);
+    else write_ansi(dst + 44, base, 260);
+}
+static uint64_t find_first(uint64_t pattern, uint64_t data, bool wide, bool ex) {
+    (void)ex;
+    std::string p = path_of(pattern, wide);
+    std::replace(p.begin(), p.end(), '\\', '/');
+    std::string dir = ".", pat = p;
+    size_t slash = p.find_last_of('/');
+    if (slash != std::string::npos) { dir = p.substr(0, slash); if (dir.empty()) dir = "/"; pat = p.substr(slash + 1); }
+    DIR* d = opendir(dir.c_str());
+    if (!d) { set_last_error(kErrorPathNotFound); return kInvalidHandleValue; }
+    HObj* o = new HObj(); o->kind = HK_FIND;
+    struct dirent* e;
+    while ((e = readdir(d))) {
+        std::string n = e->d_name;
+        if (n == "." || n == "..") continue;
+        if (!pat.empty() && pat != "*.*" && pat != "*") {
+            // Prefix match up to the first wildcard.
+            size_t w = pat.find_first_of("*?");
+            std::string pre = w == std::string::npos ? pat : pat.substr(0, w);
+            if (n.compare(0, pre.size(), pre) != 0) continue;
+        }
+        o->names.push_back(n);
+    }
+    closedir(d);
+    uint64_t h = handle_new(o);
+    if (o->names.empty()) {
+        handle_close(h); set_last_error(kErrorFileNotFound); return kInvalidHandleValue;
+    }
+    fill_find_data(data, o->names[0], wide);
+    o->cursor = 1;
+    return h;
+}
+extern "C" uint64_t sh_FindFirstFileA(CPUContext&, uint64_t* a) { return find_first(a[0], a[1], false, false); }
+extern "C" uint64_t sh_FindFirstFileW(CPUContext&, uint64_t* a) { return find_first(a[0], a[1], true, false); }
+extern "C" uint64_t sh_FindFirstFileExA(CPUContext&, uint64_t* a) { return find_first(a[0], a[1], false, true); }
+extern "C" uint64_t sh_FindFirstFileExW(CPUContext&, uint64_t* a) { return find_first(a[0], a[1], true, true); }
+static uint64_t find_next(uint64_t h, uint64_t data, bool wide) {
+    HObj* o = handle_get(h);
+    if (!o || o->cursor >= o->names.size()) { set_last_error(kErrorFileNotFound); return 0; }
+    fill_find_data(data, o->names[o->cursor++], wide);
+    return 1;
+}
+extern "C" uint64_t sh_FindNextFileA(CPUContext&, uint64_t* a) { return find_next(a[0], a[1], false); }
+extern "C" uint64_t sh_FindNextFileW(CPUContext&, uint64_t* a) { return find_next(a[0], a[1], true); }
+extern "C" uint64_t sh_FindClose(CPUContext&, uint64_t* a) { handle_close(a[0]); return 1; }
+
+// ------------------------------------------------------------- console
+extern "C" uint64_t sh_GetStdHandle(CPUContext&, uint64_t* a) { return 0x9001ull + (U32(a, 0) == 0xFFFFFFF5u ? 1 : U32(a, 0) == 0xFFFFFFF4u ? 2 : 0); }
+extern "C" uint64_t sh_SetStdHandle(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetFileType(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetConsoleCP(CPUContext&, uint64_t*) { return 65001; }
+extern "C" uint64_t sh_GetConsoleMode(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], 3); return 1; }
+extern "C" uint64_t sh_SetConsoleMode(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_FlushConsoleInputBuffer(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_WriteConsoleW(CPUContext&, uint64_t* a) {
+    std::string s = wide_to_utf8(read_wide(a[1]).substr(0, (size_t)a[2]));
+    std::fwrite(s.data(), 1, s.size(), stderr);
+    if (a[3]) s32(a[3], (uint32_t)a[2]);
+    return 1;
+}
+extern "C" uint64_t sh_ReadConsoleW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_ReadConsoleInputA(CPUContext&, uint64_t*) { return 0; }
+
+// ------------------------------------------------------------- registry
+extern "C" uint64_t sh_RegOpenKeyExA(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0); return kErrorFileNotFound; }
+extern "C" uint64_t sh_RegOpenKeyExW(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0); return kErrorFileNotFound; }
+extern "C" uint64_t sh_RegQueryValueExA(CPUContext&, uint64_t* a) { if (a[4]) s32(a[4], 0); if (a[5]) s32(a[5], 0); return kErrorFileNotFound; }
+extern "C" uint64_t sh_RegQueryValueExW(CPUContext&, uint64_t* a) { if (a[4]) s32(a[4], 0); if (a[5]) s32(a[5], 0); return kErrorFileNotFound; }
+extern "C" uint64_t sh_RegEnumKeyExA(CPUContext&, uint64_t*) { return kErrorFileNotFound; }
+extern "C" uint64_t sh_RegEnumKeyExW(CPUContext&, uint64_t*) { return kErrorFileNotFound; }
+extern "C" uint64_t sh_RegQueryInfoKeyW(CPUContext&, uint64_t*) { return kErrorFileNotFound; }
+extern "C" uint64_t sh_RegCloseKey(CPUContext&, uint64_t*) { return 0; }
+
+// ------------------------------------------------------------- crypto
+extern "C" uint64_t sh_CryptAcquireContextA(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0x6001); return 1; }
+extern "C" uint64_t sh_CryptAcquireContextW(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0x6001); return 1; }
+extern "C" uint64_t sh_CryptReleaseContext(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CryptGenRandom(CPUContext&, uint64_t* a) {
+    std::random_device rd; uint8_t* p = (uint8_t*)xlate(a[2]);
+    for (uint32_t i = 0; i < U32(a, 3); i++) p[i] = (uint8_t)rd();
+    return 1;
+}
+extern "C" uint64_t sh_CryptCreateHash(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0x6002); return 1; }
+extern "C" uint64_t sh_CryptHashData(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CryptDestroyHash(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CryptGetHashParam(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CryptGenKey(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0x6003); return 1; }
+extern "C" uint64_t sh_CryptDestroyKey(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CryptEncrypt(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CryptDecrypt(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_RegisterEventSourceW(CPUContext&, uint64_t*) { return 0x8001; }
+extern "C" uint64_t sh_DeregisterEventSource(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_ReportEventW(CPUContext&, uint64_t*) { return 1; }
+
+// ------------------------------------------------------------- user32
+static void fill_rect(uint64_t dst, int32_t l, int32_t t, int32_t r, int32_t b) {
+    if (!dst) return; s32(dst, (uint32_t)l); s32(dst + 4, (uint32_t)t); s32(dst + 8, (uint32_t)r); s32(dst + 12, (uint32_t)b);
+}
+extern "C" uint64_t sh_GetClientRect(CPUContext&, uint64_t* a) { fill_rect(a[1], 0, 0, 1920, 1080); return 1; }
+extern "C" uint64_t sh_GetWindowRect(CPUContext&, uint64_t* a) { fill_rect(a[1], 0, 0, 1920, 1080); return 1; }
+extern "C" uint64_t sh_AdjustWindowRect(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetRect(CPUContext&, uint64_t* a) { fill_rect(a[0], I32(a,1), I32(a,2), I32(a,3), I32(a,4)); return 1; }
+extern "C" uint64_t sh_ClientToScreen(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_ScreenToClient(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetCursorPos(CPUContext&, uint64_t* a) {
+    if (a[0]) { s32(a[0], (uint32_t)input_state().mouse_x); s32(a[0] + 4, (uint32_t)input_state().mouse_y); }
+    return 1;
+}
+extern "C" uint64_t sh_SetCursorPos(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_ClipCursor(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_ShowCursor(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetAsyncKeyState(CPUContext&, uint64_t* a) {
+    uint32_t k = U32(a, 0) & 0xFF; const InputState& s = input_state();
+    return s.keys[k] ? 0x8000u : 0;
+}
+extern "C" uint64_t sh_GetKeyboardState(CPUContext&, uint64_t* a) {
+    if (a[0]) std::memcpy(guest_buf(a[0]), input_state().keys, 256);
+    return 1;
+}
+extern "C" uint64_t sh_GetKeyNameTextW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_keybd_event(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetSystemMetrics(CPUContext&, uint64_t* a) {
+    switch (U32(a, 0)) { case 0: case 1: return 1920; case 2: return 1080; case 4: return 1; default: return 0; }
+}
+extern "C" uint64_t sh_GetDesktopWindow(CPUContext&, uint64_t*) { return 0x9004; }
+extern "C" uint64_t sh_GetForegroundWindow(CPUContext&, uint64_t*) { return 0x9005; }
+extern "C" uint64_t sh_GetActiveWindow(CPUContext&, uint64_t*) { return 0x9005; }
+extern "C" uint64_t sh_GetTopWindow(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetWindow(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CreateWindowExA(CPUContext&, uint64_t*) { return 0x9006; }
+extern "C" uint64_t sh_RegisterClassA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_RegisterClassExA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UnregisterClassA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_DestroyWindow(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_ShowWindow(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_MoveWindow(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetWindowPos(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetWindowLongA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetWindowLongPtrA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetWindowLongPtrW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetWindowLongA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetWindowLongPtrA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetWindowLongPtrW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetWindowTextA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetWindowTextA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetDlgItemTextA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetWindowPlacement(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_AttachThreadInput(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_IsWindow(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_IsWindowVisible(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetForegroundWindow(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetWindowThreadProcessId(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], (uint32_t)getpid()); return 1; }
+extern "C" uint64_t sh_DefWindowProcA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CallWindowProcW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_PeekMessageA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetMessageA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_TranslateMessage(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_DispatchMessageA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_PostQuitMessage(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_PostMessageA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_PostThreadMessageA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_MessageBoxA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_MessageBoxW(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_EnumChildWindows(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetWindowsHookExA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UnhookWindowsHookEx(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CallNextHookEx(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_LoadStringA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_LoadStringW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_LoadCursorA(CPUContext&, uint64_t*) { return 0x9007; }
+extern "C" uint64_t sh_LoadIconA(CPUContext&, uint64_t*) { return 0x9007; }
+extern "C" uint64_t sh_LoadImageA(CPUContext&, uint64_t*) { return 0x9007; }
+extern "C" uint64_t sh_GetDC(CPUContext&, uint64_t*) { return 0x9008; }
+extern "C" uint64_t sh_ReleaseDC(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_DrawTextW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_FillRect(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_TrackMouseEvent(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_RegisterRawInputDevices(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetRawInputData(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_RegisterDeviceNotificationA(CPUContext&, uint64_t*) { return 0x9009; }
+extern "C" uint64_t sh_RegisterDeviceNotificationW(CPUContext&, uint64_t*) { return 0x9009; }
+extern "C" uint64_t sh_UnregisterDeviceNotification(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UpdateLayeredWindow(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SystemParametersInfoA(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetProcessWindowStation(CPUContext&, uint64_t*) { return 0x9100; }
+extern "C" uint64_t sh_GetUserObjectInformationW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetDisplayConfigBufferSizes(CPUContext&, uint64_t* a) {
+    if (a[1]) s32(a[1], 1); if (a[2]) s32(a[2], 0); return 0;
+}
+extern "C" uint64_t sh_QueryDisplayConfig(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_DisplayConfigGetDeviceInfo(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_MonitorFromPoint(CPUContext&, uint64_t*) { return 0x9101; }
+extern "C" uint64_t sh_MonitorFromWindow(CPUContext&, uint64_t*) { return 0x9101; }
+extern "C" uint64_t sh_GetMonitorInfoA(CPUContext&, uint64_t* a) {
+    if (a[1]) { zero_guest(a[1], 40); fill_rect(a[1] + 4, 0, 0, 1920, 1080); fill_rect(a[1] + 20, 0, 0, 1920, 1080); }
+    return 1;
+}
+extern "C" uint64_t sh_GetMonitorInfoW(CPUContext& c, uint64_t* a) { return sh_GetMonitorInfoA(c, a); }
+extern "C" uint64_t sh_EnumDisplayMonitors(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_EnumDisplayDevicesA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_EnumDisplaySettingsW(CPUContext&, uint64_t*) { return 0; }
+
+// ------------------------------------------------------------- gdi
+extern "C" uint64_t sh_CreateCompatibleDC(CPUContext&, uint64_t*) { return 0x9201; }
+extern "C" uint64_t sh_CreateCompatibleBitmap(CPUContext&, uint64_t*) { return 0x9202; }
+extern "C" uint64_t sh_CreateDIBSection(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0); return 0; }
+extern "C" uint64_t sh_SelectObject(CPUContext&, uint64_t*) { return 0x9203; }
+extern "C" uint64_t sh_DeleteObject(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_DeleteDC(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CreateSolidBrush(CPUContext&, uint64_t*) { return 0x9204; }
+extern "C" uint64_t sh_CreateFontIndirectA(CPUContext&, uint64_t*) { return 0x9205; }
+extern "C" uint64_t sh_CreateDCW(CPUContext&, uint64_t*) { return 0x9206; }
+extern "C" uint64_t sh_SetTextColor(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetBkColor(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetBkMode(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetMapMode(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetDeviceCaps(CPUContext&, uint64_t* a) { return U32(a, 1) == 12 ? 32 : U32(a, 1) == 8 ? 1920 : 0; }
+extern "C" uint64_t sh_GetDIBits(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetObjectA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetObjectW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_ExtTextOutW(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_ExtEscape(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_ChoosePixelFormat(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetPixelFormat(CPUContext&, uint64_t*) { return 1; }
+
+// ------------------------------------------------------------- opengl
+extern "C" uint64_t sh_glGetString(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_wglCreateContext(CPUContext&, uint64_t*) { return 0x9301; }
+extern "C" uint64_t sh_wglMakeCurrent(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_wglDeleteContext(CPUContext&, uint64_t*) { return 1; }
+
+// ------------------------------------------------------------- networking
+static thread_local int t_wsa = 0;
+static int wsa_from_errno(int e) {
+    switch (e) {
+        case 0: return 0; case EAGAIN: return 10035; case ECONNRESET: return 10054;
+        case ECONNREFUSED: return 10061; case ETIMEDOUT: return 10060; case ENETUNREACH: return 10051;
+        case EADDRINUSE: return 10048; case EADDRNOTAVAIL: return 10049; case ENOENT: return 10093;
+        default: return 10004;
+    }
+}
+extern "C" uint64_t sh_WSAStartup(CPUContext&, uint64_t* a) { if (a[1]) s16(a[1], 0x0202); return 0; }
+extern "C" uint64_t sh_WSACleanup(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_WSAGetLastError(CPUContext&, uint64_t*) { int e = errno; return (uint64_t)(t_wsa ? t_wsa : wsa_from_errno(e)); }
+extern "C" uint64_t sh_WSASetLastError(CPUContext&, uint64_t* a) { t_wsa = (int)U32(a, 0); return 0; }
+extern "C" uint64_t sh_socket(CPUContext&, uint64_t* a) {
+    int fd = ::socket((int)a[0], (int)a[1], (int)a[2]);
+    if (fd < 0) { t_wsa = wsa_from_errno(errno); return kInvalidHandleValue; }
+    return (uint64_t)fd;
+}
+extern "C" uint64_t sh_WSASocketW(CPUContext& c, uint64_t* a) { return sh_socket(c, a); }
+extern "C" uint64_t sh_bind(CPUContext&, uint64_t* a) { return ::bind((int)a[0], (const sockaddr*)xlate(a[1]), (socklen_t)a[2]) == 0 ? 0 : kInvalidHandleValue; }
+extern "C" uint64_t sh_connect(CPUContext&, uint64_t* a) {
+    int r = ::connect((int)a[0], (const sockaddr*)xlate(a[1]), (socklen_t)a[2]);
+    if (r) { t_wsa = wsa_from_errno(errno); return kInvalidHandleValue; }
+    return 0;
+}
+extern "C" uint64_t sh_listen(CPUContext&, uint64_t* a) { return ::listen((int)a[0], (int)a[1]) == 0 ? 0 : kInvalidHandleValue; }
+extern "C" uint64_t sh_accept(CPUContext&, uint64_t* a) {
+    socklen_t len = a[2] ? (socklen_t)l32(a[2]) : 0;
+    int fd = ::accept((int)a[0], a[1] ? (sockaddr*)xlate(a[1]) : nullptr, a[2] ? &len : nullptr);
+    if (a[2]) s32(a[2], len);
+    return fd < 0 ? kInvalidHandleValue : (uint64_t)fd;
+}
+extern "C" uint64_t sh_send(CPUContext&, uint64_t* a) {
+    ssize_t n = ::send((int)a[0], (const void*)xlate(a[1]), (size_t)a[2], (int)a[3]);
+    if (n < 0) { t_wsa = wsa_from_errno(errno); return kInvalidHandleValue; }
+    return (uint64_t)n;
+}
+extern "C" uint64_t sh_recv(CPUContext&, uint64_t* a) {
+    ssize_t n = ::recv((int)a[0], (void*)xlate(a[1]), (size_t)a[2], (int)a[3]);
+    if (n < 0) { t_wsa = wsa_from_errno(errno); return kInvalidHandleValue; }
+    return (uint64_t)n;
+}
+extern "C" uint64_t sh_sendto(CPUContext&, uint64_t* a) {
+    ssize_t n = ::sendto((int)a[0], (const void*)xlate(a[1]), (size_t)a[2], (int)a[3], (const sockaddr*)xlate(a[4]), (socklen_t)a[5]);
+    return n < 0 ? kInvalidHandleValue : (uint64_t)n;
+}
+extern "C" uint64_t sh_recvfrom(CPUContext&, uint64_t* a) {
+    socklen_t len = a[5] ? (socklen_t)l32(a[5]) : 0;
+    ssize_t n = ::recvfrom((int)a[0], (void*)xlate(a[1]), (size_t)a[2], (int)a[3], (sockaddr*)xlate(a[4]), a[5] ? &len : nullptr);
+    if (a[5]) s32(a[5], len);
+    return n < 0 ? kInvalidHandleValue : (uint64_t)n;
+}
+extern "C" uint64_t sh_shutdown(CPUContext&, uint64_t* a) { return ::shutdown((int)a[0], (int)a[1]) == 0 ? 0 : kInvalidHandleValue; }
+extern "C" uint64_t sh_closesocket(CPUContext&, uint64_t* a) { return ::close((int)a[0]) == 0 ? 0 : kInvalidHandleValue; }
+extern "C" uint64_t sh_setsockopt(CPUContext&, uint64_t* a) { return ::setsockopt((int)a[0], (int)a[1], (int)a[2], (const void*)xlate(a[3]), (socklen_t)a[4]) == 0 ? 0 : kInvalidHandleValue; }
+extern "C" uint64_t sh_getsockopt(CPUContext&, uint64_t* a) {
+    socklen_t len = (socklen_t)l32(a[4]);
+    int r = ::getsockopt((int)a[0], (int)a[1], (int)a[2], (void*)xlate(a[3]), &len);
+    s32(a[4], len); return r == 0 ? 0 : kInvalidHandleValue;
+}
+extern "C" uint64_t sh_getsockname(CPUContext&, uint64_t* a) { socklen_t len = (socklen_t)l32(a[2]); int r = ::getsockname((int)a[0], (sockaddr*)xlate(a[1]), &len); s32(a[2], len); return r == 0 ? 0 : kInvalidHandleValue; }
+extern "C" uint64_t sh_getpeername(CPUContext&, uint64_t* a) { socklen_t len = (socklen_t)l32(a[2]); int r = ::getpeername((int)a[0], (sockaddr*)xlate(a[1]), &len); s32(a[2], len); return r == 0 ? 0 : kInvalidHandleValue; }
+extern "C" uint64_t sh_ioctlsocket(CPUContext&, uint64_t* a) {
+    int fd = (int)a[0]; long cmd = (long)U32(a, 1);
+    if (cmd == 0x8004667Eu) { int nb = (int)(l32(a[2]) != 0); return ioctl(fd, FIONBIO, &nb) == 0 ? 0 : kInvalidHandleValue; }
+    if (cmd == 0x4004667Fu) { int avail = 0; ioctl(fd, FIONREAD, &avail); s32(a[2], avail); return 0; }
+    return 0;
+}
+extern "C" uint64_t sh_select(CPUContext&, uint64_t* a) {
+    auto read_set = [&](uint64_t p, std::vector<int>& fds) {
+        if (!p) return; uint32_t n = l32(p);
+        if (n > 64) n = 64;
+        for (uint32_t i = 0; i < n; i++) fds.push_back((int)l64(p + 4 + i * 8));
+    };
+    std::vector<int> rf, wf, ef;
+    read_set(a[1], rf); read_set(a[2], wf); read_set(a[3], ef);
+    std::vector<pollfd> pf;
+    auto add = [&](std::vector<int>& v, short ev) { for (int fd : v) pf.push_back({fd, ev, 0}); };
+    add(rf, POLLIN); add(wf, POLLOUT); add(ef, POLLERR);
+    int timeout = -1;
+    if (a[4]) { timeout = (int)(l32(a[4]) * 1000 + l32(a[4] + 4) / 1000); }
+    int r = ::poll(pf.data(), pf.size(), timeout);
+    if (r < 0) { t_wsa = wsa_from_errno(errno); return kInvalidHandleValue; }
+    auto clear_write = [&](uint64_t p, std::vector<int>& v, short ev) {
+        if (!p) return; uint32_t n = 0;
+        for (size_t i = 0; i < v.size(); i++) {
+            auto it = std::find_if(pf.begin(), pf.end(), [&](const pollfd& q){ return q.fd == v[i]; });
+            if (it != pf.end() && (it->revents & ev)) { s64(p + 4 + n * 8, (uint64_t)v[i]); n++; }
+        }
+        s32(p, n);
+    };
+    clear_write(a[1], rf, POLLIN); clear_write(a[2], wf, POLLOUT); clear_write(a[3], ef, POLLERR);
+    return (uint64_t)r;
+}
+extern "C" uint64_t sh___WSAFDIsSet(CPUContext&, uint64_t* a) {
+    uint32_t n = l32(a[0]); for (uint32_t i = 0; i < n && i < 64; i++) if (l64(a[0] + 4 + i * 8) == a[1]) return 1;
+    return 0;
+}
+extern "C" uint64_t sh_htonl(CPUContext&, uint64_t* a) { return __builtin_bswap32(U32(a, 0)); }
+extern "C" uint64_t sh_htons(CPUContext&, uint64_t* a) { return (uint16_t)__builtin_bswap16((uint16_t)U32(a, 0)); }
+extern "C" uint64_t sh_ntohl(CPUContext&, uint64_t* a) { return __builtin_bswap32(U32(a, 0)); }
+extern "C" uint64_t sh_ntohs(CPUContext&, uint64_t* a) { return (uint16_t)__builtin_bswap16((uint16_t)U32(a, 0)); }
+extern "C" uint64_t sh_inet_addr(CPUContext&, uint64_t* a) { uint32_t v; return inet_pton(AF_INET, guest_cstr(a[0]), &v) == 1 ? v : 0xffffffffu; }
+extern "C" uint64_t sh_inet_ntoa(CPUContext&, uint64_t* a) {
+    static thread_local char buf[32]; uint32_t v = U32(a, 0);
+    inet_ntop(AF_INET, &v, buf, sizeof buf); return (uint64_t)buf;
+}
+extern "C" uint64_t sh_inet_pton(CPUContext&, uint64_t* a) { return inet_pton((int)a[0], guest_cstr(a[1]), (void*)xlate(a[2])) == 1 ? 1 : 0; }
+extern "C" uint64_t sh_inet_ntop(CPUContext&, uint64_t* a) { return inet_ntop((int)a[0], (const void*)xlate(a[1]), guest_buf(a[2]), (socklen_t)a[3]) ? (uint64_t)guest_buf(a[2]) : 0; }
+extern "C" uint64_t sh_gethostname(CPUContext&, uint64_t* a) { return ::gethostname(guest_buf(a[0]), (size_t)a[1]) == 0 ? 0 : kInvalidHandleValue; }
+extern "C" uint64_t sh_gethostbyname(CPUContext&, uint64_t*) { t_wsa = 11001; return 0; }
+extern "C" uint64_t sh_getaddrinfo(CPUContext&, uint64_t*) { t_wsa = 11001; return 11001; }
+extern "C" uint64_t sh_freeaddrinfo(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_getnameinfo(CPUContext&, uint64_t*) { return 11001; }
+extern "C" uint64_t sh_getservbyname(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_WSAIoctl(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_WSACreateEvent(CPUContext&, uint64_t*) {
+    HObj* o = new HObj(); o->kind = HK_EVENT; o->manual = true; return handle_new(o);
+}
+extern "C" uint64_t sh_WSAEventSelect(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_WSAEnumNetworkEvents(CPUContext&, uint64_t* a) { if (a[1]) s64(a[1], 0); return 0; }
+extern "C" uint64_t sh_WSAWaitForMultipleEvents(CPUContext&, uint64_t* a) {
+    uint32_t n = U32(a, 0); uint32_t ms = U32(a, 3);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms == 0xFFFFFFFFu ? 0 : ms);
+    for (;;) {
+        for (uint32_t i = 0; i < n && i < 64; i++) {
+            HObj* o = handle_get(l64(a[1] + i * 8));
+            if (o) { std::lock_guard<std::mutex> g(o->m); if (o->signaled) return i + 0x100; }
+        }
+        if (ms == 0) return 258;
+        if (ms != 0xFFFFFFFFu && std::chrono::steady_clock::now() >= deadline) return 258;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// ------------------------------------------------------------- COM / shell
+extern "C" uint64_t sh_CoInitializeEx(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CoInitialize(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CoUninitialize(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CoCreateInstance(CPUContext&, uint64_t* a) {
+    // args: rclsid, pUnkOuter, dwClsContext, riid, ppv
+    const void* clsid = (void*)xlate(a[0]);
+    void* ppv = (void*)xlate(a[4]);
+
+    // Intercept XAudio2 CLSIDs
+    if (is_xaudio2_clsid(clsid)) {
+        const void* iid = (void*)xlate(a[3]);
+        HRESULT hr = xaudio2_cocreate(clsid, iid, &ppv);
+        if (ppv) s64(a[4], (uint64_t)ppv);
+        return (uint64_t)hr;
+    }
+
+    if (ppv) s64(a[4], 0);
+    return 0x80004002u; // CLASS_E_CLASSNOTAVAILABLE
+}
+extern "C" uint64_t sh_CoTaskMemAlloc(CPUContext&, uint64_t* a) { return (uint64_t)guest_alloc(a[0]); }
+extern "C" uint64_t sh_CoTaskMemFree(CPUContext&, uint64_t* a) { guest_free((void*)a[0]); return 0; }
+extern "C" uint64_t sh_CoCreateGuid(CPUContext&, uint64_t* a) {
+    std::random_device rd; uint8_t* p = (uint8_t*)xlate(a[0]);
+    for (int i = 0; i < 16; i++) p[i] = (uint8_t)rd();
+    p[7] = (uint8_t)((p[7] & 0x0F) | 0x40); p[8] = (uint8_t)((p[8] & 0x3F) | 0x80);
+    return 0;
+}
+extern "C" uint64_t sh_CoSetProxyBlanket(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CoInitializeSecurity(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CreateStreamOnHGlobal(CPUContext&, uint64_t* a) { if (a[2]) s64(a[2], 0); return 0x80004005u; }
+extern "C" uint64_t sh_PropVariantClear(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UuidCreate(CPUContext&, uint64_t* a) { return sh_CoCreateGuid(dummy_ctx(), a); }
+extern "C" uint64_t sh_VariantInit(CPUContext&, uint64_t* a) { zero_guest(a[0], 24); return 0; }
+extern "C" uint64_t sh_VariantClear(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SysAllocString(CPUContext&, uint64_t* a) {
+    std::u16string s = read_wide(a[0]); uint32_t bytes = (uint32_t)(s.size() * 2);
+    uint8_t* p = (uint8_t*)std::malloc(bytes + 6); if (!p) return 0;
+    *(uint32_t*)p = bytes; for (size_t i = 0; i < s.size(); i++) *(uint16_t*)(p + 4 + i * 2) = (uint16_t)s[i];
+    *(uint16_t*)(p + 4 + bytes) = 0; return (uint64_t)(p + 4);
+}
+extern "C" uint64_t sh_SysFreeString(CPUContext&, uint64_t* a) { if (a[0]) std::free((void*)(a[0] - 4)); return 0; }
+extern "C" uint64_t sh_SHGetFolderPathW(CPUContext&, uint64_t* a) { write_wide(a[4], u"C:\\Users\\player\\Documents", 260); return 0; }
+extern "C" uint64_t sh_SHGetSpecialFolderPathW(CPUContext&, uint64_t* a) { write_wide(a[1], u"C:\\Users\\player\\Documents", 260); return 1; }
+extern "C" uint64_t sh_SHCreateDirectoryExW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_ShellExecuteExW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_ShellExecuteW(CPUContext&, uint64_t*) { return 33; }
+extern "C" uint64_t sh_ShellExecuteA(CPUContext&, uint64_t*) { return 33; }
+extern "C" uint64_t sh_PathFindFileNameA(CPUContext&, uint64_t* a) {
+    const char* s = guest_cstr(a[0]); const char* p = std::strrchr(s, '\\');
+    const char* q = std::strrchr(s, '/'); if (!p || (q && q > p)) p = q;
+    return p ? a[0] + (uint64_t)(p - s) + 1 : a[0];
+}
+
+// ------------------------------------------------------------- version
+extern "C" uint64_t sh_GetFileVersionInfoSizeA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetFileVersionInfoA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_VerQueryValueA(CPUContext&, uint64_t*) { return 0; }
+
+// ------------------------------------------------------------- setupapi / hid / wic
+extern "C" uint64_t sh_SetupDiGetClassDevsW(CPUContext&, uint64_t*) { return kInvalidHandleValue; }
+extern "C" uint64_t sh_SetupDiDestroyDeviceInfoList(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetupDiEnumDeviceInterfaces(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetupDiGetDeviceInterfaceDetailW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetupDiGetDeviceInstanceIdW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_HidD_GetHidGuid(CPUContext&, uint64_t* a) {
+    if (a[0]) {
+        uint8_t g[16] = {0xb2,0x55,0x1e,0x4d,0x6f,0xf1,0xcf,0x11,0x88,0xcb,0x00,0x11,0x11,0x00,0x00,0x30};
+        std::memcpy(guest_buf(a[0]), g, 16);
+    }
+    return 0;
+}
+extern "C" uint64_t sh_HidD_GetAttributes(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_HidD_GetPreparsedData(CPUContext&, uint64_t* a) { if (a[1]) s64(a[1], 0); return 0; }
+extern "C" uint64_t sh_HidD_FreePreparsedData(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_HidD_SetFeature(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_HidD_GetFeature(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_HidD_GetManufacturerString(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_HidD_GetProductString(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_HidD_GetSerialNumberString(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_HidP_GetCaps(CPUContext&, uint64_t*) { return 0xC0110000u; }
+extern "C" uint64_t sh_HidP_GetButtonCaps(CPUContext&, uint64_t*) { return 0xC0110000u; }
+extern "C" uint64_t sh_HidP_GetValueCaps(CPUContext&, uint64_t*) { return 0xC0110000u; }
+extern "C" uint64_t sh_WICConvertBitmapSource(CPUContext&, uint64_t*) { return 0x80004005u; }
+
+// ------------------------------------------------------------- IPC helpers
+extern "C" uint64_t sh_GetIfTable(CPUContext&, uint64_t*) { return 232; }
+extern "C" uint64_t sh_GetIfEntry(CPUContext&, uint64_t*) { return 232; }
+extern "C" uint64_t sh_GetBestInterface(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], 1); return 0; }
+extern "C" uint64_t sh_GetAdaptersAddresses(CPUContext&, uint64_t*) { return 232; }
+extern "C" uint64_t sh_WTSRegisterSessionNotification(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_WTSUnRegisterSessionNotification(CPUContext&, uint64_t*) { return 1; }
+
+// ------------------------------------------------------------- xinput / dinput
+extern "C" uint64_t sh_XInputGetState(CPUContext&, uint64_t* a) {
+    const InputState& s = input_state();
+    if (a[0] != 0 || !s.connected) return kErrorDeviceNotConnected;
+    if (a[1]) {
+        zero_guest(a[1], 16);
+        s32(a[1], (uint32_t)s.buttons);
+        *(uint8_t*)guest_buf(a[1] + 4) = (uint8_t)(int)((s.lt < 0 ? 0 : s.lt) * 255);
+        *(uint8_t*)guest_buf(a[1] + 5) = (uint8_t)(int)((s.rt < 0 ? 0 : s.rt) * 255);
+        int16_t lx = (int16_t)(s.lx * 32767), ly = (int16_t)(s.ly * 32767);
+        int16_t rx = (int16_t)(s.rx * 32767), ry = (int16_t)(s.ry * 32767);
+        std::memcpy(guest_buf(a[1] + 8), &lx, 2); std::memcpy(guest_buf(a[1] + 10), &ly, 2);
+        std::memcpy(guest_buf(a[1] + 12), &rx, 2); std::memcpy(guest_buf(a[1] + 14), &ry, 2);
+    }
+    return 0;
+}
+extern "C" uint64_t sh_XInputSetState(CPUContext&, uint64_t* a) { return input_state().connected ? 0 : kErrorDeviceNotConnected; }
+extern "C" uint64_t sh_XInputGetCapabilities(CPUContext&, uint64_t* a) {
+    if (!input_state().connected) return kErrorDeviceNotConnected;
+    if (a[2]) { zero_guest(a[2], 20); s32(a[2], 4); s32(a[2] + 4, 0xF3FF); }
+    return 0;
+}
+extern "C" uint64_t sh_DirectInput8Create(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0); return 0x80004005u; }
+
+// ------------------------------------------------------------- audio / video
+extern "C" uint64_t sh_timeGetDevCaps(CPUContext&, uint64_t* a) { if (a[0]) { s32(a[0], 1); s32(a[0] + 4, 1000); } return 0; }
+extern "C" uint64_t sh_timeBeginPeriod(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_timeEndPeriod(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_waveOutOpen(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], 0x9701); return 0; }
+extern "C" uint64_t sh_waveOutClose(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_waveOutPrepareHeader(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_waveOutUnprepareHeader(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_waveOutWrite(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_waveOutPause(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_waveOutRestart(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_waveOutReset(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_waveOutSetVolume(CPUContext&, uint64_t*) { return 0; }
+
+// Bink: Phase 3 - Hardware video playback via NDK MediaCodec
+extern "C" uint64_t sh_BinkOpen(CPUContext&, uint64_t* a) {
+    const char* filename = guest_cstr(a[0]);
+    uint32_t flags = U32(a, 1);
+    return BinkOpen(filename, flags);
+}
+extern "C" uint64_t sh_BinkClose(CPUContext&, uint64_t* a) {
+    BinkClose(a[0]);
+    return 0;
+}
+extern "C" uint64_t sh_BinkDoFrame(CPUContext&, uint64_t* a) {
+    return BinkDoFrame(a[0]);
+}
+extern "C" uint64_t sh_BinkNextFrame(CPUContext&, uint64_t* a) {
+    return BinkNextFrame(a[0]);
+}
+extern "C" uint64_t sh_BinkWait(CPUContext&, uint64_t* a) {
+    return BinkWait(a[0]);
+}
+extern "C" uint64_t sh_BinkPause(CPUContext&, uint64_t* a) {
+    BinkPause(a[0], (int)a[1]);
+    return 0;
+}
+extern "C" uint64_t sh_BinkGoto(CPUContext&, uint64_t* a) {
+    BinkGoto(a[0], U32(a, 1), (int)a[2]);
+    return 0;
+}
+extern "C" uint64_t sh_BinkSetVolume(CPUContext&, uint64_t* a) {
+    BinkSetVolume(a[0], (int)a[1]);
+    return 0;
+}
+extern "C" uint64_t sh_BinkSetSpeakerVolumes(CPUContext&, uint64_t* a) {
+    BinkSetSpeakerVolumes(a[0], (int)a[1], (const int*)xlate(a[2]));
+    return 0;
+}
+extern "C" uint64_t sh_BinkSetSoundTrack(CPUContext&, uint64_t* a) {
+    BinkSetSoundTrack(a[0], (int)a[1]);
+    return 0;
+}
+extern "C" uint64_t sh_BinkSetSoundSystem2(CPUContext&, uint64_t* a) {
+    BinkSetSoundSystem2(a[0], (void*)xlate(a[1]));
+    return 0;
+}
+extern "C" uint64_t sh_BinkSetOSFileCallbacks(CPUContext&, uint64_t* a) {
+    BinkSetOSFileCallbacks(a[0], (void*)xlate(a[1]));
+    return 0;
+}
+extern "C" uint64_t sh_BinkSetIOSize(CPUContext&, uint64_t* a) {
+    BinkSetIOSize(a[0], U32(a, 1));
+    return 0;
+}
+extern "C" uint64_t sh_BinkSetMemory(CPUContext&, uint64_t* a) {
+    BinkSetMemory(a[0], (void*)xlate(a[1]), U32(a, 2));
+    return 0;
+}
+extern "C" uint64_t sh_BinkGetFrameBuffersInfo(CPUContext&, uint64_t* a) {
+    return BinkGetFrameBuffersInfo(a[0], (void*)xlate(a[1]));
+}
+extern "C" uint64_t sh_BinkRegisterFrameBuffers(CPUContext&, uint64_t* a) {
+    return BinkRegisterFrameBuffers(a[0], (void*)xlate(a[1]));
+}
+extern "C" uint64_t sh_BinkShouldSkip(CPUContext&, uint64_t* a) {
+    return BinkShouldSkip(a[0]);
+}
+extern "C" uint64_t sh_BinkOpenXAudio27(CPUContext&, uint64_t* a) {
+    return BinkOpenXAudio27(a[0], (void*)xlate(a[1]));
+}
+extern "C" uint64_t sh_BinkOpenXAudio28(CPUContext&, uint64_t* a) {
+    return BinkOpenXAudio28(a[0], (void*)xlate(a[1]));
+}
+
+// ------------------------------------------------------------- graphics entry points
+extern "C" uint64_t sh_D3D11CreateDevice(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0); return 0x80004005u; }
+extern "C" uint64_t sh_Direct3DCreate9(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CreateDXGIFactory1(CPUContext&, uint64_t* a) { if (a[1]) s64(a[1], 0); return 0x80004005u; }
+extern "C" uint64_t sh_D3DCompile(CPUContext&, uint64_t*) { return 0x80004005u; }
+extern "C" uint64_t sh_GFSDK_Aftermath_DX11_Initialize(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GFSDK_Aftermath_DX11_CreateContextHandle(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GFSDK_Aftermath_GetData(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GFSDK_Aftermath_GetDeviceStatus(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], 0); return 0; }
+extern "C" uint64_t sh_GFSDK_Aftermath_GetPageFaultInformation(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GFSDK_Aftermath_SetEventMarker(CPUContext&, uint64_t*) { return 0; }
+
+// ------------------------------------------------------------- vendors
+extern "C" uint64_t sh_SteamAPI_Init(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SteamAPI_Shutdown(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SteamAPI_RestartAppIfNecessary(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SteamAPI_RunCallbacks(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SteamAPI_RegisterCallback(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SteamAPI_UnregisterCallback(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SteamAPI_GetHSteamPipe(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SteamAPI_GetHSteamUser(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SteamInternal_ContextInit(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SteamInternal_CreateInterface(CPUContext&, uint64_t*) { return 0; }
+
+extern "C" uint64_t sh_UPLAY_Start(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_Quit(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_Update(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_GetLastError(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_GetNextEvent(CPUContext&, uint64_t* a) { if (a[0]) s32(a[0], 0); return 0; }
+extern "C" uint64_t sh_UPLAY_USER_IsInOfflineMode(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UPLAY_USER_IsOwned(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UPLAY_USER_GetNameUtf8(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], (uint64_t)"player"); return 0; }
+extern "C" uint64_t sh_UPLAY_USER_GetTicketUtf8(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], (uint64_t)""); return 0; }
+extern "C" uint64_t sh_UPLAY_USER_GetAccountIdUtf8(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], (uint64_t)"0"); return 0; }
+extern "C" uint64_t sh_UPLAY_USER_GetEmailUtf8(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], (uint64_t)""); return 0; }
+extern "C" uint64_t sh_UPLAY_USER_GetGPUScore(CPUContext&, uint64_t*) { return 2; }
+extern "C" uint64_t sh_UPLAY_USER_GetCPUScore(CPUContext&, uint64_t*) { return 2; }
+extern "C" uint64_t sh_UPLAY_USER_GetGPUScoreConfidenceLevel(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UPLAY_USER_GetConsumableItems(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OPTIONS_Open(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OPTIONS_Close(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OPTIONS_Enumerate(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OPTIONS_Set(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OPTIONS_Apply(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OPTIONS_SetInGameState(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OPTIONS_ReleaseKeyValueList(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OVERLAY_Show(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OVERLAY_SetShopUrl(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OVERLAY_ShowShopUrl(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_OVERLAY_ShowNotification(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_SAVE_GetSavegames(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_SAVE_Open(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_SAVE_Close(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_SAVE_Read(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_SAVE_Write(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_SAVE_SetName(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_SAVE_Remove(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_ACH_GetAchievements(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_ACH_ReleaseAchievementList(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_ACH_EarnAchievement(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_FRIENDS_Init(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_PRESENCE_SetPresence(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_INSTALLER_Init(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_INSTALLER_UpdateInstallOrder(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_INSTALLER_AreChunksInstalled(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UPLAY_HasOverlappedOperationCompleted(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UPLAY_GetOverlappedOperationResult(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_PARTY_Init(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_WIN_RefreshActions(CPUContext&, uint64_t*) { return 0; }
+
+// Tobii eye tracking: disconnected host.
+extern "C" uint64_t sh_Tobii_IsConnected(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_Start(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_Stop(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_Update(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_UpdateInteraction(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_TimeSinceLastGazePacket(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_GetUpdateRate(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_GetUserPresence(CPUContext&, uint64_t* a) { if (a[0]) s32(a[0], 0); return 0; }
+extern "C" uint64_t sh_Tobii_SetWindow(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_GetNewGazePoints(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], 0); return 0; }
+extern "C" uint64_t sh_Tobii_GetInfiniteScreenAngles(CPUContext&, uint64_t* a) { if (a[0]) zero_guest(a[0], 12); return 0; }
+extern "C" uint64_t sh_Tobii_UpdateInfiniteScreenSettings(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_Tobii_GetNewHeadPoses(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], 0); return 0; }
+extern "C" uint64_t sh_Tobii_Ctor(CPUContext&, uint64_t*) { return 0; }
+
+// Oodle: Phase 3 - Clean-room decompression (Kraken/Mermaid/Selkie/Leviathan)
+extern "C" uint64_t sh_OodleLZ_Decompress(CPUContext&, uint64_t* a) {
+    // args: src_buf, src_len, dst_buf, dst_len, compressor, level, thread_phase, dst_base, dst_base_size, cb, cb_ctx, scratch, scratch_size
+    const void* src_buf = (void*)xlate(a[0]);
+    size_t src_len = (size_t)a[1];
+    void* dst_buf = (void*)xlate(a[2]);
+    size_t dst_len = (size_t)a[3];
+    int compressor = (int)a[4];
+    int level = (int)a[5];
+    int thread_phase = (int)a[6];
+    void* dst_base = (void*)xlate(a[7]);
+    size_t dst_base_size = (size_t)a[8];
+    void* cb = (void*)xlate(a[9]);
+    void* cb_ctx = (void*)xlate(a[10]);
+    void* scratch = (void*)xlate(a[11]);
+    size_t scratch_size = (size_t)a[12];
+
+    return OodleLZ_Decompress(src_buf, src_len, dst_buf, dst_len,
+                              compressor, level, thread_phase, dst_base, dst_base_size,
+                              cb, cb_ctx, scratch, scratch_size);
+}
+extern "C" uint64_t sh_OodleLZ_Compress(CPUContext&, uint64_t*) { return 0; } // Not implemented for decompression-only port
+extern "C" uint64_t sh_OodleLZ_GetCompressedBufferSizeNeeded(CPUContext&, uint64_t* a) { return a[1] * 2; }
+extern "C" uint64_t sh_OodlePlugins_SetAllocators(CPUContext&, uint64_t*) { return 0; }
+
+// Oodle Streaming Decoder
+extern "C" uint64_t sh_OodleLZDecoder_Create(CPUContext&, uint64_t* a) {
+    int compressor = (int)a[0];
+    int max_window_size = (int)a[1];
+    return (uint64_t)OodleLZDecoder_Create(compressor, max_window_size);
+}
+extern "C" uint64_t sh_OodleLZDecoder_DecodeSome(CPUContext&, uint64_t* a) {
+    void* decoder = (void*)a[0];
+    const void* src_buf = (void*)xlate(a[1]);
+    size_t src_len = (size_t)a[2];
+    void* dst_buf = (void*)xlate(a[3]);
+    size_t dst_len = (size_t)a[4];
+    int flush = (int)a[5];
+    int* used_input = (int*)xlate(a[6]);
+    return OodleLZDecoder_DecodeSome(decoder, src_buf, src_len, dst_buf, dst_len, flush, used_input);
+}
+extern "C" uint64_t sh_OodleLZDecoder_Destroy(CPUContext&, uint64_t* a) {
+    OodleLZDecoder_Destroy((void*)a[0]);
+    return 0;
+}
+
+// PDH: inert performance counters.
+extern "C" uint64_t sh_PdhOpenQueryA(CPUContext&, uint64_t* a) { if (a[1]) s64(a[1], 1); return 0; }
+extern "C" uint64_t sh_PdhCloseQuery(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_PdhCollectQueryData(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_PdhValidatePathW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_PdhAddCounterW(CPUContext&, uint64_t* a) { if (a[3]) s64(a[3], 1); return 0; }
+extern "C" uint64_t sh_PdhGetFormattedCounterValue(CPUContext&, uint64_t* a) {
+    if (a[2]) s32(a[2], 0); if (a[3]) { s32(a[3], 0); s64(a[3] + 8, 0); } return 0;
+}
+
+// PSAPI / misc process information.
+extern "C" uint64_t sh_GetModuleInformation(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetPriorityClass(CPUContext&, uint64_t*) { return 0x20; }
+extern "C" uint64_t sh_SetPriorityClass(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_OpenProcess(CPUContext&, uint64_t*) { return kInvalidHandleValue; }
+extern "C" uint64_t sh_ReadProcessMemory(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_VirtualQueryEx(CPUContext&, uint64_t* a) { return sh_VirtualQuery(dummy_ctx(), a); }
+extern "C" uint64_t sh_GetProcessAffinityMask(CPUContext&, uint64_t* a) { if (a[1]) s64(a[1], 0xfff); if (a[2]) s64(a[2], 0xfff); return 1; }
+extern "C" uint64_t sh_SetThreadAffinityMask(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SetProcessAffinityMask(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_GetLogicalProcessorInformation(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], 0); set_last_error(kErrorInsufficientBuffer); return 0; }
+extern "C" uint64_t sh_GetNumaHighestNodeNumber(CPUContext&, uint64_t* a) { if (a[0]) s32(a[0], 0); return 1; }
+
+// ------------------------------------------------------------- timers
+extern "C" uint64_t sh_CreateTimerQueue(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], 0x9801); return 1; }
+extern "C" uint64_t sh_CreateTimerQueueTimer(CPUContext&, uint64_t* a) { if (a[6]) s64(a[6], 0x9802); return 1; }
+extern "C" uint64_t sh_ChangeTimerQueueTimer(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_DeleteTimerQueueTimer(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_RegisterWaitForSingleObject(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0x9803); return 1; }
+extern "C" uint64_t sh_UnregisterWait(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UnregisterWaitEx(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_CreateThreadpoolWork(CPUContext&, uint64_t*) { return 0x9804; }
+extern "C" uint64_t sh_SubmitThreadpoolWork(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_WaitForThreadpoolWorkCallbacks(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_CloseThreadpoolWork(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_QueueUserAPC(CPUContext&, uint64_t*) { return 0; }
+
+// header helpers referenced before their definition
+uint64_t create_file(uint64_t* a, bool wide);
+uint64_t create_mapping(uint64_t* a, bool wide);
+
+} // namespace acshim
