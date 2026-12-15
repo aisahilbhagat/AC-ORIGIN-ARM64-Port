@@ -1,10 +1,12 @@
 // Phase 2 host shim misc: handle close, CRT stdio/lseek, CRT data objects,
 // FILETIME/SYSTEMTIME conversion, INI helpers and remaining leaf imports.
 #include "host_internal.hpp"
+#include "ac_host_dispatch.h"
 #include <signal.h>
 #include <sys/stat.h>
 #include <cctype>
 #include <cstdarg>
+#include <cstring>
 
 namespace acshim {
 
@@ -39,7 +41,27 @@ extern "C" uint64_t sh_CreateProcessA(CPUContext&, uint64_t*) {
 extern "C" uint64_t sh_DebugBreak(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_DelayLoadFailureHook(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_DisableThreadLibraryCalls(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_GetProcAddress(CPUContext&, uint64_t*) {
+// The UCRT delay-loads a few kernel32 APIs BY NAME (e.g. InitializeCriticalSectionEx
+// via its custom helper at RVA 0x324BA0C). GetProcAddress must return a non-null
+// DISPATCHABLE pointer (host tramp) so the guest can call the result through
+// ac_dispatch. Tramp body forwards to the static-import shim so bookkeeping
+// (critical-section registry) stays in one place.
+extern "C" uint64_t sh_InitializeCriticalSectionEx(CPUContext&, uint64_t*);
+static void cs_init_tramp(ac::CPUContext& c) {
+    uint64_t a[2] = { c.rcx, c.rdx };
+    c.rax = sh_InitializeCriticalSectionEx(c, a);  // must land in guest rax (BOOL success)
+}
+extern "C" uint64_t sh_GetProcAddress(CPUContext&, uint64_t* a) {
+    if (a[1] >= 0x10000ull) {               // named lookup (not MAKEINTRESOURCE ordinal)
+        const char* name = guest_cstr(a[1]);
+        static uint64_t cs_tramp = 0;
+        if (!cs_tramp) cs_tramp = ac_host_tramp_alloc(&cs_init_tramp);
+        if (cs_tramp && name &&
+            (std::strcmp(name, "InitializeCriticalSectionEx") == 0 ||
+             std::strcmp(name, "InitializeCriticalSectionAndSpinCount") == 0 ||
+             std::strcmp(name, "InitializeCriticalSection") == 0))
+            return cs_tramp;
+    }
     set_last_error(127);
     return 0;
 }
@@ -318,8 +340,7 @@ extern "C" uint64_t sh_GetPrivateProfileStringW(CPUContext&, uint64_t* a) {
     return (uint64_t)def.size();
 }
 extern "C" uint64_t sh_GetPrivateProfileIntW(CPUContext&, uint64_t* a) {
-    const uint16_t* p = a[2] ? (const uint16_t*)xlate(a[2]) : nullptr;
-    return p ? (uint64_t)std::wcstol((const wchar_t*)p, nullptr, 10) : 0;
+    return (uint64_t)(uint32_t)a[2]; // a[2] is INT nDefault
 }
 extern "C" uint64_t sh_GetPrivateProfileSectionNamesW(CPUContext&, uint64_t* a) {
     if (a[0] && a[1]) { *(uint16_t*)guest_buf(a[0]) = 0; *(uint16_t*)guest_buf(a[0] + 2) = 0; }

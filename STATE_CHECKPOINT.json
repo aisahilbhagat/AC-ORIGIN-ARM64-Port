@@ -1,14 +1,15 @@
 {
   "schema": "ac-origins-port-state-checkpoint-v1",
-  "generated_utc": "2026-12-10T17:04:36Z",
+  "generated_utc": "2026-12-12T09:53:27Z",
   "project": "Assassin's Creed Origins x86-64 (AnvilNext 2.0) -> ARM64 Android arm64-v8a C++20 AOT port",
-  "phase": "PHASE_3_BACKENDS",
-  "phase_status": "complete_verified",
+  "phase": "PHASE_4_AUDIT_VULKAN_APK",
+  "phase_status": "device_bringup_in_progress",
   "phase_2_started": true,
   "phase_2_completed_utc": "2026-12-11T16:30:00Z",
   "phase_2_5_completed_utc": "2026-12-11T17:45:00Z",
   "phase_3_completed_utc": "2026-12-11T19:30:00Z",
-  "gate": "Phase 3 complete. libacorigins.so with io_uring/Oodle/AAudio/MediaCodec backends (388.7 MB stripped, 5 exports, 0 user undefined). Audit notes: XAudio2 COM stubs need guest trampoline wiring, JNI_OnLoad needs ExceptionClear, io_uring needs runtime ENOSYS fallback.",
+  "phase_4_code_completed_utc": "2026-12-12T09:53:27Z",
+  "gate": "Phase 4 device bring-up in progress: APK installs and launches on TB320FC; JNI bridge, Vulkan backend init (Adreno 730 swapchain), image mapping, IAT fixups, static TLS and CRT startup chain verified on device. Engine main loop not yet stable; next known issue is the Steam fake-interface patch (drafted). See PHASE4_EVIDENCE_REPORT.md section 10 for the full fault-triage chain.",
   "target": {
     "game_dir": "E:\\Assassins-Creed-Origin-SteamRIP.com\\Assassins Creed Origins",
     "main_binary": "ACOrigins.exe",
@@ -163,15 +164,15 @@
       },
       "libacorigins_so": {
         "path": "F:\\AC-ORIGIN\\phase2\\build\\libacorigins.so",
-        "bytes": 407625728,
-        "sha256": "2403EEC70FAB1FA1DE30188B496A2DCCC610EC6A7343CFC06D9F2170E6CC4636",
+        "bytes": 407855792,
+        "sha256": "3368F5F162525DD09148AEE3AD2534268D6793FCDB3BFD0416DE05072A531AED",
         "architecture": "ELF64 AArch64",
         "page_alignment": 16384,
         "stripped": true,
         "exports_count": 5,
         "exports": ["JNI_OnLoad", "ac_host_main", "ac_input_inject_gamepad", "ac_input_inject_mouse_delta", "ac_register_touch_callback"],
         "undefined_user_symbols": 0,
-        "undefined_system_symbols": 168
+        "undefined_system_symbols": 280
       },
       "generated_sources": {
         "root": "F:\\AC-ORIGIN\\phase2\\src\\generated",
@@ -488,6 +489,110 @@
       }
     ]
   },
+  "phase4_results": {
+    "link_result": {
+      "library_size_bytes": 407855792,
+      "library_size_mib": 388.96,
+      "sha256": "3368F5F162525DD09148AEE3AD2534268D6793FCDB3BFD0416DE05072A531AED",
+      "architecture": "ELF64 AArch64",
+      "exports_count": 5,
+      "exports": ["JNI_OnLoad", "ac_host_main", "ac_input_inject_gamepad", "ac_input_inject_mouse_delta", "ac_register_touch_callback"],
+      "undefined_user_symbols": 0,
+      "undefined_system_symbols": 280,
+      "needed_libraries": ["liblog.so", "libandroid.so", "libaaudio.so", "libmediandk.so", "libvulkan.so", "libm.so", "libdl.so", "libc.so"],
+      "strip_applied": true,
+      "version_script": "exports.map"
+    },
+    "audit_fixes": {
+      "jni_exception_clear": true,
+      "io_uring_runtime_fallback": true,
+      "asset_mod_override": true,
+      "guest_com_trampolines": true,
+      "tls_init_wrappers": "No-op definitions added for _ZTHN2ac14ac_current_ctxE and _ZTHN2ac17g_pcmpistri_flagsE; both TLS objects are zero-initialized and the final ELF has no unresolved internal symbols."
+    },
+    "vulkan_backend": {
+      "files": ["F:\\AC-ORIGIN\\phase4\\src\\gfx\\vk_backend.cpp", "F:\\AC-ORIGIN\\phase4\\src\\gfx\\vk_backend.hpp"],
+      "api": "Vulkan 1.3 via VkPhysicalDeviceVulkan13Features (dynamicRendering, synchronization2)",
+      "pipeline_cache": "UUID-keyed under <asset_root>/shader_cache/",
+      "profiles": {
+        "A": "1600x900 40 FPS / 1280x720 60 FPS, 7.2 GB",
+        "B": "1280x720 30 FPS 90% scale, 4.6 GB, Mali DONT_CARE",
+        "C": "1280x720 30 FPS 75-85% scale, 3.2 GB, Mip 0/1 stripped, 2 cascades, AO off"
+      },
+      "draw_paths": "deferred (no VkPipeline/descriptor sets yet)"
+    },
+    "asset_slimming": {
+      "tool": "F:\\AC-ORIGIN\\phase3\\tools\\transcode_assets.py",
+      "modding_map": "F:\\AC-ORIGIN\\phase4\\ASSET_MODDING_MAP.md",
+      "tiers": ["A: ASTC 4x4", "B: ASTC 6x6", "C: ASTC 6x6 + Mip 0/1 stripped"]
+    },
+    "apk": {
+      "path": "F:\\AC-ORIGIN\\phase4\\android_app\\build\\acorigins-bootstrap-arm64.apk",
+      "bytes": 407937502,
+      "sha256": "63A065CE977C6FF8E9E0FA9F15BF82CE1F7BEFC62B9BB1A305FFBDF462B9A891",
+      "package": "com.acorigins.port",
+      "min_sdk": 29,
+      "target_sdk": 34,
+      "embedded_so_sha256": "3368F5F162525DD09148AEE3AD2534268D6793FCDB3BFD0416DE05072A531AED",
+      "alignment": "zipalign -c -p 4 PASS",
+      "signing": "debug keystore; apksigner verify PASS",
+      "signer_cert_sha256": "26a775de3271ddff0743fa73b9e7905c3789566e9489dd8d2716a3663101a87e"
+    },
+    "verification_script": "F:\\AC-ORIGIN\\phase4\\tools\\verify_exports.ps1"
+  },
+  "device_bringup": {
+    "generated_utc_note": "section maintained during the 2026-12-12 session; final hashes pending the in-flight xlate rebuild",
+    "device": {
+      "model": "Lenovo TB320FC",
+      "soc": "Snapdragon 8+ Gen 1 (SM8475)",
+      "ram_kb": 11480136,
+      "gpu": "Adreno 730",
+      "vulkan_driver_api": "1.1.128",
+      "android": "15 (AQ3A.240812.002, ZUI_17.0.373)",
+      "adb_serial": "HA21MMD4",
+      "log_profile": "HW Gate: SoC=SM8475 MemTotal=11480136 kB Profile=1 Allowed=1"
+    },
+    "fix_chain_device_verified": [
+      "io_uring SIGSYS -> seccomp guard + pread64 fallback",
+      "PROT_NONE memcpy -> map RW, copy, then protect",
+      "stale kPeSections .shared RVA -> regenerated from phase2/data/pe_sections.json",
+      "width semantics (rsp 0xd0 truncation) -> all runtime helpers byte-width; full 142-TU rebuild",
+      "static TLS -> init_static_tls() parsing IMAGE_TLS_DIRECTORY at DataDirectory[9] (opt+112); tls-ready a=55cd000 b=148 on device",
+      "PE header page PROT_NONE -> headers copied from blob, PROT_READ (guest CRT reads __ImageBase)",
+      "24 missing CRT thunks -> kRvaShims[] hand-lifted from original x86 bytes + generic byte-pattern decoder + dispatch_direct() (no-push tail-call resolution)",
+      "lifted memset jump-table tail -> kRvaOverrides[] host memset override",
+      "xlate bare-RVA convention (root cause of static reads hitting host memory) -> xlate() translates both bare RVAs and full VAs; DOCUMENTED EXCEPTION to the ac_runtime.hpp do-not-modify rule",
+      "image-layout blob (pe_image_blob.bin is SizeOfImage bytes, sections at RVA) -> map_pe_sections() copies from blob + rva, not raw_ptr"
+    ],
+    "jni_bridge": {
+      "status": "restored from binary forensics of C:\\AC-ORIGIN-BACKUP\\phase4_apk\\libacorigins.so (15:35 build)",
+      "methods": ["nativeGetAssetRoot", "nativeSetAssetRoot", "nativeGetProfileConfig", "nativeSetSurface", "nativeStart"],
+      "device_evidence": "engine thread enter; Vulkan init: swapchain 2560x1079, 6 images, fmt=37, Adreno (TM) 730"
+    },
+    "apk_provenance": {
+      "classes_dex": "prebuilt from C:\\AC-ORIGIN-BACKUP\\phase4_apk\\ (MainActivity.java source unrecoverable)",
+      "android_manifest": "reconstructed to match aapt2 dump xmltree of backup APK",
+      "build_switch": "build_apk.ps1 -UseBackupDex"
+    },
+    "last_verified_binary": {
+      "path": "F:\\AC-ORIGIN\\phase2\\build\\libacorigins.so",
+      "sha256": "59765BF4E8908F8E86AB5030EA2CCA46AA6518F36D2EC21FAD2BAADFF035220B",
+      "bytes": 491251504,
+      "note": "pre-xlate-rebuild; rebuild in flight (build_phase4_xlate.log)"
+    },
+    "next_known_issue": {
+      "title": "Steam fake interface objects",
+      "evidence": "SteamAPI_Init call site 0x887FCC dereferences SteamInternal_ContextInit result without null check ([+0x68] -> iface -> vtable calls); current shims return 0",
+      "patch_drafted": "F:\\AC-ORIGIN\\phase4\\patches\\steam_fake_iface.patch.md",
+      "delay_load_facts": "only delay-loaded DLL is steam_api64.dll (DataDir[13] rva 0x3BE4BB8); 10 delay-IAT slots 0x479BD68..0x479BDB0 covered by import_iat.inc idx 552..561"
+    },
+    "operational_notes": [
+      "background/failed shells need explicit Set-Location F:\\AC-ORIGIN\\phase2\\build or ninja fails with 'loading build.ninja: file not found'",
+      "device may be powered off between sessions; verify adb devices before install steps",
+      "uiautomator UI dump can catch the status bar only right after unlock; am start -W + 6s settle + retry is the reliable launch flow",
+      "43,881 ac_dispatch literals target RVAs missing from the function table (mostly junk/mid-function); handled reactively on device faults"
+    ]
+  },
   "verification": {
     "batch_integrity": {
       "command": "F:\\AC-ORIGIN\\tools\\.venv\\Scripts\\python.exe F:\\AC-ORIGIN\\work\\verify_batches.py",
@@ -545,21 +650,22 @@
     "SSE4.2 `pcmpistri` / `movshdup` now **lowered** (was trapped). 0 unsupported mnemonics remain in generated code.",
     "One benign `-Watomic-alignment` warning in `runtime.cpp:391` (128-bit CAS on 8-byte aligned memory).",
     "`__float128` replaced with `AcQuad = long double` (IEEE binary128 on AArch64).",
-    "GRAPHICS_AND_AUDIO imports classified but not fully stubbed (Phase 4 DXVK/Vulkan scope).",
-    "No live Android execution tested; requires physical device per policy (no emulator/AVD).",
+    "GRAPHICS_AND_AUDIO imports are bridged through the Phase 4 Vulkan backend; draw submission is deferred.",
+    "Live Android execution performed on TB320FC (install/launch/Vulkan init/engine-thread entry verified); stable engine main loop and rendered frames not yet achieved (iterative bring-up, see PHASE4_EVIDENCE_REPORT.md section 10).",
+    "Device Vulkan driver is API 1.1.128; the backend requests Vulkan 1.3 (dynamicRendering, synchronization2) and disables the GPU path cleanly if unsupported.",
     "Indirect/virtual calls not in CFG; cross-batch edges undercounted.",
-    "XAudio2 COM stubs not wired to ac_dispatch guest trampolines (guest-driven audio not functional).",
-    "JNI_OnLoad FindClass lacks ExceptionClear() guard.",
-    "io_uring runtime ENOSYS/ENOMEM fallback not implemented (only init-time fallback)."
+    "Vulkan draw paths are deferred: no VkPipeline or descriptor sets yet; the current frame is a cleared swapchain image.",
+    "APK is debug-signed; the asset bundle is fetched from a user-entered LAN URL rather than bundled.",
+    "XAudio2 COM vtables are guest-callable, but voice state and mixing remain simplified.",
+    "io_uring falls back to pread64 at runtime when unavailable; the fallback is expected on most stock devices.",
+    "JNI_OnLoad now guards FindClass with ExceptionClear(); missing classes degrade gracefully."
   ],
   "next_actions": [
-    "Patch JNI_OnLoad ExceptionClear() guard in host_android.cpp.",
-    "Add io_uring runtime ENOSYS/ENOMEM detection in forge_io_uring.cpp worker_loop().",
-    "Wire XAudio2 COM vtables to ac_dispatch for guest-driven audio.",
-    "Deploy hardened libacorigins.so (388.7 MB) + stub archives to physical Android device (arm64-v8a, API 29+).",
-    "Implement JNI wrapper calling ac_host_main → ac_run(kEntryRva).",
-    "Validate Profile C (NDK AInputQueue physical controller + mouse/keyboard) on device.",
-    "Phase 4: DXVK/Vulkan translation layer for GRAPHICS_AND_AUDIO imports.",
-    "Profile-guided optimization (PGO) on device traces for -O2/-O3 tuning."
+    "Wait for the xlate rebuild (ninja -j 2 in F:\\AC-ORIGIN\\phase2\\build, log build_phase4_xlate.log); verify ninja_exit=0.",
+    "Apply phase4/patches/steam_fake_iface.patch.md to host_win32.cpp; incremental rebuild + verify_exports.ps1 + build_apk.ps1 -UseBackupDex.",
+    "Install and launch on HA21MMD4 (adb devices first); capture logcat; triage the next fault (new unknown-target RVA -> decode from the PE and shim; SEGV -> map lifted PC back to guest RVA).",
+    "Serve a Profile C asset bundle over LAN and validate HTTP Range resume + SHA-256 correctness on device (adb reverse tcp:8000 cleared on reconnect).",
+    "Implement Vulkan draw paths (pipelines, descriptor sets, ASTC sampling) to replace the deferred no-ops.",
+    "Update PHASE4_EVIDENCE_REPORT.md section 8 hashes and this checkpoint's last_verified_binary after each stable build."
   ]
 }

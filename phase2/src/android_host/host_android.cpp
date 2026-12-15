@@ -8,8 +8,15 @@
 #include <android/asset_manager_jni.h>
 #include <string>
 #include <mutex>
+#include <thread>
+#include <atomic>
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
+#include "vk_backend.hpp"
 
 namespace acshim {
+
+extern "C" int ac_host_main(int argc, char** argv);
 
 // ---------------------------------------------------------------------
 // External asset root path registry (POSIX path under app-specific storage)
@@ -37,11 +44,56 @@ const char* asset_root() {
     return cached.c_str();
 }
 
+// Phase 4: unified asset path resolver with mods/ override
+// Normalizes Windows \ separators, strips drive prefixes/./, rejects .. traversal
+// Checks <asset_root>/mods/<norm_path> first, then <asset_root>/<norm_path>
+std::string resolve_asset_path(std::string_view rel_path) {
+    if (rel_path.empty()) return "";
+    
+    std::string norm(rel_path);
+    // Normalize separators
+    for (char& c : norm) {
+        if (c == '\\') c = '/';
+    }
+    // Strip leading drive prefix (e.g., "C:/")
+    if (norm.size() >= 3 && norm[1] == ':' && norm[2] == '/') {
+        norm = norm.substr(3);
+    }
+    // Strip leading ./
+    if (norm.rfind("./", 0) == 0) {
+        norm = norm.substr(2);
+    }
+    // Reject .. traversal
+    if (norm.find("..") != std::string::npos) {
+        return "";
+    }
+    
+    std::string root = asset_root();
+    if (root.empty()) return "";
+    
+    // Check mods/ override first
+    std::string mod_path = root + "mods/" + norm;
+    struct stat st;
+    if (stat(mod_path.c_str(), &st) == 0) {
+        return mod_path;
+    }
+    
+    // Fall back to base asset root
+    return root + norm;
+}
+
 // ---------------------------------------------------------------------
 // Input pump delegates to NDK input bridge
 void host_pump() {
     ac_input_poll();
 }
+
+// ---------------------------------------------------------------------
+// Surface + engine-thread bridge. Reconstructed from the validated 15:35
+// build after the 16:15 source revert (behavior verified on TB320FC).
+static std::mutex g_window_mutex;
+static ANativeWindow* g_native_window = nullptr;
+static std::atomic<bool> g_engine_started{false};
 
 // ---------------------------------------------------------------------
 // JNI Native Method registration for external asset root control
@@ -74,10 +126,58 @@ static void JNI_GetProfileConfig(JNIEnv* env, jclass, jobject configObj) {
                         env->NewStringUTF(cfg->gpu_vendor));
 }
 
+// Profile selection mirrors the validated build: derived from the RAM
+// ceiling so the gate config, not a hardcoded device check, drives it.
+//   >=7 GiB ceiling -> Profile A (0); >=4 GiB -> B (1); else C (2).
+static int profile_from_ram(uint64_t ram_ceiling_bytes) {
+    if ((ram_ceiling_bytes >> 30) > 6) return 0;
+    if ((ram_ceiling_bytes >> 32) != 0) return 1;
+    return 2;
+}
+
+static void JNI_SetSurface(JNIEnv* env, jclass, jobject surface) {
+    ANativeWindow* window = nullptr;
+    if (surface) window = ANativeWindow_fromSurface(env, surface);
+
+    std::lock_guard<std::mutex> lk(g_window_mutex);
+    if (g_native_window) {
+        ANativeWindow_release(g_native_window);
+    }
+    g_native_window = window;
+    if (!window) return;
+
+    if (vk_backend_is_initialized()) {
+        // Surface replaced (rotation/resize): hand the live backend the new one.
+        vk_backend_set_window(window);
+        return;
+    }
+    const ProfileConfig* cfg = ac_hardware_get_profile_config();
+    int profile = cfg ? profile_from_ram(cfg->ram_ceiling_bytes) : 0;
+    vk_backend_init(window, profile);
+}
+
+static void JNI_NativeStart(JNIEnv*, jclass) {
+    bool expected = false;
+    if (!g_engine_started.compare_exchange_strong(expected, true)) {
+        return;  // Idempotent: engine thread already running.
+    }
+    std::thread([] {
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "engine thread enter");
+#endif
+        ac_host_main(0, nullptr);
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "engine thread exit rc-void");
+#endif
+    }).detach();
+}
+
 static JNINativeMethod g_native_methods[] = {
     {"nativeGetAssetRoot", "()Ljava/lang/String;", (void*)JNI_GetAssetRoot},
     {"nativeSetAssetRoot", "(Ljava/lang/String;)V", (void*)JNI_SetAssetRoot},
-    {"nativeGetProfileConfig", "(Lcom/acorigins/ProfileConfig;)V", (void*)JNI_GetProfileConfig},
+    {"nativeGetProfileConfig", "(Lcom/acorigins/port/ProfileConfig;)V", (void*)JNI_GetProfileConfig},
+    {"nativeSetSurface", "(Landroid/view/Surface;)V", (void*)JNI_SetSurface},
+    {"nativeStart", "()V", (void*)JNI_NativeStart},
 };
 
 // ---------------------------------------------------------------------
@@ -110,6 +210,14 @@ extern "C" int ac_host_main(int argc, char** argv) {
 
     // 5. Cleanup
     acshim::host_shutdown();
+    acshim::vk_backend_shutdown();
+    {
+        std::lock_guard<std::mutex> lk(g_window_mutex);
+        if (g_native_window) {
+            ANativeWindow_release(g_native_window);
+            g_native_window = nullptr;
+        }
+    }
 
     return (int)(uint32_t)rc;
 }
@@ -118,7 +226,7 @@ extern "C" int ac_host_main(int argc, char** argv) {
 // JNI glue — called by Java NativeActivity onCreate
 #if defined(__ANDROID__)
 extern "C" JNIEXPORT void JNICALL
-Java_com_acorigins_NativeBridge_setInputQueue(JNIEnv* env, jclass, jobject inputQueueObj) {
+Java_com_acorigins_port_NativeBridge_setInputQueue(JNIEnv* env, jclass, jobject inputQueueObj) {
     if (!inputQueueObj) return;
     // For API 29, we can't use AInputQueue_fromJava (API 33+).
     // Instead, the Java side should pass the native activity's input queue
@@ -134,9 +242,19 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         return JNI_ERR;
     }
     // Register native methods for asset root and profile config
-    jclass cls = env->FindClass("com/acorigins/NativeBridge");
-    if (cls) {
-        env->RegisterNatives(cls, g_native_methods, sizeof(g_native_methods) / sizeof(g_native_methods[0]));
+    // Standardized class path matching phase4/android_app/
+    jclass cls = env->FindClass("com/acorigins/port/NativeBridge");
+    if (!cls) {
+        // Clear pending ClassNotFoundException so JNI_OnLoad doesn't abort
+        env->ExceptionClear();
+        return JNI_VERSION_1_6;
+    }
+    jint rc = env->RegisterNatives(cls, g_native_methods,
+                                   sizeof(g_native_methods) / sizeof(g_native_methods[0]));
+    if (rc != JNI_OK) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_ERROR, "ACOrigins",
+                            "RegisterNatives failed: %d", (int)rc);
     }
     return JNI_VERSION_1_6;
 }

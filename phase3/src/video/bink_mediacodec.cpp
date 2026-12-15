@@ -175,21 +175,24 @@ static void bink_decoder_loop(BinkHandle* bink) {
 
 extern "C" {
 
-// BinkOpen: Open a Bink file (we map to .mp4 in asset_root/videos/)
+// BinkOpen: Open a Bink file (we map to .mp4 in asset_root/videos/ with mods/ override)
 AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
     if (!filename) return 0;
 
-    std::string path = asset_root();
-    path += "videos/";
-    path += filename;
-
+    // Use resolve_asset_path for mods/ override support
+    std::string rel_path = "videos/";
+    rel_path += filename;
+    
     // Convert .bik/.bk2 to .mp4 if needed
-    if (path.size() >= 4) {
-        std::string ext = path.substr(path.size() - 4);
+    if (rel_path.size() >= 4) {
+        std::string ext = rel_path.substr(rel_path.size() - 4);
         if (ext == ".bik" || ext == ".bk2") {
-            path = path.substr(0, path.size() - 4) + ".mp4";
+            rel_path = rel_path.substr(0, rel_path.size() - 4) + ".mp4";
         }
     }
+    
+    std::string path = resolve_asset_path(rel_path);
+    if (path.empty()) return 0;
 
     std::lock_guard<std::mutex> lk(g_bink_mutex);
 

@@ -91,5 +91,9 @@ const char* asset_root();
 // Phase 3: io_uring forge streaming
 void forge_io_init();
 void forge_io_shutdown();
+extern std::atomic<bool> g_io_uring_available;  // Runtime fallback flag
+
+// Phase 4: unified asset path resolver with mods/ override
+std::string resolve_asset_path(std::string_view rel_path);
 
 } // namespace acshim

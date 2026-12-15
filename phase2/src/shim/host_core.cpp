@@ -300,7 +300,14 @@ extern "C" uint64_t sh_OutputDebugStringW(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_IsDebuggerPresent(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_IsProcessorFeaturePresent(CPUContext&, uint64_t* a) {
-    switch (a_u32(a, 0)) { case 13: case 17: case 23: case 32: case 39: return 1; default: return 0; }
+    // Baseline x64 + common SIMD features the MSVC CRT and engine query:
+    // 10=SSE2, 13=SSE3, 14=CMPXCHG16B, 17=XSAVE, 23=FASTFAIL, 32+, 36-38=SSSE3/SSE4.1/SSE4.2.
+    switch (a_u32(a, 0)) {
+        case 10: case 13: case 14: case 17: case 23: case 32: case 36: case 37: case 38: case 39:
+            return 1;
+        default:
+            return 0;
+    }
 }
 extern "C" uint64_t sh_SetErrorMode(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_EncodePointer(CPUContext&, uint64_t* a) { return a[0]; }
@@ -346,7 +353,15 @@ extern "C" uint64_t sh_CompareStringW(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_GetProcessHeap(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_HeapCreate(CPUContext&, uint64_t*) { return 2; }
 extern "C" uint64_t sh_HeapDestroy(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_HeapAlloc(CPUContext&, uint64_t* a) { return (uint64_t)guest_alloc(a[2] ? a[2] : 1); }
+// HeapAlloc(hHeap, dwFlags, dwBytes). HEAP_ZERO_MEMORY (0x8) is load-bearing:
+// the guest CRT's calloc path is HeapAlloc(heap, 8, size), so dropping the flag
+// hands back stale, recycled heap bytes instead of zeroed storage.
+extern "C" uint64_t sh_HeapAlloc(CPUContext&, uint64_t* a) {
+    uint64_t size = a[2] ? a[2] : 1;
+    void* p = guest_alloc(size);
+    if (p && (a[1] & 0x8u)) std::memset(p, 0, (size_t)size);
+    return (uint64_t)p;
+}
 extern "C" uint64_t sh_HeapFree(CPUContext&, uint64_t* a) { guest_free((void*)a[2]); return 1; }
 extern "C" uint64_t sh_HeapReAlloc(CPUContext&, uint64_t* a) { return (uint64_t)guest_realloc((void*)a[2], a[3] ? a[3] : 1); }
 extern "C" uint64_t sh_HeapSize(CPUContext&, uint64_t* a) {
@@ -355,9 +370,17 @@ extern "C" uint64_t sh_HeapSize(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_HeapQueryInformation(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_HeapSetInformation(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_LocalAlloc(CPUContext&, uint64_t* a) { return (uint64_t)guest_alloc(a[1] ? a[1] : 1); }
+extern "C" uint64_t sh_LocalAlloc(CPUContext&, uint64_t* a) {
+    void* p = guest_alloc(a[1] ? a[1] : 1);
+    if (p && (a[0] & 0x40u)) std::memset(p, 0, (size_t)(a[1] ? a[1] : 1)); // LMEM_ZEROINIT
+    return (uint64_t)p;
+}
 extern "C" uint64_t sh_LocalFree(CPUContext&, uint64_t* a) { guest_free((void*)a[0]); return 0; }
-extern "C" uint64_t sh_GlobalAlloc(CPUContext&, uint64_t* a) { return (uint64_t)guest_alloc(a[1] ? a[1] : 1); }
+extern "C" uint64_t sh_GlobalAlloc(CPUContext&, uint64_t* a) {
+    void* p = guest_alloc(a[1] ? a[1] : 1);
+    if (p && (a[0] & 0x40u)) std::memset(p, 0, (size_t)(a[1] ? a[1] : 1)); // GMEM_ZEROINIT
+    return (uint64_t)p;
+}
 extern "C" uint64_t sh_GlobalFree(CPUContext&, uint64_t* a) { guest_free((void*)a[0]); return 0; }
 extern "C" uint64_t sh_GlobalLock(CPUContext&, uint64_t* a) { return a[0]; }
 extern "C" uint64_t sh_GlobalUnlock(CPUContext&, uint64_t*) { return 1; }
@@ -378,6 +401,11 @@ extern "C" uint64_t sh_VirtualFree(CPUContext&, uint64_t* a) {
       for (auto it = g_vm.begin(); it != g_vm.end(); ++it)
           if (it->first == addr) { size = it->second; g_vm.erase(it); break; } }
     if (!size) size = a[1] ? a[1] : 4096;
+    // GUARD: never unmap the guest image (0x140000000..0x145761000)
+    if (addr >= 0x140000000ull && addr < 0x145761000ull) {
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "VirtualFree blocked on guest image: addr=%llx size=%llx", (unsigned long long)addr, (unsigned long long)size);
+        return 1;
+    }
     munmap((void*)addr, (size_t)size);
     return 1;
 }
@@ -400,7 +428,7 @@ extern "C" uint64_t sh_VirtualQuery(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_GetSystemInfo(CPUContext&, uint64_t* a) {
     if (!a[0]) return 0;
     uint8_t* p = (uint8_t*)guest_buf(a[0]);
-    std::memset(p, 0, 64);
+    std::memset(p, 0, 48);       // sizeof(SYSTEM_INFO) on x64 is 48 bytes
     *(uint16_t*)(p + 0) = 9;     // PROCESSOR_ARCHITECTURE_AMD64
     *(uint32_t*)(p + 4) = 0x1000;
     *(uint32_t*)(p + 8) = 0x10000;
@@ -432,6 +460,10 @@ extern "C" uint64_t sh_GlobalMemoryStatusEx(CPUContext&, uint64_t* a) {
 }
 
 // ------------------------------------------------------------------ threads/sync
+struct GuestThreadExit { uint32_t code; };
+[[noreturn]] static void guest_thread_exit(uint64_t code) {
+    throw GuestThreadExit{(uint32_t)code};
+}
 static std::mutex g_sl_mutex;
 extern "C" uint64_t sh_CreateThread(CPUContext&, uint64_t* a) {
     uint64_t start = a[2], param = a[3];
@@ -439,17 +471,20 @@ extern "C" uint64_t sh_CreateThread(CPUContext&, uint64_t* a) {
     o->th = std::thread([start, param]() {
         CPUContext* t = ac_make_context();
         if (!t) return;
-        t->rcx = param;
-        ac_dispatch(*t, start);
+        try {
+            t->rcx = param;
+            ac_dispatch(*t, start);
+        } catch (const GuestThreadExit&) {
+            // ExitThread/FreeLibraryAndExitThread unwind to this host frame.
+        }
         ac_destroy_context(t);
     });
     uint64_t h = handle_new(o);
     if (a[5]) *(uint32_t*)guest_buf(a[5]) = (uint32_t)(h & 0xffffffffu);
     return h;
 }
-extern "C" uint64_t sh_ExitThread(CPUContext&, uint64_t*) {
-    ac_bad_memory(0);
-    return 0;
+extern "C" uint64_t sh_ExitThread(CPUContext&, uint64_t* a) {
+    guest_thread_exit(a[0]);
 }
 extern "C" uint64_t sh_TerminateThread(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_GetExitCodeThread(CPUContext&, uint64_t* a) { if (a[1]) *(uint32_t*)guest_buf(a[1]) = 259; return 1; }
@@ -457,7 +492,12 @@ extern "C" uint64_t sh_SetThreadPriority(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetThreadPriorityBoost(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_GetThreadPriority(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_SuspendThread(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_ResumeThread(CPUContext&, uint64_t*) { return 0xffffffff; }
+extern "C" uint64_t sh_ResumeThread(CPUContext&, uint64_t* a) {
+    // Host threads are started immediately (CREATE_SUSPENDED is not emulated),
+    // but report the one logical suspend the guest believes it requested.
+    // Returning -1 here makes unsigned ResumeThread result loops spin forever.
+    return handle_get(a[0]) ? 1 : 0xffffffff;
+}
 extern "C" uint64_t sh_OpenThread(CPUContext&, uint64_t*) { return ~1ull; }
 extern "C" uint64_t sh_TerminateProcess(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_DuplicateHandle(CPUContext&, uint64_t* a) { if (a[6]) *(uint64_t*)guest_buf(a[6]) = a[2]; return 1; }
@@ -473,10 +513,13 @@ extern "C" uint64_t sh_Module32First(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_Module32Next(CPUContext&, uint64_t*) { return 0; }
 
 // critical sections
+// NOTE: returns BOOL-success (nonzero). InitializeCriticalSectionEx and
+// InitializeCriticalSectionAndSpinCount must report success or the UCRT's
+// __scrt_initialize_crt fails and the process fastfails (int 0x29, code 7).
 extern "C" uint64_t sh_InitializeCriticalSection(CPUContext&, uint64_t* a) {
     std::lock_guard<std::mutex> g(g_cs_mutex);
     g_cs.push_back({a[0], new std::recursive_mutex()});
-    return 0;
+    return 1;
 }
 extern "C" uint64_t sh_InitializeCriticalSectionEx(CPUContext& c, uint64_t* a) { return sh_InitializeCriticalSection(c, a); }
 extern "C" uint64_t sh_InitializeCriticalSectionAndSpinCount(CPUContext& c, uint64_t* a) { return sh_InitializeCriticalSection(c, a); }
@@ -678,14 +721,24 @@ extern "C" uint64_t sh_LoadLibraryW(CPUContext&, uint64_t*) { return 0x50000000u
 extern "C" uint64_t sh_LoadLibraryExA(CPUContext&, uint64_t*) { return 0x50000000ull; }
 extern "C" uint64_t sh_LoadLibraryExW(CPUContext&, uint64_t*) { return 0x50000000ull; }
 extern "C" uint64_t sh_FreeLibrary(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_FreeLibraryAndExitThread(CPUContext&, uint64_t*) { ac_bad_memory(0); return 0; }
+extern "C" uint64_t sh_FreeLibraryAndExitThread(CPUContext&, uint64_t* a) {
+    guest_thread_exit(a[1]);
+}
 extern "C" uint64_t sh_GetModuleFileNameA(CPUContext&, uint64_t* a) {
-    std::string s = "C:\\ACOrigins.exe"; write_ansi(a[0], s, (size_t)(a[1] ? a[1] : s.size() + 1));
-    return (uint64_t)std::min<size_t>(s.size(), a[1] ? (size_t)a[1] : s.size());
+    std::string s = "C:\\ACOrigins.exe";
+    uint32_t cap = a_u32(a, 2);
+    if (!a[1] || cap == 0) { set_last_error(122); return 0; }
+    write_ansi(a[1], s, (size_t)cap);
+    if ((size_t)cap <= s.size()) { set_last_error(122); return cap; }
+    return (uint64_t)s.size();
 }
 extern "C" uint64_t sh_GetModuleFileNameW(CPUContext&, uint64_t* a) {
-    std::u16string s = u"C:\\ACOrigins.exe"; write_wide(a[0], s, (size_t)(a[1] ? a[1] : s.size() + 1));
-    return (uint64_t)std::min<size_t>(s.size(), a[1] ? (size_t)a[1] : s.size());
+    std::u16string s = u"C:\\ACOrigins.exe";
+    uint32_t cap = a_u32(a, 2);
+    if (!a[1] || cap == 0) { set_last_error(122); return 0; }
+    write_wide(a[1], s, (size_t)cap);
+    if ((size_t)cap <= s.size()) { set_last_error(122); return cap; }
+    return (uint64_t)s.size();
 }
 extern "C" uint64_t sh_GetCommandLineA(CPUContext&, uint64_t*) {
     static char cmd[] = "ACOrigins.exe"; return (uint64_t)cmd;
@@ -704,16 +757,19 @@ extern "C" uint64_t sh_GetEnvironmentStrings(CPUContext&, uint64_t*) {
 extern "C" uint64_t sh_GetEnvironmentVariableA(CPUContext&, uint64_t* a) {
     const char* v = a[0] ? std::getenv(guest_cstr(a[0])) : nullptr;
     if (!v) return 0;
-    write_ansi(a[2], v, (size_t)(a[1] ? a[1] : std::strlen(v) + 1));
-    return (uint64_t)std::strlen(v);
+    size_t len = std::strlen(v);
+    uint32_t cap = a_u32(a, 2);
+    if (a[1] && cap > len) { write_ansi(a[1], v, (size_t)cap); return (uint64_t)len; }
+    return (uint64_t)(len + 1);
 }
 extern "C" uint64_t sh_GetEnvironmentVariableW(CPUContext&, uint64_t* a) {
     std::u16string name = read_wide(a[0]);
     const char* v = name.empty() ? nullptr : std::getenv(wide_to_utf8(name).c_str());
     if (!v) return 0;
     std::u16string w = utf8_to_wide(v);
-    write_wide(a[2], w, (size_t)(a[1] ? a[1] : w.size() + 1));
-    return (uint64_t)w.size();
+    uint32_t cap = a_u32(a, 2);
+    if (a[1] && cap > w.size()) { write_wide(a[1], w, (size_t)cap); return (uint64_t)w.size(); }
+    return (uint64_t)(w.size() + 1);
 }
 extern "C" uint64_t sh_SetEnvironmentVariableA(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetEnvironmentVariableW(CPUContext&, uint64_t*) { return 1; }
@@ -725,14 +781,24 @@ extern "C" uint64_t sh_ExpandEnvironmentStringsW(CPUContext&, uint64_t* a) {
     std::u16string s = read_wide(a[0]); write_wide(a[1], s, (size_t)(a[2] ? a[2] : s.size() + 1));
     return (uint64_t)s.size() + 1;
 }
-extern "C" uint64_t sh_GetCurrentDirectoryA(CPUContext&, uint64_t* a) { std::string s = "C:\\"; write_ansi(a[0], s, a[1] ? (size_t)a[1] : 4); return (uint64_t)s.size(); }
-extern "C" uint64_t sh_GetCurrentDirectoryW(CPUContext&, uint64_t* a) { std::u16string s = u"C:\\"; write_wide(a[0], s, a[1] ? (size_t)a[1] : 4); return (uint64_t)s.size(); }
+static uint64_t path_out(uint64_t cap, uint64_t dst, const std::string& s) {
+    if (cap <= s.size()) return (uint64_t)s.size() + 1;
+    if (dst) write_ansi(dst, s, (size_t)cap);
+    return (uint64_t)s.size();
+}
+static uint64_t path_out(uint64_t cap, uint64_t dst, const std::u16string& s) {
+    if (cap <= s.size()) return (uint64_t)s.size() + 1;
+    if (dst) write_wide(dst, s, (size_t)cap);
+    return (uint64_t)s.size();
+}
+extern "C" uint64_t sh_GetCurrentDirectoryA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::string("C:\\")); }
+extern "C" uint64_t sh_GetCurrentDirectoryW(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::u16string(u"C:\\")); }
 extern "C" uint64_t sh_SetCurrentDirectoryW(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_GetTempPathA(CPUContext&, uint64_t* a) { std::string s = "/data/local/tmp/"; write_ansi(a[0], s, a[1] ? (size_t)a[1] : s.size() + 1); return (uint64_t)s.size(); }
-extern "C" uint64_t sh_GetTempPathW(CPUContext&, uint64_t* a) { std::u16string s = u"/data/local/tmp/"; write_wide(a[0], s, a[1] ? (size_t)a[1] : s.size() + 1); return (uint64_t)s.size(); }
-extern "C" uint64_t sh_GetSystemDirectoryA(CPUContext&, uint64_t* a) { std::string s = "C:\\Windows\\System32"; write_ansi(a[0], s, a[1] ? (size_t)a[1] : s.size() + 1); return (uint64_t)s.size(); }
-extern "C" uint64_t sh_GetSystemDirectoryW(CPUContext&, uint64_t* a) { std::u16string s = u"C:\\Windows\\System32"; write_wide(a[0], s, a[1] ? (size_t)a[1] : s.size() + 1); return (uint64_t)s.size(); }
-extern "C" uint64_t sh_GetWindowsDirectoryA(CPUContext&, uint64_t* a) { std::string s = "C:\\Windows"; write_ansi(a[0], s, a[1] ? (size_t)a[1] : s.size() + 1); return (uint64_t)s.size(); }
+extern "C" uint64_t sh_GetTempPathA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::string("/data/local/tmp/")); }
+extern "C" uint64_t sh_GetTempPathW(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::u16string(u"/data/local/tmp/")); }
+extern "C" uint64_t sh_GetSystemDirectoryA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::string("C:\\Windows\\System32")); }
+extern "C" uint64_t sh_GetSystemDirectoryW(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::u16string(u"C:\\Windows\\System32")); }
+extern "C" uint64_t sh_GetWindowsDirectoryA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::string("C:\\Windows")); }
 extern "C" uint64_t sh_GetFullPathNameA(CPUContext&, uint64_t* a) { std::string s = read_ansi(a[0]); write_ansi(a[2], s, (size_t)(a[1] ? a[1] : s.size() + 1)); return (uint64_t)s.size(); }
 extern "C" uint64_t sh_GetFullPathNameW(CPUContext&, uint64_t* a) { std::u16string s = read_wide(a[0]); write_wide(a[2], s, (size_t)(a[1] ? a[1] : s.size() + 1)); return (uint64_t)s.size(); }
 extern "C" uint64_t sh_GetDriveTypeW(CPUContext&, uint64_t*) { return 3; }
@@ -774,19 +840,52 @@ extern "C" uint64_t sh_MulDiv(CPUContext&, uint64_t* a) {
 // ------------------------------------------------------------------ multipart conversions
 extern "C" uint64_t sh_MultiByteToWideChar(CPUContext&, uint64_t* a) {
     uint32_t cp = a_u32(a, 0); (void)cp;
-    std::string s = (a[2] == 0 || a_u32(a, 3) == 0) ? std::string() : std::string(guest_cstr(a[2]), (size_t)a_u32(a, 3));
+    int32_t cb = (int32_t)a_u32(a, 3);
+    int32_t cch = (int32_t)a_u32(a, 5);
+    if (a[2] == 0 || cb == 0) { set_last_error(87); return 0; }
+    bool incl_nul = (cb < 0);
+    std::string s = incl_nul ? read_ansi(a[2]) : std::string(guest_cstr(a[2]), (size_t)cb);
     std::u16string w = utf8_to_wide(s);
-    if (a_u32(a, 4) == 0) return (uint64_t)w.size() + 1;
-    write_wide(a[4], w, (size_t)a_u32(a, 5));
-    return (uint64_t)std::min<size_t>(w.size(), (size_t)a_u32(a, 5));
+    size_t needed = w.size() + (incl_nul ? 1u : 0u);
+    if (cch == 0) return (uint64_t)needed;
+    if (a[4] == 0 || cch < 0) { set_last_error(87); return 0; }
+    uint16_t* dst = (uint16_t*)xlate(a[4]);
+    if (needed > (size_t)cch) {
+        for (size_t i = 0; i < (size_t)cch && i < w.size(); i++) dst[i] = (uint16_t)w[i];
+        set_last_error(122); // ERROR_INSUFFICIENT_BUFFER
+        return 0;
+    }
+    for (size_t i = 0; i < w.size(); i++) dst[i] = (uint16_t)w[i];
+    if (incl_nul) dst[w.size()] = 0;
+    return (uint64_t)needed;
 }
 extern "C" uint64_t sh_WideCharToMultiByte(CPUContext&, uint64_t* a) {
+    if (a[7]) s32(a[7], 0);
+    int32_t cch = (int32_t)a_u32(a, 3);
+    int32_t cb = (int32_t)a_u32(a, 5);
+    if (a[2] == 0 || cch == 0) { set_last_error(87); return 0; }
+    bool incl_nul = (cch < 0);
     std::u16string w;
-    if (a[2] && a_u32(a, 3) != 0) { const uint16_t* p = (const uint16_t*)guest_cstr(a[2]); for (uint32_t i = 0; i < a_u32(a, 3); i++) w.push_back((char16_t)p[i]); }
+    if (incl_nul) {
+        w = read_wide(a[2]);
+    } else {
+        const uint16_t* p = (const uint16_t*)xlate(a[2]);
+        w.reserve((size_t)cch);
+        for (int32_t i = 0; i < cch; i++) w.push_back((char16_t)p[i]);
+    }
     std::string s = wide_to_utf8(w);
-    if (a_u32(a, 4) == 0) return (uint64_t)s.size() + 1;
-    write_ansi(a[4], s, (size_t)a_u32(a, 5));
-    return (uint64_t)std::min<size_t>(s.size(), (size_t)a_u32(a, 5));
+    size_t needed = s.size() + (incl_nul ? 1u : 0u);
+    if (cb == 0) return (uint64_t)needed;
+    if (a[4] == 0 || cb < 0) { set_last_error(87); return 0; }
+    char* dst = guest_buf(a[4]);
+    if (needed > (size_t)cb) {
+        if (!s.empty()) std::memcpy(dst, s.data(), std::min<size_t>(s.size(), (size_t)cb));
+        set_last_error(122); // ERROR_INSUFFICIENT_BUFFER
+        return 0;
+    }
+    if (!s.empty()) std::memcpy(dst, s.data(), s.size());
+    if (incl_nul) dst[s.size()] = 0;
+    return (uint64_t)needed;
 }
 
 // ------------------------------------------------------------------ startup
@@ -1048,7 +1147,13 @@ extern "C" uint64_t sh__itoa(CPUContext&, uint64_t* a) { std::snprintf(guest_buf
 extern "C" uint64_t sh__ltoa(CPUContext&, uint64_t* a) { std::snprintf(guest_buf(a[0]), 32, "%ld", (long)a[1]); return a[0]; }
 
 // ------------------------------------------------------------------ exceptions
-extern "C" uint64_t sh_RaiseException(CPUContext& c, uint64_t* a) { ac_throw(c, a[0], 0); return 0; }
+extern "C" uint64_t sh_RaiseException(CPUContext& c, uint64_t* a) {
+    // MSVC's SetThreadName uses this debugger-only notification. There is no
+    // Windows debugger to consume it on Android, and it is not a C++ throw.
+    if ((uint32_t)a[0] == 0x406D1388u) return 0;
+    ac_throw(c, a[0], 0);
+    return 0;
+}
 extern "C" uint64_t sh_RtlUnwindEx(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_RtlUnwind(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_RtlCaptureContext(CPUContext&, uint64_t* a) { if (a[0]) std::memset(guest_buf(a[0]), 0, 0x4d0); return 0; }

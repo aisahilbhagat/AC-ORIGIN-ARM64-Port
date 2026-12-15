@@ -733,7 +733,31 @@ class Emitter:
             kind = "f" if base.endswith("ps") else "d" if base.endswith("pd") else "i"
             aligned = "a" in base[3:6] or base in ("movaps", "movapd", "movdqa")
             d, s = ops[0], ops[1]
-            if d.type == X86_OP_REG and s.type != X86_OP_MEM:
+            if d.type == X86_OP_MEM:
+                # Store form: mov* [mem], xmm/ymm.  The source operand is the
+                # register; mem_ea() must be taken from the destination, or it
+                # emits "0" for the register operand (the old lift crash).
+                if s.type != X86_OP_REG:
+                    self.stats["unsupported"] += 1
+                    out.append('c.rip = 0x%Xull; unsupported_insn(c, 0x%Xull, "%s");' %
+                               (insn.address, insn.address, mn))
+                    return
+                if ymm:
+                    ea = self.mem_ea(insn, d)
+                    si = XMM_REGS[self.rn(s.reg)][0]
+                    if kind == "f":
+                        out.append("sps(%s, c.xmm[%d].f);" % (ea, si))
+                        out.append("sps((%s + 16), c.ymm_hi[%d].f);" % (ea, si))
+                    elif kind == "d":
+                        out.append("spd(%s, c.xmm[%d].d);" % (ea, si))
+                        out.append("spd((%s + 16), c.ymm_hi[%d].d);" % (ea, si))
+                    else:
+                        out.append("sdq(%s, c.xmm[%d].i);" % (ea, si))
+                        out.append("sdq((%s + 16), c.ymm_hi[%d].i);" % (ea, si))
+                    return
+                out.append(self.sse_dst(insn, d, kind, arg(s, kind)))
+                return
+            if s.type == X86_OP_REG:
                 v = arg(s, kind)
             else:
                 ea = self.mem_ea(insn, s)

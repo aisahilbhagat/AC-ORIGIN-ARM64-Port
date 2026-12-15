@@ -1,0 +1,10 @@
+﻿{
+    "format":  "acorigins-assets/1",
+    "archive":  "acorigins-assets.zip",
+    "sha256":  "21070dedf7ae49c619bc8aa095dd980a54db51f2bfdd55e1c3ec1f0fac0a97e1",
+    "size_bytes":  413,
+    "astc_block":  "4x4",
+    "stripped_mips":  1,
+    "shadow_cascades":  4,
+    "ao_enabled":  true
+}

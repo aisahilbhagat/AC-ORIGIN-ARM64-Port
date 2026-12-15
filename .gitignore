@@ -53,3 +53,12 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# === Phase 4 Logs & APKs ===
+phase4/logs/
+*.apk
+*.jks
+*.keystore
+
+work/ghidra_proj/
+phase4/acorigins_symbols.map

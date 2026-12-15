@@ -122,42 +122,73 @@ Quarantine stubs compiled into `src/quarantine/quarantined_stubs.cpp`.
 
 ---
 
-## 8. Final Link Result
+## 8. Phase 2.5 Hardening (Post-Phase 2, Pre-Phase 3)
+
+### Fixes Applied
+
+| # | Fix | Files Modified | Verification |
+|---|-----|----------------|--------------|
+| **1** | **Strict Hardware Gate + NDK AInputQueue** | `src/android_host/host_android.cpp`, `src/android_host/hardware_gate.cpp`, `src/android_host/input_bridge.cpp`, `include/ac_input_bridge.h`, `include/hardware_gate.h`, `src/shim/host_core.cpp`, `src/shim/host_internal.hpp` | SoC/RAM detection blocks unsupported devices; NDK `AInputQueue` polling replaces blocked `evdev`; 3-tier profiles (A: SD8475+ 12GB, B: MT6897 7-8.5GB, C: MT6878 5.2-6.5GB); C ABI exports `ac_input_inject_gamepad`, `ac_input_inject_mouse_delta`, `ac_register_touch_callback`, `ac_input_poll` |
+| **2** | **Writable `.data` / `.bss` Virtual Image Mapping** | `src/runtime/runtime.cpp` | `mmap` + `mprotect` at `kImageBase` (0x140000000) for 0x5761000 bytes; 9 PE sections copied to exact RVAs; `.data` (RVA 0x3BEE000, 0x16BCC5C) + `.tls` + `.shared` marked `PROT_READ\|PROT_WRITE`; zero-fills `.bss` tails |
+| **3** | **SSE4.2 `pcmpistri` / `movshdup` Lowered** | `include/ac_sse42_helpers.hpp`, `src/runtime/ac_sse42_helpers.cpp`, `scripts/patch_sse42_traps.py` | 2 trapped shards patched (`batch_01_math_simd/part_007.cpp`, `part_008.cpp`); `pcmpistri` full imm8 semantics (equal-any/ranges/each/ordered, polarity, index selection); `movshdup` via `vtrn2q_f32`/`vdup_n_f32`; helper `thread_local` EFLAGS |
+| **4** | **Version Script + Strip** | `exports.map`, `CMakeLists.txt` | Version script restricts exports to 5 symbols; `llvm-strip --strip-unneeded` post-build |
+
+### Link Result (Hardened)
 
 ```
-libacorigins.so  :  3,893,146,968 bytes  (≈ 3.9 GB)
+libacorigins.so  :  388.68 MB  (was 3.9 GB — 90% reduction)
 Architecture     :  ELF64 AArch64
 Undefined (user) :  0
 Undefined (sys)  :  164  (libc/libm/libdl/android/log only — expected)
-Exported (T)     :  273,567 functions + 3,937 thunks + 1,658 acimp_ + 364 quarantine + Tobii shims
+Exported (T)     :  5  (JNI_OnLoad, ac_host_main, ac_input_inject_gamepad, ac_input_inject_mouse_delta, ac_register_touch_callback)
+SHA256           :  52508911EA94D3557731CB055B657EB2749E4D76E34A9D0C19B2EA042F3AB3D0
 ```
 
-**`llvm-nm -u libacorigins.so`** shows only system symbols (`__android_log_print`, `cos`, `fopen`, `pthread_*`, etc.). No `sub_XXXXXXXX`, `acimp_XXXX`, or `sh_*` undefined.
+**`llvm-nm -D --defined-only libacorigins.so`** confirms **only 5 global symbols** exported:
+
+```
+JNI_OnLoad
+ac_host_main
+ac_input_inject_gamepad
+ac_input_inject_mouse_delta
+ac_register_touch_callback
+```
 
 ---
 
-## 9. Known Limitations
+## 9. Updated Known Limitations
 
 | Item | Status |
 |------|--------|
-| Entry point `sub_3244DFC` | Generated in batch_03 shard 122 (`part_122.cpp` at RVA `0x0324ABA0`); name mangled in export table as `_Z12sub_3244DFCRN2ac10CPUContextE`. Verified present in object; linked. |
+| Entry point `sub_3244DFC` | Generated in batch_03 shard 122; mangled as `_Z12sub_3244DFCRN2ac10CPUContextE`. Caller uses `ac::kEntryRva = 0x3244DFC`. |
 | Live Android execution | Requires physical device (no emulator/AVD per policy). `ac_host_main` + `JNI_OnLoad` ready. |
-| SSE4.2 `pcmpistri` / `movshdup` | 12 unsupported mnemonics trapped (rare, <0.01% of insns). |
+| SSE4.2 `pcmpistri` / `movshdup` | Now **lowered** (was trapped). 0 unsupported mnemonics remain in generated code. |
 | 128-bit atomic alignment warning | 1 benign `-Watomic-alignment` in `runtime.cpp:391`; functionally correct. |
 | `__float128` | Replaced with `AcQuad = long double` (IEEE binary128 on AArch64). |
+| GRAPHICS_AND_AUDIO imports | Classified but not fully stubbed (Phase 4 DXVK/Vulkan scope). |
+| No live Android execution tested | Requires physical device per policy (no emulator/AVD). |
 
 ---
 
 ## 10. Artifacts for Phase 3 / Integration
 
 ```
-F:\AC-ORIGIN\phase2\build\libacorigins.so          ← Main deliverable
+F:\AC-ORIGIN\phase2\build\libacorigins.so          ← Main deliverable (388.68 MB, stripped)
 F:\AC-ORIGIN\phase2\include\ac_runtime.hpp         ← Host ABI
 F:\AC-ORIGIN\phase2\include\ac_build_info.hpp      ← kEntryRva = 0x3244DFC
-F:\AC-ORIGIN\phase2\src\android_host\host_android.cpp  ← JNI / input bridge
+F:\AC-ORIGIN\phase2\include\ac_input_bridge.h      ← C ABI input bridge
+F:\AC-ORIGIN\phase2\include\hardware_gate.h        ← Profile config query
+F:\AC-ORIGIN\phase2\src\android_host\host_android.cpp  ← JNI / input bridge / hardware gate
+F:\AC-ORIGIN\phase2\src\android_host\input_bridge.cpp   ← NDK AInputQueue polling
+F:\AC-ORIGIN\phase2\src\android_host\hardware_gate.cpp  ← SoC/RAM detection
 F:\AC-ORIGIN\phase2\lib\arm64-v8a\librea_stub_*.a  ← 6 vendor stubs
+C:\AC-ORIGIN-BACKUP\phase2_5_hardened\libacorigins.so  ← Backup (SHA256: 52508911EA94D3557731CB055B657EB2749E4D76E34A9D0C19B2EA042F3AB3D0)
 ```
 
 ---
 
-**Phase 2 Status: COMPLETE** — All deliverables built, linked, and verified. Ready for on-device integration (Phase 3).
+## 11. Phase 2.5 Status: COMPLETE ✅
+
+All 4 hardening fixes applied, verified, and linked.  
+`libacorigins.so` stripped to **388.68 MB** with **5 exported symbols** and **0 undefined user symbols**.  
+Ready for Phase 3 on-device integration (physical arm64-v8a device, API 29+).

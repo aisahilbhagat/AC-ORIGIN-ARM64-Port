@@ -85,8 +85,17 @@ extern uint8_t g_image_blob_end[];
 void ac_bad_memory(uint64_t addr) __attribute__((noreturn));
 
 static inline uint64_t xlate(uint64_t a) {
-    uint64_t o = a - kImageBase;
-    if (o < kSizeOfImage) return (uint64_t)(g_image + o);
+    // Generated lifted code refers to static guest locations by *bare RVA*
+    // (e.g. l64(0x34923F8) for the IAT, lea r9 = 0 for __ImageBase) and to
+    // dynamic locations by full guest VA. Translate both forms; anything
+    // else (guest stack, import stubs >= 0x100000000, host tramps) passes
+    // through as a host address. Host mappings never live below kSizeOfImage.
+    if (a >= kImageBase) {
+        uint64_t o = a - kImageBase;
+        if (o < kSizeOfImage) return (uint64_t)(g_image + o);
+        return a;
+    }
+    if (a < kSizeOfImage) return (uint64_t)(g_image + a);
     if (a < 0x10000ull) ac_bad_memory(a);
     return a;
 }
@@ -123,11 +132,14 @@ static inline void push64(CPUContext& c, uint64_t v) { c.rsp -= 8; s64(c.rsp, v)
 static inline uint64_t pop64(CPUContext& c) { uint64_t v = l64(c.rsp); c.rsp += 8; return v; }
 
 // ---------------------------------------------------------------- flags
+// Width arguments in lifted code are byte widths: 1, 2, 4 or 8. The helpers
+// below must use the same convention (an earlier bit-width mix truncated every
+// 64-bit operation to 8 bits, corrupting c.rsp on the first lifted call).
 static inline uint64_t mask_for(int w) {
-    return w == 8 ? 0xffull : w == 16 ? 0xffffull : w == 32 ? 0xffffffffull : ~0ull;
+    return w == 1 ? 0xffull : w == 2 ? 0xffffull : w == 4 ? 0xffffffffull : ~0ull;
 }
 static inline AcFlags flags_add(uint64_t a, uint64_t b, uint64_t r, int w) {
-    uint64_t m = mask_for(w), sb = 1ull << (w - 1);
+    uint64_t m = mask_for(w), sb = 1ull << (w * 8 - 1);
     uint64_t ar = a & m, br = b & m, rr = r & m;
     AcFlags f{};
     f.cf = rr < ar;
@@ -139,7 +151,7 @@ static inline AcFlags flags_add(uint64_t a, uint64_t b, uint64_t r, int w) {
     return f;
 }
 static inline AcFlags flags_sub(uint64_t a, uint64_t b, uint64_t r, int w) {
-    uint64_t m = mask_for(w), sb = 1ull << (w - 1);
+    uint64_t m = mask_for(w), sb = 1ull << (w * 8 - 1);
     uint64_t ar = a & m, br = b & m, rr = r & m;
     AcFlags f{};
     f.cf = ar < br;
@@ -154,7 +166,7 @@ static inline AcFlags flags_logic(uint64_t r, int w) {
     AcFlags f{};
     uint64_t rr = r & mask_for(w);
     f.zf = rr == 0;
-    f.sf = (rr & (1ull << (w - 1))) != 0;
+    f.sf = (rr & (1ull << (w * 8 - 1))) != 0;
     f.pf = !__builtin_parity((unsigned)(rr & 0xff));
     return f;
 }
@@ -235,8 +247,8 @@ static inline uint64_t sarv(CPUContext& c, uint64_t v, unsigned n, int w) {
     unsigned bits = w * 8; n &= bits - 1;
     if (!n) return v & mask_for(w);
     int64_t sv;
-    if (w == 64) sv = (int64_t)v; else if (w == 32) sv = (int32_t)v;
-    else if (w == 16) sv = (int16_t)v; else sv = (int8_t)v;
+    if (w == 8) sv = (int64_t)v; else if (w == 4) sv = (int32_t)v;
+    else if (w == 2) sv = (int16_t)v; else sv = (int8_t)v;
     uint64_t r = (uint64_t)(sv >> n) & mask_for(w);
     AcFlags f = flags_logic(r, w);
     f.cf = ((uint64_t)sv >> (n - 1)) & 1;
@@ -288,23 +300,23 @@ static inline uint64_t shrdv(CPUContext& c, uint64_t d, uint64_t s, unsigned n, 
 // ---------------------------------------------------------------- mul/div
 static inline uint64_t imul2(CPUContext& c, uint64_t a, uint64_t b, int w) {
     uint64_t m = mask_for(w), r = (a * b) & m;
-    int64_t sa = w == 64 ? (int64_t)a : w == 32 ? (int32_t)a : w == 16 ? (int16_t)a : (int8_t)a;
-    int64_t sb = w == 64 ? (int64_t)b : w == 32 ? (int32_t)b : w == 16 ? (int16_t)b : (int8_t)b;
+    int64_t sa = w == 8 ? (int64_t)a : w == 4 ? (int32_t)a : w == 2 ? (int16_t)a : (int8_t)a;
+    int64_t sb = w == 8 ? (int64_t)b : w == 4 ? (int32_t)b : w == 2 ? (int16_t)b : (int8_t)b;
     __int128 p = (__int128)sa * (__int128)sb;
     c.flags.cf = c.flags.of = ((uint64_t)p & m) != (uint64_t)p;
     return r;
 }
 static inline uint64_t imul3(CPUContext& c, uint64_t a, uint64_t b, int w) { return imul2(c, a, b, w); }
 static inline void imul1(CPUContext& c, uint64_t src, int w) {
-    if (w == 64) {
+    if (w == 8) {
         __int128 p = (__int128)(int64_t)c.rax * (__int128)(int64_t)src;
         c.rax = (uint64_t)p; c.rdx = (uint64_t)(p >> 64);
         c.flags.cf = c.flags.of = ((int64_t)p != (int64_t)(uint64_t)p);
-    } else if (w == 32) {
+    } else if (w == 4) {
         int64_t p = (int64_t)(int32_t)c.eax * (int64_t)(int32_t)src;
         c.rax = (uint32_t)p; c.rdx = (uint32_t)(p >> 32);
         c.flags.cf = c.flags.of = (p != (int64_t)(int32_t)p);
-    } else if (w == 16) {
+    } else if (w == 2) {
         int32_t p = (int32_t)(int16_t)c.ax * (int32_t)(int16_t)src;
         c.ax = (uint16_t)p; c.dx = (uint16_t)(p >> 16);
         c.flags.cf = c.flags.of = (p != (int32_t)(int16_t)p);
@@ -315,15 +327,15 @@ static inline void imul1(CPUContext& c, uint64_t src, int w) {
     }
 }
 static inline void mul1(CPUContext& c, uint64_t src, int w) {
-    if (w == 64) {
+    if (w == 8) {
         __uint128_t p = (__uint128_t)c.rax * (__uint128_t)src;
         c.rax = (uint64_t)p; c.rdx = (uint64_t)(p >> 64);
         c.flags.cf = c.flags.of = c.rdx != 0;
-    } else if (w == 32) {
+    } else if (w == 4) {
         uint64_t p = (uint64_t)(uint32_t)c.eax * (uint32_t)src;
         c.rax = (uint32_t)p; c.rdx = (uint32_t)(p >> 32);
         c.flags.cf = c.flags.of = c.rdx != 0;
-    } else if (w == 16) {
+    } else if (w == 2) {
         uint32_t p = (uint32_t)c.ax * (uint16_t)src;
         c.ax = (uint16_t)p; c.dx = (uint16_t)(p >> 16);
         c.flags.cf = c.flags.of = c.dx != 0;
@@ -336,13 +348,13 @@ void divide_error(CPUContext&) __attribute__((noreturn));
 static inline void div1(CPUContext& c, uint64_t src, int w, bool sign) {
     uint64_t m = mask_for(w);
     if ((src & m) == 0) divide_error(c);
-    if (w == 64) {
+    if (w == 8) {
         if (!sign) { __uint128_t n = ((__uint128_t)c.rdx << 64) | c.rax; c.rax = (uint64_t)(n / src); c.rdx = (uint64_t)(n % src); }
         else { __int128 n = ((__int128)(int64_t)c.rdx << 64) | c.rax; c.rax = (uint64_t)(n / (int64_t)src); c.rdx = (uint64_t)(n % (int64_t)src); }
-    } else if (w == 32) {
+    } else if (w == 4) {
         if (!sign) { uint64_t n = ((uint64_t)c.edx << 32) | c.eax; c.rax = (uint32_t)(n / (uint32_t)src); c.rdx = (uint32_t)(n % (uint32_t)src); }
         else { int64_t n = ((int64_t)(int32_t)c.edx << 32) | c.eax; c.rax = (uint32_t)(n / (int32_t)src); c.rdx = (uint32_t)(n % (int32_t)src); }
-    } else if (w == 16) {
+    } else if (w == 2) {
         if (!sign) { uint32_t n = ((uint32_t)c.dx << 16) | c.ax; c.ax = (uint16_t)(n / (uint16_t)src); c.dx = (uint16_t)(n % (uint16_t)src); }
         else { int32_t n = ((int32_t)(int16_t)c.dx << 16) | c.ax; c.ax = (uint16_t)(n / (int16_t)src); c.dx = (uint16_t)(n % (int16_t)src); }
     } else {
@@ -373,7 +385,7 @@ static inline uint64_t bsrv(CPUContext& c, uint64_t v, int w) {
     unsigned bits = w * 8; return (uint64_t)(bits - 1 - __builtin_clzll(v));
 }
 static inline uint64_t bswapv(uint64_t v, int w) {
-    return w == 64 ? __builtin_bswap64(v) : w == 32 ? __builtin_bswap32((uint32_t)v) : __builtin_bswap16((uint16_t)v);
+    return w == 8 ? __builtin_bswap64(v) : w == 4 ? __builtin_bswap32((uint32_t)v) : __builtin_bswap16((uint16_t)v);
 }
 static inline uint64_t popcntv(CPUContext& c, uint64_t v, int w) {
     v &= mask_for(w); c.flags.zf = v == 0; return (uint64_t)__builtin_popcountll(v);
@@ -381,7 +393,7 @@ static inline uint64_t popcntv(CPUContext& c, uint64_t v, int w) {
 static inline uint64_t crc32v(uint64_t crc, uint64_t v, int w) {
     // x86 CRC32C polynomial 0x82F63B78, reflected.
     uint32_t c = (uint32_t)crc;
-    int bytes = w / 8;
+    int bytes = w;
     for (int i = 0; i < bytes; i++) {
         c ^= (uint32_t)((v >> (8 * i)) & 0xff);
         for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0x82F63B78u & (0u - (c & 1)));
@@ -436,16 +448,16 @@ template <typename T> static inline T atomic_cmpxchg(CPUContext& c, uint64_t a, 
 }
 void cmpxchg16b(CPUContext& c, uint64_t addr);
 static inline void lock_inc(CPUContext& c, uint64_t a, int w) {
-    if (w == 64) { uint8_t cf = c.flags.cf; uint64_t o = atomic_inc<uint64_t>(c, a, 64); (void)o; c.flags.cf = cf; }
-    else if (w == 32) { uint8_t cf = c.flags.cf; atomic_inc<uint32_t>(c, a, 32); c.flags.cf = cf; }
-    else if (w == 16) { uint8_t cf = c.flags.cf; atomic_inc<uint16_t>(c, a, 16); c.flags.cf = cf; }
-    else { uint8_t cf = c.flags.cf; atomic_inc<uint8_t>(c, a, 8); c.flags.cf = cf; }
+    if (w == 8) { uint8_t cf = c.flags.cf; uint64_t o = atomic_inc<uint64_t>(c, a, 8); (void)o; c.flags.cf = cf; }
+    else if (w == 4) { uint8_t cf = c.flags.cf; atomic_inc<uint32_t>(c, a, 4); c.flags.cf = cf; }
+    else if (w == 2) { uint8_t cf = c.flags.cf; atomic_inc<uint16_t>(c, a, 2); c.flags.cf = cf; }
+    else { uint8_t cf = c.flags.cf; atomic_inc<uint8_t>(c, a, 1); c.flags.cf = cf; }
 }
 static inline void lock_dec(CPUContext& c, uint64_t a, int w) {
-    if (w == 64) { uint8_t cf = c.flags.cf; atomic_dec<uint64_t>(c, a, 64); c.flags.cf = cf; }
-    else if (w == 32) { uint8_t cf = c.flags.cf; atomic_dec<uint32_t>(c, a, 32); c.flags.cf = cf; }
-    else if (w == 16) { uint8_t cf = c.flags.cf; atomic_dec<uint16_t>(c, a, 16); c.flags.cf = cf; }
-    else { uint8_t cf = c.flags.cf; atomic_dec<uint8_t>(c, a, 8); c.flags.cf = cf; }
+    if (w == 8) { uint8_t cf = c.flags.cf; atomic_dec<uint64_t>(c, a, 8); c.flags.cf = cf; }
+    else if (w == 4) { uint8_t cf = c.flags.cf; atomic_dec<uint32_t>(c, a, 4); c.flags.cf = cf; }
+    else if (w == 2) { uint8_t cf = c.flags.cf; atomic_dec<uint16_t>(c, a, 2); c.flags.cf = cf; }
+    else { uint8_t cf = c.flags.cf; atomic_dec<uint8_t>(c, a, 1); c.flags.cf = cf; }
 }
 
 // ---------------------------------------------------------------- x87
