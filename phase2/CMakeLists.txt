@@ -68,6 +68,8 @@ set(AC_CORE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/io/oodle_bridge.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/audio/xaudio2_aaudio.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/video/bink_mediacodec.cpp
+  # Phase 4: D3D11→Vulkan 1.3 backend
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase4/src/gfx/vk_backend.cpp
 )
 
 file(GLOB AC_STUB_LIBS ${CMAKE_CURRENT_SOURCE_DIR}/lib/${ANDROID_ABI}/librea_stub_*.a)
@@ -83,11 +85,15 @@ target_include_directories(acorigins PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/io
   ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/audio
   ${CMAKE_CURRENT_SOURCE_DIR}/../phase3/src/video
+  ${CMAKE_CURRENT_SOURCE_DIR}/../phase4/src/gfx
 )
-target_link_libraries(acorigins PRIVATE ${AC_STUB_LIBS} log atomic android aaudio mediandk)
+target_link_libraries(acorigins PRIVATE ${AC_STUB_LIBS} log atomic android aaudio mediandk vulkan)
 target_link_options(acorigins PRIVATE
   -Wl,--no-undefined
   -Wl,--gc-sections
+  # runtime.cpp defines host replacements for truncated lifted bodies; the
+  # first definition (runtime.cpp.o) wins over the generated one.
+  -Wl,--allow-multiple-definition
   -Wl,--strip-debug
   -Wl,--threads=1
   -Wl,-z,max-page-size=16384

@@ -1,0 +1,10 @@
+{
+  global:
+    JNI_OnLoad;
+    ac_host_main;
+    ac_input_inject_gamepad;
+    ac_input_inject_mouse_delta;
+    ac_register_touch_callback;
+  local:
+    *;
+};

@@ -2,6 +2,8 @@
 // networking, COM, graphics and vendor SDK entry points.
 // Phase 3: io_uring .forge streaming, Oodle decompression, XAudio2/AAudio, Bink/MediaCodec
 #include "host_internal.hpp"
+#include "gfx_bridge.h"
+#include "ac_host_dispatch.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -838,10 +840,41 @@ extern "C" uint64_t sh_BinkOpenXAudio28(CPUContext&, uint64_t* a) {
     return BinkOpenXAudio28(a[0], (void*)xlate(a[1]));
 }
 
-// ------------------------------------------------------------- graphics entry points
-extern "C" uint64_t sh_D3D11CreateDevice(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0); return 0x80004005u; }
+// ------------------------------------------------------------- graphics entry points (Phase 4: D3D11→Vulkan)
+extern "C" uint64_t sh_D3D11CreateDevice(CPUContext& c, uint64_t* a) {
+    // HRESULT D3D11CreateDevice(pAdapter, DriverType, Software, Flags,
+    //   pFeatureLevels, FeatureLevels, SDKVersion, ppDevice, pFeatureLevel, ppImmediateContext)
+    // a[] only carries the first 8 slots; the remaining stack arguments are read
+    // straight from the guest stack (ret addr + 0x20 shadow space layout).
+    (void)a;
+    const uint64_t pp_device = l64(c.rsp + 0x40ull);        // arg 7
+    const uint64_t p_feature_level = l64(c.rsp + 0x48ull);  // arg 8
+    const uint64_t pp_context = l64(c.rsp + 0x50ull);       // arg 9
+
+    uint64_t dev = 0, ctx = 0;
+    if (!acshim::d3d11_create_device_objects(&dev, &ctx)) {
+        if (pp_device) s64(pp_device, 0);
+        if (pp_context) s64(pp_context, 0);
+        if (p_feature_level) s32(p_feature_level, 0);
+        return 0x80004005u; // E_FAIL
+    }
+    if (pp_device) s64(pp_device, dev);
+    if (pp_context) s64(pp_context, ctx);
+    if (p_feature_level) s32(p_feature_level, 0xB000u); // D3D_FEATURE_LEVEL_11_0
+    return 0; // S_OK
+}
 extern "C" uint64_t sh_Direct3DCreate9(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_CreateDXGIFactory1(CPUContext&, uint64_t* a) { if (a[1]) s64(a[1], 0); return 0x80004005u; }
+extern "C" uint64_t sh_CreateDXGIFactory1(CPUContext&, uint64_t* a) {
+    // HRESULT CreateDXGIFactory1(REFIID riid, void **ppFactory)
+    // a[0]=riid, a[1]=ppFactory
+    uint64_t fac = 0;
+    if (!acshim::dxgi_create_factory_object(&fac)) {
+        if (a[1]) s64(a[1], 0);
+        return 0x80004005u; // E_FAIL
+    }
+    if (a[1]) s64(a[1], fac);
+    return 0; // S_OK
+}
 extern "C" uint64_t sh_D3DCompile(CPUContext&, uint64_t*) { return 0x80004005u; }
 extern "C" uint64_t sh_GFSDK_Aftermath_DX11_Initialize(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GFSDK_Aftermath_DX11_CreateContextHandle(CPUContext&, uint64_t*) { return 0; }
@@ -859,8 +892,34 @@ extern "C" uint64_t sh_SteamAPI_RegisterCallback(CPUContext&, uint64_t*) { retur
 extern "C" uint64_t sh_SteamAPI_UnregisterCallback(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_SteamAPI_GetHSteamPipe(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SteamAPI_GetHSteamUser(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_SteamInternal_ContextInit(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_SteamInternal_CreateInterface(CPUContext&, uint64_t*) { return 0; }
+// ---- steam_api64.dll emulation (only delay-loaded DLL; slots patched to stubs
+// 552..561). Lifted code dereferences SteamInternal_ContextInit's result with no
+// null check ([+0x68] -> iface -> vtable[0]/[2] calls), so the context must be a
+// real object. Host-allocated; host addresses pass through xlate() unchanged.
+static void ac_steam_noop(ac::CPUContext& c) { c.rax = 0; }
+struct SteamFake {
+    uint64_t vtable[64];
+    uint64_t iface[2];
+    uint64_t ctx[0x70 / 8];
+};
+static const SteamFake* steam_fake() {
+    static SteamFake* f = nullptr;
+    if (!f) {
+        f = new SteamFake();
+        std::memset(f, 0, sizeof(SteamFake));
+        uint64_t tramp = ac_host_tramp_alloc(&ac_steam_noop);
+        for (auto& v : f->vtable) v = tramp;
+        f->iface[0] = (uint64_t)f->vtable;                // iface -> vtable
+        for (auto& m : f->ctx)   m = (uint64_t)f->iface;  // every member "set"
+    }
+    return f;
+}
+extern "C" uint64_t sh_SteamInternal_ContextInit(CPUContext&, uint64_t*) {
+    return (uint64_t)steam_fake()->ctx;
+}
+extern "C" uint64_t sh_SteamInternal_CreateInterface(CPUContext&, uint64_t*) {
+    return (uint64_t)steam_fake()->iface;
+}
 
 extern "C" uint64_t sh_UPLAY_Start(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_Quit(CPUContext&, uint64_t*) { return 0; }

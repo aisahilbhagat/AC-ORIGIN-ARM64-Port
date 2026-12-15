@@ -1,6 +1,7 @@
-// Phase 3 — Linux io_uring Async I/O for .forge Streaming
+// Phase 3/4 — Linux io_uring Async I/O for .forge Streaming
 // Lock-free worker ring using NDK <linux/io_uring.h> and raw syscalls.
-// Automatic pread64 fallback if vendor seccomp filters block io_uring.
+// SQPOLL retry with unprivileged fallback; runtime ENOSYS/ENOMEM fallback to pread64.
+// Uses shared resolve_asset_path() for mods/ override resolution.
 
 #include "host_internal.hpp"
 #include <linux/io_uring.h>
@@ -46,22 +47,43 @@ struct ForgeRequest {
 // io_uring Worker Ring (single producer, single consumer per ring)
 class ForgeIoUring {
 public:
-    ForgeIoUring() : m_fd(-1), m_ring_entries(0), m_running(false) {}
+    ForgeIoUring() : m_fd(-1), m_ring_entries(0), m_running(false), m_sqpoll_failed(false) {}
     ~ForgeIoUring() { shutdown(); }
 
     bool init(unsigned entries = 256) {
         if (m_fd >= 0) return true;
 
+#if defined(__ANDROID__)
+        // Android seccomp rejects io_uring_setup with SIGSYS (a signal, not an
+        // errno), so probing it terminates the app. Use pread64 directly.
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "io_uring disabled on Android (seccomp); using pread64");
+        return false;
+#endif
+
+        // First attempt: SQPOLL (requires privileged CAP_SYS_ADMIN or kernel support)
         struct io_uring_params params = {};
         params.flags = IORING_SETUP_SQPOLL | IORING_SETUP_SQ_AFF;
         params.sq_thread_idle = 1000; // ms
 
         m_fd = io_uring_setup(entries, &params);
         if (m_fd < 0) {
+            int err = errno;
+            // If SQPOLL fails with EPERM/EINVAL, retry without SQPOLL (unprivileged)
+            if (err == EPERM || err == EINVAL) {
 #if defined(__ANDROID__)
-            __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "io_uring_setup failed: %s, falling back to pread64", strerror(errno));
+                __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "io_uring SQPOLL failed (%s), retrying unprivileged", strerror(err));
 #endif
-            return false; // Caller will use fallback
+                params.flags = 0; // Standard unprivileged ring
+                params.sq_thread_idle = 0;
+                m_fd = io_uring_setup(entries, &params);
+            }
+            if (m_fd < 0) {
+#if defined(__ANDROID__)
+                __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "io_uring_setup failed: %s, falling back to pread64", strerror(errno));
+#endif
+                return false; // Caller will use fallback
+            }
         }
 
         // Map submission/completion queues
@@ -151,8 +173,19 @@ private:
             // Wait for completions
             int ret = io_uring_enter(m_fd, 0, 1, IORING_ENTER_GETEVENTS, nullptr);
             if (ret < 0) {
-                if (errno == EINTR) continue;
+                int err = errno;
+                if (err == EINTR) continue;
                 if (!m_running) break;
+                // Runtime fallback: ENOSYS (seccomp) or ENOMEM (OOM) -> disable io_uring atomically
+                if (err == ENOSYS || err == ENOMEM) {
+#if defined(__ANDROID__)
+                    __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "io_uring_enter failed (%s), disabling io_uring", strerror(err));
+#endif
+                    // Access global via namespace
+                    acshim::g_io_uring_available.store(false, std::memory_order_release);
+                    // Re-queue pending requests to fallback path would require more complex logic
+                    // For now, let them complete with error; caller retries via pread64
+                }
                 continue;
             }
 
@@ -189,13 +222,14 @@ private:
     std::mutex m_submit_mutex;
     std::thread m_worker;
     std::atomic<bool> m_running;
+    bool m_sqpoll_failed;
 };
 
 // ---------------------------------------------------------------------
 // Global io_uring instance + fallback
-static ForgeIoUring g_io_uring;
-static std::atomic<bool> g_io_uring_available{false};
-static std::atomic<uint32_t> g_next_user_data{1};
+ForgeIoUring g_io_uring;
+std::atomic<bool> g_io_uring_available{false};
+std::atomic<uint32_t> g_next_user_data{1};
 
 // Initialize io_uring (call once at startup)
 void forge_io_init() {
@@ -224,7 +258,7 @@ bool forge_async_read(int fd, uint64_t guest_buffer, uint64_t offset, uint32_t l
                       std::function<void(int)> callback, int* out_bytes = nullptr) {
     uint32_t user_data = g_next_user_data.fetch_add(1, std::memory_order_relaxed);
 
-    if (g_io_uring_available) {
+    if (g_io_uring_available.load(std::memory_order_acquire)) {
         if (g_io_uring.submit_read(fd, guest_buffer, offset, length, user_data, std::move(callback))) {
             return true;
         }

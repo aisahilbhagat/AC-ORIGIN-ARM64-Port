@@ -1,0 +1,826 @@
+x86-64 disassembly evidence for hand-written host shims (ACOrigins.exe, base 0x140000000)
+Generated for independent verification of kRvaShims[] / kRvaOverrides[] in phase2/src/runtime/runtime.cpp
+
+======================================================================
+=== RVA 0x0324BE40  (kRvaShims entry)
+======================================================================
+  0324BE40  488b15c9f95201           mov rdx, qword ptr [rip + 0x152f9c9]
+  0324BE47  b940000000               mov ecx, 0x40
+  0324BE4C  8bc2                     mov eax, edx
+  0324BE4E  83e03f                   and eax, 0x3f
+  0324BE51  2bc8                     sub ecx, eax
+  0324BE53  33c0                     xor eax, eax
+  0324BE55  48d3c8                   ror rax, cl
+  0324BE58  4833c2                   xor rax, rdx
+  0324BE5B  48890596b10502           mov qword ptr [rip + 0x205b196], rax
+  0324BE62  c3                       ret 
+  0324BE63  cc                       int3 
+  0324BE64  4883ec28                 sub rsp, 0x28
+  0324BE68  4885c9                   test rcx, rcx
+  0324BE6B  7411                     je 0x14324be7e
+  0324BE6D  488d058cb10502           lea rax, [rip + 0x205b18c]
+  0324BE74  483bc8                   cmp rcx, rax
+  0324BE77  7405                     je 0x14324be7e
+  0324BE79  e8b6700200               call 0x143272f34
+  0324BE7E  4883c428                 add rsp, 0x28
+  0324BE82  c3                       ret 
+  0324BE83  cc                       int3 
+  0324BE84  4883ec28                 sub rsp, 0x28
+  0324BE88  e813000000               call 0x14324bea0
+  0324BE8D  4885c0                   test rax, rax
+======================================================================
+=== RVA 0x0324BDB0  (kRvaShims entry)
+======================================================================
+  0324BDB0  488b1559fa5201           mov rdx, qword ptr [rip + 0x152fa59]
+  0324BDB7  4533c0                   xor r8d, r8d
+  0324BDBA  8bc2                     mov eax, edx
+  0324BDBC  b940000000               mov ecx, 0x40
+  0324BDC1  83e03f                   and eax, 0x3f
+  0324BDC4  458bc8                   mov r9d, r8d
+  0324BDC7  2bc8                     sub ecx, eax
+  0324BDC9  488d05e0b10502           lea rax, [rip + 0x205b1e0]
+  0324BDD0  49d3c9                   ror r9, cl
+  0324BDD3  488d0d1eb20502           lea rcx, [rip + 0x205b21e]
+  0324BDDA  4c33ca                   xor r9, rdx
+  0324BDDD  483bc8                   cmp rcx, rax
+  0324BDE0  481bc9                   sbb rcx, rcx
+  0324BDE3  48f7d1                   not rcx
+  0324BDE6  83e109                   and ecx, 9
+  0324BDE9  49ffc0                   inc r8
+  0324BDEC  4c8908                   mov qword ptr [rax], r9
+  0324BDEF  488d4008                 lea rax, [rax + 8]
+  0324BDF3  4c3bc1                   cmp r8, rcx
+  0324BDF6  75f1                     jne 0x14324bde9
+  0324BDF8  c3                       ret 
+  0324BDF9  cc                       int3 
+  0324BDFA  cc                       int3 
+  0324BDFB  cc                       int3 
+  0324BDFC  84c9                     test cl, cl
+  0324BDFE  7539                     jne 0x14324be39
+======================================================================
+=== RVA 0x03244441  (kRvaShims entry)
+======================================================================
+  03244441  4d8d9b00f0ffff           lea r11, [r11 - 0x1000]
+  03244448  41c60300                 mov byte ptr [r11], 0
+  0324444C  4d3bd3                   cmp r10, r11
+  0324444F  f275ef                   bnd jne 0x143244441
+  03244452  4c8b1424                 mov r10, qword ptr [rsp]
+  03244456  4c8b5c2408               mov r11, qword ptr [rsp + 8]
+  0324445B  4883c410                 add rsp, 0x10
+  0324445F  f2c3                     bnd ret 
+  03244461  cc                       int3 
+  03244462  cc                       int3 
+  03244463  cc                       int3 
+  03244464  4053                     push rbx
+  03244466  4883ec20                 sub rsp, 0x20
+  0324446A  488bd9                   mov rbx, rcx
+  0324446D  eb21                     jmp 0x143244490
+  0324446F  488bcb                   mov rcx, rbx
+  03244472  e859e90200               call 0x143272dd0
+  03244477  85c0                     test eax, eax
+  03244479  7512                     jne 0x14324448d
+  0324447B  4883fbff                 cmp rbx, -1
+  0324447F  7507                     jne 0x143244488
+  03244481  e8b2100000               call 0x143245538
+  03244486  eb05                     jmp 0x14324448d
+  03244488  e8e7e2ffff               call 0x143242774
+  0324448D  488bcb                   mov rcx, rbx
+======================================================================
+=== RVA 0x03244452  (kRvaShims entry)
+======================================================================
+  03244452  4c8b1424                 mov r10, qword ptr [rsp]
+  03244456  4c8b5c2408               mov r11, qword ptr [rsp + 8]
+  0324445B  4883c410                 add rsp, 0x10
+  0324445F  f2c3                     bnd ret 
+  03244461  cc                       int3 
+  03244462  cc                       int3 
+  03244463  cc                       int3 
+  03244464  4053                     push rbx
+  03244466  4883ec20                 sub rsp, 0x20
+  0324446A  488bd9                   mov rbx, rcx
+  0324446D  eb21                     jmp 0x143244490
+  0324446F  488bcb                   mov rcx, rbx
+  03244472  e859e90200               call 0x143272dd0
+  03244477  85c0                     test eax, eax
+  03244479  7512                     jne 0x14324448d
+  0324447B  4883fbff                 cmp rbx, -1
+  0324447F  7507                     jne 0x143244488
+  03244481  e8b2100000               call 0x143245538
+  03244486  eb05                     jmp 0x14324448d
+  03244488  e8e7e2ffff               call 0x143242774
+  0324448D  488bcb                   mov rcx, rbx
+  03244490  e8636c0000               call 0x14324b0f8
+  03244495  4885c0                   test rax, rax
+  03244498  74d5                     je 0x14324446f
+  0324449A  4883c420                 add rsp, 0x20
+  0324449E  5b                       pop rbx
+  0324449F  c3                       ret 
+======================================================================
+=== RVA 0x032452A4  (kRvaShims entry)
+======================================================================
+  032452A4  33c0                     xor eax, eax
+  032452A6  3905ac590602             cmp dword ptr [rip + 0x20659ac], eax
+  032452AC  0f95c0                   setne al
+  032452AF  c3                       ret 
+  032452B0  8325591c060200           and dword ptr [rip + 0x2061c59], 0
+  032452B7  c3                       ret 
+  032452B8  48895c2408               mov qword ptr [rsp + 8], rbx
+  032452BD  55                       push rbp
+  032452BE  488dac2440fbffff         lea rbp, [rsp - 0x4c0]
+  032452C6  4881ecc0050000           sub rsp, 0x5c0
+  032452CD  8bd9                     mov ebx, ecx
+  032452CF  b917000000               mov ecx, 0x17
+  032452D4  e82f0e2100               call 0x143456108
+  032452D9  85c0                     test eax, eax
+  032452DB  7404                     je 0x1432452e1
+  032452DD  8bcb                     mov ecx, ebx
+  032452DF  cd29                     int 0x29
+  032452E1  8325281c060200           and dword ptr [rip + 0x2061c28], 0
+  032452E8  488d4df0                 lea rcx, [rbp - 0x10]
+  032452EC  33d2                     xor edx, edx
+  032452EE  41b8d0040000             mov r8d, 0x4d0
+======================================================================
+=== RVA 0x032452B0  (kRvaShims entry)
+======================================================================
+  032452B0  8325591c060200           and dword ptr [rip + 0x2061c59], 0
+  032452B7  c3                       ret 
+  032452B8  48895c2408               mov qword ptr [rsp + 8], rbx
+  032452BD  55                       push rbp
+  032452BE  488dac2440fbffff         lea rbp, [rsp - 0x4c0]
+  032452C6  4881ecc0050000           sub rsp, 0x5c0
+  032452CD  8bd9                     mov ebx, ecx
+  032452CF  b917000000               mov ecx, 0x17
+  032452D4  e82f0e2100               call 0x143456108
+  032452D9  85c0                     test eax, eax
+  032452DB  7404                     je 0x1432452e1
+  032452DD  8bcb                     mov ecx, ebx
+  032452DF  cd29                     int 0x29
+  032452E1  8325281c060200           and dword ptr [rip + 0x2061c28], 0
+  032452E8  488d4df0                 lea rcx, [rbp - 0x10]
+  032452EC  33d2                     xor edx, edx
+  032452EE  41b8d0040000             mov r8d, 0x4d0
+  032452F4  e807390000               call 0x143248c00
+  032452F9  488d4df0                 lea rcx, [rbp - 0x10]
+======================================================================
+=== RVA 0x0325CD04  (kRvaShims entry)
+======================================================================
+  0325CD04  ba02000000               mov edx, 2
+  0325CD09  33c9                     xor ecx, ecx
+  0325CD0B  448d42ff                 lea r8d, [rdx - 1]
+  0325CD0F  e984feffff               jmp 0x14325cb98
+  0325CD14  33d2                     xor edx, edx
+  0325CD16  33c9                     xor ecx, ecx
+  0325CD18  448d4201                 lea r8d, [rdx + 1]
+  0325CD1C  e977feffff               jmp 0x14325cb98
+  0325CD21  cc                       int3 
+  0325CD22  cc                       int3 
+  0325CD23  cc                       int3 
+  0325CD24  4533c0                   xor r8d, r8d
+  0325CD27  418d5002                 lea edx, [r8 + 2]
+  0325CD2B  e968feffff               jmp 0x14325cb98
+  0325CD30  4883ec28                 sub rsp, 0x28
+  0325CD34  4c8b05d5ea5101           mov r8, qword ptr [rip + 0x151ead5]
+  0325CD3B  488bd1                   mov rdx, rcx
+  0325CD3E  418bc0                   mov eax, r8d
+  0325CD41  b940000000               mov ecx, 0x40
+  0325CD46  83e03f                   and eax, 0x3f
+  0325CD49  2bc8                     sub ecx, eax
+  0325CD4B  33c0                     xor eax, eax
+  0325CD4D  48d3c8                   ror rax, cl
+  0325CD50  4933c0                   xor rax, r8
+======================================================================
+=== RVA 0x0325CD14  (kRvaShims entry)
+======================================================================
+  0325CD14  33d2                     xor edx, edx
+  0325CD16  33c9                     xor ecx, ecx
+  0325CD18  448d4201                 lea r8d, [rdx + 1]
+  0325CD1C  e977feffff               jmp 0x14325cb98
+  0325CD21  cc                       int3 
+  0325CD22  cc                       int3 
+  0325CD23  cc                       int3 
+  0325CD24  4533c0                   xor r8d, r8d
+  0325CD27  418d5002                 lea edx, [r8 + 2]
+  0325CD2B  e968feffff               jmp 0x14325cb98
+  0325CD30  4883ec28                 sub rsp, 0x28
+  0325CD34  4c8b05d5ea5101           mov r8, qword ptr [rip + 0x151ead5]
+  0325CD3B  488bd1                   mov rdx, rcx
+  0325CD3E  418bc0                   mov eax, r8d
+  0325CD41  b940000000               mov ecx, 0x40
+  0325CD46  83e03f                   and eax, 0x3f
+  0325CD49  2bc8                     sub ecx, eax
+  0325CD4B  33c0                     xor eax, eax
+  0325CD4D  48d3c8                   ror rax, cl
+  0325CD50  4933c0                   xor rax, r8
+  0325CD53  4839052ea40402           cmp qword ptr [rip + 0x204a42e], rax
+  0325CD5A  7512                     jne 0x14325cd6e
+  0325CD5C  48d3ca                   ror rdx, cl
+  0325CD5F  4933d0                   xor rdx, r8
+======================================================================
+=== RVA 0x0325CD24  (kRvaShims entry)
+======================================================================
+  0325CD24  4533c0                   xor r8d, r8d
+  0325CD27  418d5002                 lea edx, [r8 + 2]
+  0325CD2B  e968feffff               jmp 0x14325cb98
+  0325CD30  4883ec28                 sub rsp, 0x28
+  0325CD34  4c8b05d5ea5101           mov r8, qword ptr [rip + 0x151ead5]
+  0325CD3B  488bd1                   mov rdx, rcx
+  0325CD3E  418bc0                   mov eax, r8d
+  0325CD41  b940000000               mov ecx, 0x40
+  0325CD46  83e03f                   and eax, 0x3f
+  0325CD49  2bc8                     sub ecx, eax
+  0325CD4B  33c0                     xor eax, eax
+  0325CD4D  48d3c8                   ror rax, cl
+  0325CD50  4933c0                   xor rax, r8
+  0325CD53  4839052ea40402           cmp qword ptr [rip + 0x204a42e], rax
+  0325CD5A  7512                     jne 0x14325cd6e
+  0325CD5C  48d3ca                   ror rdx, cl
+  0325CD5F  4933d0                   xor rdx, r8
+  0325CD62  4889151fa40402           mov qword ptr [rip + 0x204a41f], rdx
+  0325CD69  4883c428                 add rsp, 0x28
+  0325CD6D  c3                       ret 
+  0325CD6E  e8698a0100               call 0x1432757dc
+  0325CD73  cc                       int3 
+======================================================================
+=== RVA 0x0325CD74  (kRvaShims entry)
+======================================================================
+  0325CD74  4533c0                   xor r8d, r8d
+  0325CD77  33d2                     xor edx, edx
+  0325CD79  e91afeffff               jmp 0x14325cb98
+  0325CD7E  cc                       int3 
+  0325CD7F  cc                       int3 
+  0325CD80  4881ecd8000000           sub rsp, 0xd8
+  0325CD87  660f7fb42490000000       movdqa xmmword ptr [rsp + 0x90], xmm6
+  0325CD90  660f7fbc24a0000000       movdqa xmmword ptr [rsp + 0xa0], xmm7
+  0325CD99  833d90a9040200           cmp dword ptr [rip + 0x204a990], 0
+  0325CDA0  0f851b0c0000             jne 0x14325d9c1
+  0325CDA6  66660f1f840000000000     nop word ptr [rax + rax]
+  0325CDB0  f20f11442420             movsd qword ptr [rsp + 0x20], xmm0
+  0325CDB6  f20f114c2430             movsd qword ptr [rsp + 0x30], xmm1
+  0325CDBC  488b542420               mov rdx, qword ptr [rsp + 0x20]
+======================================================================
+=== RVA 0x0325E964  (kRvaShims entry)
+======================================================================
+  0325E964  33c0                     xor eax, eax
+  0325E966  4c8d0d33666700           lea r9, [rip + 0x676633]
+  0325E96D  498bd1                   mov rdx, r9
+  0325E970  448d4008                 lea r8d, [rax + 8]
+  0325E974  3b0a                     cmp ecx, dword ptr [rdx]
+  0325E976  742b                     je 0x14325e9a3
+  0325E978  ffc0                     inc eax
+  0325E97A  4903d0                   add rdx, r8
+  0325E97D  83f82c                   cmp eax, 0x2c
+  0325E980  72f2                     jb 0x14325e974
+  0325E982  8d41ed                   lea eax, [rcx - 0x13]
+  0325E985  83f811                   cmp eax, 0x11
+  0325E988  7706                     ja 0x14325e990
+  0325E98A  b80d000000               mov eax, 0xd
+  0325E98F  c3                       ret 
+  0325E990  81c144ffffff             add ecx, 0xffffff44
+  0325E996  b816000000               mov eax, 0x16
+  0325E99B  83f90e                   cmp ecx, 0xe
+  0325E99E  410f46c0                 cmovbe eax, r8d
+  0325E9A2  c3                       ret 
+  0325E9A3  418b44c104               mov eax, dword ptr [r9 + rax*8 + 4]
+  0325E9A8  c3                       ret 
+  0325E9A9  cc                       int3 
+  0325E9AA  cc                       int3 
+  0325E9AB  cc                       int3 
+  0325E9AC  48895c2408               mov qword ptr [rsp + 8], rbx
+  0325E9B1  57                       push rdi
+======================================================================
+=== RVA 0x03266CFC  (kRvaShims entry)
+======================================================================
+  03266CFC  b801000000               mov eax, 1
+  03266D01  87058d040402             xchg dword ptr [rip + 0x204048d], eax
+  03266D07  c3                       ret 
+  03266D08  4c8bdc                   mov r11, rsp
+  03266D0B  4883ec28                 sub rsp, 0x28
+  03266D0F  b804000000               mov eax, 4
+  03266D14  4d8d4b10                 lea r9, [r11 + 0x10]
+  03266D18  4d8d4308                 lea r8, [r11 + 8]
+  03266D1C  89442438                 mov dword ptr [rsp + 0x38], eax
+  03266D20  498d5318                 lea rdx, [r11 + 0x18]
+  03266D24  89442440                 mov dword ptr [rsp + 0x40], eax
+  03266D28  498d4b08                 lea rcx, [r11 + 8]
+  03266D2C  e8dffcffff               call 0x143266a10
+  03266D31  4883c428                 add rsp, 0x28
+  03266D35  c3                       ret 
+  03266D36  cc                       int3 
+  03266D37  cc                       int3 
+  03266D38  48895c2408               mov qword ptr [rsp + 8], rbx
+  03266D3D  48896c2410               mov qword ptr [rsp + 0x10], rbp
+  03266D42  4889742418               mov qword ptr [rsp + 0x18], rsi
+  03266D47  57                       push rdi
+  03266D48  4883ec30                 sub rsp, 0x30
+======================================================================
+=== RVA 0x0326D118  (kRvaShims entry)
+======================================================================
+  0326D118  4d85c0                   test r8, r8
+  0326D11B  7518                     jne 0x14326d135
+  0326D11D  33c0                     xor eax, eax
+  0326D11F  c3                       ret 
+  0326D120  0fb701                   movzx eax, word ptr [rcx]
+  0326D123  6685c0                   test ax, ax
+  0326D126  7413                     je 0x14326d13b
+  0326D128  663b02                   cmp ax, word ptr [rdx]
+  0326D12B  750e                     jne 0x14326d13b
+  0326D12D  4883c102                 add rcx, 2
+  0326D131  4883c202                 add rdx, 2
+  0326D135  4983e801                 sub r8, 1
+  0326D139  75e5                     jne 0x14326d120
+  0326D13B  0fb701                   movzx eax, word ptr [rcx]
+  0326D13E  0fb70a                   movzx ecx, word ptr [rdx]
+  0326D141  2bc1                     sub eax, ecx
+  0326D143  c3                       ret 
+  0326D144  4055                     push rbp
+  0326D146  4156                     push r14
+  0326D148  4157                     push r15
+  0326D14A  4883ec40                 sub rsp, 0x40
+  0326D14E  488d6c2430               lea rbp, [rsp + 0x30]
+  0326D153  48895d30                 mov qword ptr [rbp + 0x30], rbx
+  0326D157  48897538                 mov qword ptr [rbp + 0x38], rsi
+  0326D15B  48897d40                 mov qword ptr [rbp + 0x40], rdi
+  0326D15F  4c896548                 mov qword ptr [rbp + 0x48], r12
+======================================================================
+=== RVA 0x03272F1C  (kRvaShims entry)
+======================================================================
+  03272F1C  33c0                     xor eax, eax
+  03272F1E  3801                     cmp byte ptr [rcx], al
+  03272F20  740e                     je 0x143272f30
+  03272F22  483bc2                   cmp rax, rdx
+  03272F25  7409                     je 0x143272f30
+  03272F27  48ffc0                   inc rax
+  03272F2A  803c0800                 cmp byte ptr [rax + rcx], 0
+  03272F2E  75f2                     jne 0x143272f22
+  03272F30  c3                       ret 
+  03272F31  cc                       int3 
+  03272F32  cc                       int3 
+  03272F33  cc                       int3 
+  03272F34  4885c9                   test rcx, rcx
+  03272F37  7437                     je 0x143272f70
+  03272F39  53                       push rbx
+  03272F3A  4883ec20                 sub rsp, 0x20
+  03272F3E  4c8bc1                   mov r8, rcx
+  03272F41  33d2                     xor edx, edx
+  03272F43  488b0d164c0302           mov rcx, qword ptr [rip + 0x2034c16]
+  03272F4A  ff1588f42100             call qword ptr [rip + 0x21f488]
+  03272F50  85c0                     test eax, eax
+  03272F52  7517                     jne 0x143272f6b
+  03272F54  e8c3bafeff               call 0x14325ea1c
+  03272F59  488bd8                   mov rbx, rax
+  03272F5C  ff1506f62100             call qword ptr [rip + 0x21f606]
+  03272F62  8bc8                     mov ecx, eax
+  03272F64  e8fbb9feff               call 0x14325e964
+  03272F69  8903                     mov dword ptr [rbx], eax
+======================================================================
+=== RVA 0x03275BE8  (kRvaShims entry)
+======================================================================
+  03275BE8  8b056e190302             mov eax, dword ptr [rip + 0x203196e]
+  03275BEE  c3                       ret 
+  03275BEF  cc                       int3 
+  03275BF0  4883ec28                 sub rsp, 0x28
+  03275BF4  83f901                   cmp ecx, 1
+  03275BF7  7615                     jbe 0x143275c0e
+  03275BF9  e81e8efeff               call 0x14325ea1c
+  03275BFE  c70016000000             mov dword ptr [rax], 0x16
+  03275C04  e89ffcfdff               call 0x1432558a8
+  03275C09  83c8ff                   or eax, 0xffffffff
+  03275C0C  eb08                     jmp 0x143275c16
+  03275C0E  870d48190302             xchg dword ptr [rip + 0x2031948], ecx
+  03275C14  8bc1                     mov eax, ecx
+  03275C16  4883c428                 add rsp, 0x28
+  03275C1A  c3                       ret 
+  03275C1B  cc                       int3 
+  03275C1C  488d053d190302           lea rax, [rip + 0x203193d]
+  03275C23  c3                       ret 
+  03275C24  833d6915030200           cmp dword ptr [rip + 0x2031569], 0
+  03275C2B  0f841f97feff             je 0x14325f350
+  03275C31  4533c9                   xor r9d, r9d
+======================================================================
+=== RVA 0x0327E4E4  (kRvaShims entry)
+======================================================================
+  0327E4E4  f0ff4110                 lock inc dword ptr [rcx + 0x10]
+  0327E4E8  488b81e0000000           mov rax, qword ptr [rcx + 0xe0]
+  0327E4EF  4885c0                   test rax, rax
+  0327E4F2  7403                     je 0x14327e4f7
+  0327E4F4  f0ff00                   lock inc dword ptr [rax]
+  0327E4F7  488b81f0000000           mov rax, qword ptr [rcx + 0xf0]
+  0327E4FE  4885c0                   test rax, rax
+  0327E501  7403                     je 0x14327e506
+  0327E503  f0ff00                   lock inc dword ptr [rax]
+  0327E506  488b81e8000000           mov rax, qword ptr [rcx + 0xe8]
+  0327E50D  4885c0                   test rax, rax
+  0327E510  7403                     je 0x14327e515
+  0327E512  f0ff00                   lock inc dword ptr [rax]
+  0327E515  488b8100010000           mov rax, qword ptr [rcx + 0x100]
+  0327E51C  4885c0                   test rax, rax
+  0327E51F  7403                     je 0x14327e524
+  0327E521  f0ff00                   lock inc dword ptr [rax]
+  0327E524  488d4138                 lea rax, [rcx + 0x38]
+  0327E528  41b806000000             mov r8d, 6
+======================================================================
+=== RVA 0x0327E6E8  (kRvaShims entry)
+======================================================================
+  0327E6E8  4885c9                   test rcx, rcx
+  0327E6EB  741c                     je 0x14327e709
+  0327E6ED  488d05ecaa6500           lea rax, [rip + 0x65aaec]
+  0327E6F4  483bc8                   cmp rcx, rax
+  0327E6F7  7410                     je 0x14327e709
+  0327E6F9  b801000000               mov eax, 1
+  0327E6FE  f00fc1815c010000         lock xadd dword ptr [rcx + 0x15c], eax
+  0327E706  ffc0                     inc eax
+  0327E708  c3                       ret 
+  0327E709  b8ffffff7f               mov eax, 0x7fffffff
+  0327E70E  c3                       ret 
+  0327E70F  cc                       int3 
+  0327E710  4885c9                   test rcx, rcx
+  0327E713  7430                     je 0x14327e745
+  0327E715  53                       push rbx
+  0327E716  4883ec20                 sub rsp, 0x20
+  0327E71A  488d05bfaa6500           lea rax, [rip + 0x65aabf]
+  0327E721  488bd9                   mov rbx, rcx
+  0327E724  483bc8                   cmp rcx, rax
+  0327E727  7417                     je 0x14327e740
+  0327E729  8b815c010000             mov eax, dword ptr [rcx + 0x15c]
+  0327E72F  85c0                     test eax, eax
+  0327E731  750d                     jne 0x14327e740
+  0327E733  e81cfaffff               call 0x14327e154
+======================================================================
+=== RVA 0x0327E748  (kRvaShims entry)
+======================================================================
+  0327E748  4885c9                   test rcx, rcx
+  0327E74B  741a                     je 0x14327e767
+  0327E74D  488d058caa6500           lea rax, [rip + 0x65aa8c]
+  0327E754  483bc8                   cmp rcx, rax
+  0327E757  740e                     je 0x14327e767
+  0327E759  83c8ff                   or eax, 0xffffffff
+  0327E75C  f00fc1815c010000         lock xadd dword ptr [rcx + 0x15c], eax
+  0327E764  ffc8                     dec eax
+  0327E766  c3                       ret 
+  0327E767  b8ffffff7f               mov eax, 0x7fffffff
+  0327E76C  c3                       ret 
+  0327E76D  cc                       int3 
+  0327E76E  cc                       int3 
+  0327E76F  cc                       int3 
+  0327E770  4883ec28                 sub rsp, 0x28
+  0327E774  4885c9                   test rcx, rcx
+  0327E777  0f8496000000             je 0x14327e813
+  0327E77D  4183c9ff                 or r9d, 0xffffffff
+  0327E781  f044014910               lock add dword ptr [rcx + 0x10], r9d
+  0327E786  488b81e0000000           mov rax, qword ptr [rcx + 0xe0]
+  0327E78D  4885c0                   test rax, rax
+  0327E790  7404                     je 0x14327e796
+  0327E792  f0440108                 lock add dword ptr [rax], r9d
+======================================================================
+=== RVA 0x03244F38  (kRvaShims entry)
+======================================================================
+  03244F38  48c1c910                 ror rcx, 0x10
+  03244F3C  e9fb000000               jmp 0x14324503c
+  03244F41  cc                       int3 
+  03244F42  cc                       int3 
+  03244F43  cc                       int3 
+  03244F44  488d0d451a0602           lea rcx, [rip + 0x2061a45]
+  03244F4B  48ff25bed22400           jmp qword ptr [rip + 0x24d2be]
+  03244F52  cc                       int3 
+  03244F53  cc                       int3 
+  03244F54  e9f7f1ffff               jmp 0x143244150
+  03244F59  cc                       int3 
+  03244F5A  cc                       int3 
+  03244F5B  cc                       int3 
+  03244F5C  cc                       int3 
+  03244F5D  cc                       int3 
+  03244F5E  cc                       int3 
+  03244F5F  cc                       int3 
+  03244F60  e9bb1a0000               jmp 0x143246a20
+  03244F65  cc                       int3 
+  03244F66  cc                       int3 
+  03244F67  cc                       int3 
+  03244F68  48ff25c1e22400           jmp qword ptr [rip + 0x24e2c1]
+  03244F6F  cc                       int3 
+  03244F70  4889e0                   mov rax, rsp
+  03244F73  48895808                 mov qword ptr [rax + 8], rbx
+  03244F77  48896810                 mov qword ptr [rax + 0x10], rbp
+  03244F7B  48897018                 mov qword ptr [rax + 0x18], rsi
+  03244F7F  48897820                 mov qword ptr [rax + 0x20], rdi
+  03244F83  4156                     push r14
+======================================================================
+=== RVA 0x03272F08  (kRvaShims entry)
+======================================================================
+  03272F08  8bd1                     mov edx, ecx
+  03272F0A  41b904000000             mov r9d, 4
+  03272F10  33c9                     xor ecx, ecx
+  03272F12  4533c0                   xor r8d, r8d
+  03272F15  e976ffffff               jmp 0x143272e90
+  03272F1A  cc                       int3 
+  03272F1B  cc                       int3 
+  03272F1C  33c0                     xor eax, eax
+  03272F1E  3801                     cmp byte ptr [rcx], al
+  03272F20  740e                     je 0x143272f30
+  03272F22  483bc2                   cmp rax, rdx
+  03272F25  7409                     je 0x143272f30
+  03272F27  48ffc0                   inc rax
+  03272F2A  803c0800                 cmp byte ptr [rax + rcx], 0
+  03272F2E  75f2                     jne 0x143272f22
+  03272F30  c3                       ret 
+  03272F31  cc                       int3 
+  03272F32  cc                       int3 
+  03272F33  cc                       int3 
+  03272F34  4885c9                   test rcx, rcx
+  03272F37  7437                     je 0x143272f70
+  03272F39  53                       push rbx
+  03272F3A  4883ec20                 sub rsp, 0x20
+  03272F3E  4c8bc1                   mov r8, rcx
+  03272F41  33d2                     xor edx, edx
+  03272F43  488b0d164c0302           mov rcx, qword ptr [rip + 0x2034c16]
+  03272F4A  ff1588f42100             call qword ptr [rip + 0x21f488]
+  03272F50  85c0                     test eax, eax
+  03272F52  7517                     jne 0x143272f6b
+======================================================================
+=== RVA 0x032757B4  (kRvaShims entry)
+======================================================================
+  032757B4  488d15253a6600           lea rdx, [rip + 0x663a25]
+  032757BB  488d0d2e396600           lea rcx, [rip + 0x66392e]
+  032757C2  e97de10000               jmp 0x143283944
+  032757C7  cc                       int3 
+  032757C8  488d15113a6600           lea rdx, [rip + 0x663a11]
+  032757CF  488d0d1a396600           lea rcx, [rip + 0x66391a]
+  032757D6  e9e9e10000               jmp 0x1432839c4
+  032757DB  cc                       int3 
+  032757DC  4883ec28                 sub rsp, 0x28
+  032757E0  e88796ffff               call 0x14326ee6c
+  032757E5  488b4018                 mov rax, qword ptr [rax + 0x18]
+  032757E9  4885c0                   test rax, rax
+  032757EC  7408                     je 0x1432757f6
+  032757EE  ff1544da2100             call qword ptr [rip + 0x21da44]
+  032757F4  eb00                     jmp 0x1432757f6
+  032757F6  e81599ffff               call 0x14326f110
+  032757FB  90                       nop 
+  032757FC  8b05461d0302             mov eax, dword ptr [rip + 0x2031d46]
+  03275802  c3                       ret 
+  03275803  cc                       int3 
+======================================================================
+=== RVA 0x032757C8  (kRvaShims entry)
+======================================================================
+  032757C8  488d15113a6600           lea rdx, [rip + 0x663a11]
+  032757CF  488d0d1a396600           lea rcx, [rip + 0x66391a]
+  032757D6  e9e9e10000               jmp 0x1432839c4
+  032757DB  cc                       int3 
+  032757DC  4883ec28                 sub rsp, 0x28
+  032757E0  e88796ffff               call 0x14326ee6c
+  032757E5  488b4018                 mov rax, qword ptr [rax + 0x18]
+  032757E9  4885c0                   test rax, rax
+  032757EC  7408                     je 0x1432757f6
+  032757EE  ff1544da2100             call qword ptr [rip + 0x21da44]
+  032757F4  eb00                     jmp 0x1432757f6
+  032757F6  e81599ffff               call 0x14326f110
+  032757FB  90                       nop 
+  032757FC  8b05461d0302             mov eax, dword ptr [rip + 0x2031d46]
+  03275802  c3                       ret 
+  03275803  cc                       int3 
+  03275804  890d3e1d0302             mov dword ptr [rip + 0x2031d3e], ecx
+  0327580A  c3                       ret 
+  0327580B  cc                       int3 
+  0327580C  488b15fd5f5001           mov rdx, qword ptr [rip + 0x1505ffd]
+  03275813  8bca                     mov ecx, edx
+======================================================================
+=== RVA 0x03272244  (kRvaShims entry)
+======================================================================
+  03272244  4863c1                   movsxd rax, ecx
+  03272247  488d0c80                 lea rcx, [rax + rax*4]
+  0327224B  488d055e4f0302           lea rax, [rip + 0x2034f5e]
+  03272252  488d0cc8                 lea rcx, [rax + rcx*8]
+  03272256  48ff2563032200           jmp qword ptr [rip + 0x220363]
+  0327225D  cc                       int3 
+  0327225E  cc                       int3 
+  0327225F  cc                       int3 
+  03272260  4053                     push rbx
+  03272262  4883ec20                 sub rsp, 0x20
+  03272266  8b1d74510302             mov ebx, dword ptr [rip + 0x2035174]
+  0327226C  eb1d                     jmp 0x14327228b
+  0327226E  488d053b4f0302           lea rax, [rip + 0x2034f3b]
+  03272275  ffcb                     dec ebx
+  03272277  488d0c9b                 lea rcx, [rbx + rbx*4]
+  0327227B  488d0cc8                 lea rcx, [rax + rcx*8]
+  0327227F  ff155b032200             call qword ptr [rip + 0x22035b]
+  03272285  ff0d55510302             dec dword ptr [rip + 0x2035155]
+  0327228B  85db                     test ebx, ebx
+  0327228D  75df                     jne 0x14327226e
+  0327228F  b001                     mov al, 1
+======================================================================
+=== RVA 0x03272298  (kRvaShims entry)
+======================================================================
+  03272298  4863c1                   movsxd rax, ecx
+  0327229B  488d0c80                 lea rcx, [rax + rax*4]
+  0327229F  488d050a4f0302           lea rax, [rip + 0x2034f0a]
+  032722A6  488d0cc8                 lea rcx, [rax + rcx*8]
+  032722AA  48ff2517032200           jmp qword ptr [rip + 0x220317]
+  032722B1  cc                       int3 
+  032722B2  cc                       int3 
+  032722B3  cc                       int3 
+  032722B4  488d0d954f0302           lea rcx, [rip + 0x2034f95]
+  032722BB  48ff25fe022200           jmp qword ptr [rip + 0x2202fe]
+  032722C2  cc                       int3 
+  032722C3  cc                       int3 
+  032722C4  488d0d854f0302           lea rcx, [rip + 0x2034f85]
+  032722CB  48ff25f6022200           jmp qword ptr [rip + 0x2202f6]
+  032722D2  cc                       int3 
+  032722D3  cc                       int3 
+  032722D4  4053                     push rbx
+  032722D6  4883ec20                 sub rsp, 0x20
+  032722DA  4c8bc2                   mov r8, rdx
+  032722DD  488bd9                   mov rbx, rcx
+  032722E0  4885c9                   test rcx, rcx
+  032722E3  740e                     je 0x1432722f3
+  032722E5  33d2                     xor edx, edx
+======================================================================
+=== RVA 0x03248C00  (kRvaOverrides entry (lifted memset replaced))
+======================================================================
+  03248C00  4c8bd9                   mov r11, rcx
+  03248C03  0fb6d2                   movzx edx, dl
+  03248C06  49b90101010101010101     movabs r9, 0x101010101010101
+  03248C10  4c0fafca                 imul r9, rdx
+  03248C14  4983f810                 cmp r8, 0x10
+  03248C18  0f8602010000             jbe 0x143248d20
+  03248C1E  66490f6ec1               movq xmm0, r9
+  03248C23  660f60c0                 punpcklbw xmm0, xmm0
+  03248C27  4981f880000000           cmp r8, 0x80
+  03248C2E  0f867c000000             jbe 0x143248cb0
+  03248C34  0fba2544dd050201         bt dword ptr [rip + 0x205dd44], 1
+  03248C3C  7322                     jae 0x143248c60
+  03248C3E  8bc2                     mov eax, edx
+  03248C40  488bd7                   mov rdx, rdi
+  03248C43  488bf9                   mov rdi, rcx
+  03248C46  498bc8                   mov rcx, r8
+  03248C49  f3aa                     rep stosb byte ptr [rdi], al
+  03248C4B  488bfa                   mov rdi, rdx
+  03248C4E  498bc3                   mov rax, r11
+  03248C51  c3                       ret 
+  03248C52  6666666666660f1f840000000000 nop word ptr [rax + rax]
+  03248C60  0f1101                   movups xmmword ptr [rcx], xmm0
+  03248C63  4c03c1                   add r8, rcx
+  03248C66  4883c110                 add rcx, 0x10
+  03248C6A  4883e1f0                 and rcx, 0xfffffffffffffff0
+  03248C6E  4c2bc1                   sub r8, rcx
+  03248C71  4d8bc8                   mov r9, r8
+  03248C74  49c1e907                 shr r9, 7
+  03248C78  7436                     je 0x143248cb0
+  03248C7A  660f1f440000             nop word ptr [rax + rax]
+  03248C80  0f2901                   movaps xmmword ptr [rcx], xmm0
+  03248C83  0f294110                 movaps xmmword ptr [rcx + 0x10], xmm0
+  03248C87  4881c180000000           add rcx, 0x80
+  03248C8E  0f2941a0                 movaps xmmword ptr [rcx - 0x60], xmm0
+  03248C92  0f2941b0                 movaps xmmword ptr [rcx - 0x50], xmm0
+  03248C96  49ffc9                   dec r9
+  03248C99  0f2941c0                 movaps xmmword ptr [rcx - 0x40], xmm0
+  03248C9D  0f2941d0                 movaps xmmword ptr [rcx - 0x30], xmm0
+  03248CA1  0f2941e0                 movaps xmmword ptr [rcx - 0x20], xmm0
+  03248CA5  660f2941f0               movapd xmmword ptr [rcx - 0x10], xmm0
+  03248CAA  75d4                     jne 0x143248c80
+  03248CAC  4983e07f                 and r8, 0x7f
+  03248CB0  4d8bc8                   mov r9, r8
+  03248CB3  49c1e904                 shr r9, 4
+  03248CB7  7413                     je 0x143248ccc
+  03248CB9  0f1f8000000000           nop dword ptr [rax]
+  03248CC0  0f1101                   movups xmmword ptr [rcx], xmm0
+  03248CC3  4883c110                 add rcx, 0x10
+  03248CC7  49ffc9                   dec r9
+  03248CCA  75f4                     jne 0x143248cc0
+  03248CCC  4983e00f                 and r8, 0xf
+  03248CD0  7406                     je 0x143248cd8
+  03248CD2  410f114408f0             movups xmmword ptr [r8 + rcx - 0x10], xmm0
+  03248CD8  498bc3                   mov rax, r11
+  03248CDB  c3                       ret 
+  03248CDC  4e8d2403                 lea r12, [rbx + r8]
+  03248CE0  4b8d2403                 lea rsp, [r11 + r8]
+  03248CE4  778d                     ja 0x143248c73
+  03248CE6  2403                     and al, 3
+  03248CE8  478d2403                 lea r12d, [r11 + r8]
+  03248CEC  54                       push rsp
+  03248CED  8d2403                   lea esp, [rbx + rax]
+  03248CF0  648d2403                 lea esp, fs:[rbx + rax]
+  03248CF4  748d                     je 0x143248c83
+  03248CF6  2403                     and al, 3
+  03248CF8  448d2403                 lea r12d, [rbx + rax]
+  03248CFC  7c8d                     jl 0x143248c8b
+  03248CFE  2403                     and al, 3
+  03248D00  58                       pop rax
+  03248D01  8d2403                   lea esp, [rbx + rax]
+  03248D04  90                       nop 
+  03248D05  8d2403                   lea esp, [rbx + rax]
+  03248D08  808d2403508d24           or byte ptr [rbp - 0x72affcdc], 0x24
+  03248D0F  03608d                   add esp, dword ptr [rax - 0x73]
+  03248D12  2403                     and al, 3
+  03248D14  708d                     jo 0x143248ca3
+  03248D16  2403                     and al, 3
+  03248D18  408d2403                 lea esp, [rbx + rax]
+  03248D1C  98                       cwde 
+  03248D1D  8d2403                   lea esp, [rbx + rax]
+  03248D20  498bd1                   mov rdx, r9
+  03248D23  4c8d0dd672dbfc           lea r9, [rip - 0x3248d2a]
+  03248D2A  438b8481dc8c2403         mov eax, dword ptr [r9 + r8*4 + 0x3248cdc]
+  03248D32  4c03c8                   add r9, rax
+  03248D35  4903c8                   add rcx, r8
+  03248D38  498bc3                   mov rax, r11
+  03248D3B  41ffe1                   jmp r9
+  03248D3E  6690                     nop 
+======================================================================
+=== RVA 0x00887F9C  (SteamAPI_Init caller block (steam emulation contract))
+======================================================================
+  00887F9C  83ec20                   sub esp, 0x20
+  00887F9F  0fb6f2                   movzx esi, dl
+  00887FA2  488bd9                   mov rbx, rcx
+  00887FA5  84d2                     test dl, dl
+  00887FA7  0f8494000000             je 0x140888041
+  00887FAD  803900                   cmp byte ptr [rcx], 0
+  00887FB0  0f85b0000000             jne 0x140888066
+  00887FB6  b910e20800               mov ecx, 0x8e210
+  00887FBB  ff15b73df103             call qword ptr [rip + 0x3f13db7]
+  00887FC1  84c0                     test al, al
+  00887FC3  7407                     je 0x140887fcc
+  00887FC5  33c9                     xor ecx, ecx
+  00887FC7  e8e48ef9ff               call 0x140820eb0
+  00887FCC  ff15963df103             call qword ptr [rip + 0x3f13d96]
+  00887FD2  488d0d87aa3803           lea rcx, [rip + 0x338aa87]
+  00887FD9  0fb6f8                   movzx edi, al
+  00887FDC  ff15c63df103             call qword ptr [rip + 0x3f13dc6]
+  00887FE2  488b4868                 mov rcx, qword ptr [rax + 0x68]
+  00887FE6  488b11                   mov rdx, qword ptr [rcx]
+  00887FE9  ff12                     call qword ptr [rdx]
+  00887FEB  488d0d6eaa3803           lea rcx, [rip + 0x338aa6e]
+  00887FF2  ff15b03df103             call qword ptr [rip + 0x3f13db0]
+  00887FF8  488b4868                 mov rcx, qword ptr [rax + 0x68]
+  00887FFC  488b11                   mov rdx, qword ptr [rcx]
+  00887FFF  ff5210                   call qword ptr [rdx + 0x10]
+  00888002  4084ff                   test dil, dil
+  00888005  744b                     je 0x140888052
+  00888007  488d0d52aa3803           lea rcx, [rip + 0x338aa52]
+  0088800E  ff15943df103             call qword ptr [rip + 0x3f13d94]
+  00888014  488b4828                 mov rcx, qword ptr [rax + 0x28]
+  00888018  48894b08                 mov qword ptr [rbx + 8], rcx
+  0088801C  4885c9                   test rcx, rcx
+  0088801F  742e                     je 0x14088804f
+  00888021  488b01                   mov rax, qword ptr [rcx]
+  00888024  ff10                     call qword ptr [rax]
+  00888026  400fb6c7                 movzx eax, dil
+  0088802A  c6430200                 mov byte ptr [rbx + 2], 0
+  0088802E  408833                   mov byte ptr [rbx], sil
+  00888031  488b5c2430               mov rbx, qword ptr [rsp + 0x30]
+  00888036  488b742438               mov rsi, qword ptr [rsp + 0x38]
+  0088803B  4883c420                 add rsp, 0x20
+  0088803F  5f                       pop rdi
+  00888040  c3                       ret 
+  00888041  803900                   cmp byte ptr [rcx], 0
+  00888044  7420                     je 0x140888066
+  00888046  ff15243df103             call qword ptr [rip + 0x3f13d24]
+  0088804C  40b701                   mov dil, 1
+  0088804F  408833                   mov byte ptr [rbx], sil
+  00888052  400fb6c7                 movzx eax, dil
+  00888056  488b5c2430               mov rbx, qword ptr [rsp + 0x30]
+  0088805B  488b742438               mov rsi, qword ptr [rsp + 0x38]
+  00888060  4883c420                 add rsp, 0x20
+  00888064  5f                       pop rdi
+  00888065  c3                       ret 
+  00888066  488b5c2430               mov rbx, qword ptr [rsp + 0x30]
+======================================================================
+=== RVA 0x0086CA08  (SteamInternal_CreateInterface caller block)
+======================================================================
+  0086CA08  488d0d718fc802           lea rcx, [rip + 0x2c88f71]
+  0086CA0F  ff159bf3f203             call qword ptr [rip + 0x3f2f39b]
+  0086CA15  488903                   mov qword ptr [rbx], rax
+  0086CA18  488bc8                   mov rcx, rax
+  0086CA1B  4885c0                   test rax, rax
+  0086CA1E  74d6                     je 0x14086c9f6
+  0086CA20  488b00                   mov rax, qword ptr [rax]
+  0086CA23  4c8d0d668fc802           lea r9, [rip + 0x2c88f66]
+  0086CA2A  448bc7                   mov r8d, edi
+  0086CA2D  8bd6                     mov edx, esi
+  0086CA2F  ff5028                   call qword ptr [rax + 0x28]
+  0086CA32  48894308                 mov qword ptr [rbx + 8], rax
+  0086CA36  4885c0                   test rax, rax
+  0086CA39  74bb                     je 0x14086c9f6
+  0086CA3B  488b0b                   mov rcx, qword ptr [rbx]
+  0086CA3E  4c8d0d5b8fc802           lea r9, [rip + 0x2c88f5b]
+  0086CA45  448bc7                   mov r8d, edi
+  0086CA48  8bd6                     mov edx, esi
+  0086CA4A  488b01                   mov rax, qword ptr [rcx]
+  0086CA4D  ff5040                   call qword ptr [rax + 0x40]
+  0086CA50  48894310                 mov qword ptr [rbx + 0x10], rax
+  0086CA54  4885c0                   test rax, rax
+  0086CA57  749d                     je 0x14086c9f6
+  0086CA59  488b0b                   mov rcx, qword ptr [rbx]
+  0086CA5C  4c8d054d8fc802           lea r8, [rip + 0x2c88f4d]
+  0086CA63  8bd7                     mov edx, edi
+  0086CA65  488b01                   mov rax, qword ptr [rcx]
+  0086CA68  ff5048                   call qword ptr [rax + 0x48]
+  0086CA6B  48894318                 mov qword ptr [rbx + 0x18], rax
+  0086CA6F  4885c0                   test rax, rax
+  0086CA72  7482                     je 0x14086c9f6
+  0086CA74  488b0b                   mov rcx, qword ptr [rbx]
+  0086CA77  4c8d0d428fc802           lea r9, [rip + 0x2c88f42]
+  0086CA7E  448bc7                   mov r8d, edi
+  0086CA81  8bd6                     mov edx, esi
+  0086CA83  488b01                   mov rax, qword ptr [rcx]
+  0086CA86  ff5050                   call qword ptr [rax + 0x50]
+  0086CA89  48894320                 mov qword ptr [rbx + 0x20], rax
+  0086CA8D  4885c0                   test rax, rax
+  0086CA90  0f8460ffffff             je 0x14086c9f6
