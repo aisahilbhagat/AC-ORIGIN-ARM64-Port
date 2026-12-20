@@ -345,19 +345,21 @@ extern "C" uint64_t sh_RegQueryInfoKeyW(CPUContext&, uint64_t*) { return kErrorF
 extern "C" uint64_t sh_RegCloseKey(CPUContext&, uint64_t*) { return 0; }
 
 // ------------------------------------------------------------- crypto
-extern "C" uint64_t sh_CryptAcquireContextA(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0x6001); return 1; }
-extern "C" uint64_t sh_CryptAcquireContextW(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0x6001); return 1; }
+extern "C" uint64_t sh_CryptAcquireContextA(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], 0x6001); return 1; }
+extern "C" uint64_t sh_CryptAcquireContextW(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], 0x6001); return 1; }
 extern "C" uint64_t sh_CryptReleaseContext(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_CryptGenRandom(CPUContext&, uint64_t* a) {
+    uint32_t len = U32(a, 1);
+    if (!a[2]) return 0;
     std::random_device rd; uint8_t* p = (uint8_t*)xlate(a[2]);
-    for (uint32_t i = 0; i < U32(a, 3); i++) p[i] = (uint8_t)rd();
+    for (uint32_t i = 0; i < len; i++) p[i] = (uint8_t)rd();
     return 1;
 }
-extern "C" uint64_t sh_CryptCreateHash(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0x6002); return 1; }
+extern "C" uint64_t sh_CryptCreateHash(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0x6002); return 1; }
 extern "C" uint64_t sh_CryptHashData(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_CryptDestroyHash(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_CryptGetHashParam(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_CryptGenKey(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0x6003); return 1; }
+extern "C" uint64_t sh_CryptGenKey(CPUContext&, uint64_t* a) { if (a[3]) s64(a[3], 0x6003); return 1; }
 extern "C" uint64_t sh_CryptDestroyKey(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_CryptEncrypt(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_CryptDecrypt(CPUContext&, uint64_t*) { return 0; }
@@ -476,7 +478,7 @@ extern "C" uint64_t sh_EnumDisplaySettingsW(CPUContext&, uint64_t*) { return 0; 
 // ------------------------------------------------------------- gdi
 extern "C" uint64_t sh_CreateCompatibleDC(CPUContext&, uint64_t*) { return 0x9201; }
 extern "C" uint64_t sh_CreateCompatibleBitmap(CPUContext&, uint64_t*) { return 0x9202; }
-extern "C" uint64_t sh_CreateDIBSection(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0); return 0; }
+extern "C" uint64_t sh_CreateDIBSection(CPUContext&, uint64_t* a) { if (a[3]) s64(a[3], 0); return 0; }
 extern "C" uint64_t sh_SelectObject(CPUContext&, uint64_t*) { return 0x9203; }
 extern "C" uint64_t sh_DeleteObject(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_DeleteDC(CPUContext&, uint64_t*) { return 1; }
@@ -753,7 +755,7 @@ extern "C" uint64_t sh_XInputGetCapabilities(CPUContext&, uint64_t* a) {
     if (a[2]) { zero_guest(a[2], 20); s32(a[2], 4); s32(a[2] + 4, 0xF3FF); }
     return 0;
 }
-extern "C" uint64_t sh_DirectInput8Create(CPUContext&, uint64_t* a) { if (a[5]) s64(a[5], 0); return 0x80004005u; }
+extern "C" uint64_t sh_DirectInput8Create(CPUContext&, uint64_t* a) { if (a[3]) s64(a[3], 0); return 0x80004005u; }
 
 // ------------------------------------------------------------- audio / video
 extern "C" uint64_t sh_timeGetDevCaps(CPUContext&, uint64_t* a) { if (a[0]) { s32(a[0], 1); s32(a[0] + 4, 1000); } return 0; }
@@ -1045,7 +1047,7 @@ extern "C" uint64_t sh_GetPriorityClass(CPUContext&, uint64_t*) { return 0x20; }
 extern "C" uint64_t sh_SetPriorityClass(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_OpenProcess(CPUContext&, uint64_t*) { return kInvalidHandleValue; }
 extern "C" uint64_t sh_ReadProcessMemory(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_VirtualQueryEx(CPUContext&, uint64_t* a) { return sh_VirtualQuery(dummy_ctx(), a); }
+extern "C" uint64_t sh_VirtualQueryEx(CPUContext& c, uint64_t* a) { uint64_t vq[3] = {a[1], a[2], a[3]}; return sh_VirtualQuery(c, vq); }
 extern "C" uint64_t sh_GetProcessAffinityMask(CPUContext&, uint64_t* a) { if (a[1]) s64(a[1], 0xfff); if (a[2]) s64(a[2], 0xfff); return 1; }
 extern "C" uint64_t sh_SetThreadAffinityMask(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetProcessAffinityMask(CPUContext&, uint64_t*) { return 1; }
@@ -1053,11 +1055,11 @@ extern "C" uint64_t sh_GetLogicalProcessorInformation(CPUContext&, uint64_t* a) 
 extern "C" uint64_t sh_GetNumaHighestNodeNumber(CPUContext&, uint64_t* a) { if (a[0]) s32(a[0], 0); return 1; }
 
 // ------------------------------------------------------------- timers
-extern "C" uint64_t sh_CreateTimerQueue(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], 0x9801); return 1; }
-extern "C" uint64_t sh_CreateTimerQueueTimer(CPUContext&, uint64_t* a) { if (a[6]) s64(a[6], 0x9802); return 1; }
+extern "C" uint64_t sh_CreateTimerQueue(CPUContext&, uint64_t*) { return 0x9801; }
+extern "C" uint64_t sh_CreateTimerQueueTimer(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], 0x9802); return 1; }
 extern "C" uint64_t sh_ChangeTimerQueueTimer(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_DeleteTimerQueueTimer(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_RegisterWaitForSingleObject(CPUContext&, uint64_t* a) { if (a[4]) s64(a[4], 0x9803); return 1; }
+extern "C" uint64_t sh_RegisterWaitForSingleObject(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], 0x9803); return 1; }
 extern "C" uint64_t sh_UnregisterWait(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UnregisterWaitEx(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_CreateThreadpoolWork(CPUContext&, uint64_t*) { return 0x9804; }

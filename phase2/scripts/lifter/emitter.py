@@ -118,9 +118,9 @@ class Emitter:
         if kind == "dq":
             return "ldq(%s)" % ea
         if kind == "ss":
-            return "_mm_load_ss((const float*)(%s))" % ea
+            return "_mm_load_ss((const float*)xlate(%s))" % ea
         if kind == "sd":
-            return "_mm_load_sd((const double*)(%s))" % ea
+            return "_mm_load_sd((const double*)xlate(%s))" % ea
         if kind == "x87_32":
             return "(AcQuad)lf32(%s)" % ea
         if kind == "x87_64":
@@ -144,9 +144,9 @@ class Emitter:
         if kind == "dq":
             return "sdq(%s, %s);" % (ea, expr)
         if kind == "ss":
-            return "_mm_store_ss((float*)(%s), %s);" % (ea, expr)
+            return "_mm_store_ss((float*)xlate(%s), %s);" % (ea, expr)
         if kind == "sd":
-            return "_mm_store_sd((double*)(%s), %s);" % (ea, expr)
+            return "_mm_store_sd((double*)xlate(%s), %s);" % (ea, expr)
         if kind == "x87_32":
             return "sf32(%s, (float)(%s));" % (ea, expr)
         if kind == "x87_64":
@@ -762,11 +762,11 @@ class Emitter:
             else:
                 ea = self.mem_ea(insn, s)
                 if kind == "f":
-                    v = ("_mm_load_ps" if aligned else "_mm_loadu_ps") + "((const float*)(%s))" % ea
+                    v = ("_mm_load_ps" if aligned else "_mm_loadu_ps") + "((const float*)xlate(%s))" % ea
                 elif kind == "d":
-                    v = ("_mm_load_pd" if aligned else "_mm_loadu_pd") + "((const double*)(%s))" % ea
+                    v = ("_mm_load_pd" if aligned else "_mm_loadu_pd") + "((const double*)xlate(%s))" % ea
                 else:
-                    v = ("_mm_load_si128" if aligned else "_mm_loadu_si128") + "((const __m128i*)(%s))" % ea
+                    v = ("_mm_load_si128" if aligned else "_mm_loadu_si128") + "((const __m128i*)xlate(%s))" % ea
             if ymm:
                 dlo = ops[0]
                 si = XMM_REGS[self.rn(dlo.reg)][0]
@@ -776,14 +776,14 @@ class Emitter:
                 else:
                     ea = self.mem_ea(insn, s)
                     if kind == "f":
-                        out.append("c.xmm[%d].f = _mm_loadu_ps((const float*)(%s));" % (si, ea))
-                        out.append("c.ymm_hi[%d].f = _mm_loadu_ps((const float*)(%s + 16));" % (si, ea))
+                        out.append("c.xmm[%d].f = _mm_loadu_ps((const float*)xlate(%s));" % (si, ea))
+                        out.append("c.ymm_hi[%d].f = _mm_loadu_ps((const float*)xlate(%s + 16));" % (si, ea))
                     elif kind == "d":
-                        out.append("c.xmm[%d].d = _mm_loadu_pd((const double*)(%s));" % (si, ea))
-                        out.append("c.ymm_hi[%d].d = _mm_loadu_pd((const double*)(%s + 16));" % (si, ea))
+                        out.append("c.xmm[%d].d = _mm_loadu_pd((const double*)xlate(%s));" % (si, ea))
+                        out.append("c.ymm_hi[%d].d = _mm_loadu_pd((const double*)xlate(%s + 16));" % (si, ea))
                     else:
-                        out.append("c.xmm[%d].i = _mm_loadu_si128((const __m128i*)(%s));" % (si, ea))
-                        out.append("c.ymm_hi[%d].i = _mm_loadu_si128((const __m128i*)(%s + 16));" % (si, ea))
+                        out.append("c.xmm[%d].i = _mm_loadu_si128((const __m128i*)xlate(%s));" % (si, ea))
+                        out.append("c.ymm_hi[%d].i = _mm_loadu_si128((const __m128i*)xlate(%s + 16));" % (si, ea))
                 return
             out.append(self.sse_dst(insn, d, kind, v))
             if vex:
@@ -798,11 +798,11 @@ class Emitter:
                 out.append(self.sse_dst(insn, d, view, "%s(%s, %s)" % (intr, arg(d, view), arg(s, view))))
             elif d.type == X86_OP_REG:
                 ea = self.mem_ea(insn, s)
-                ld = "_mm_load_ss((const float*)(%s))" if base == "movss" else "_mm_load_sd((const double*)(%s))"
+                ld = "_mm_load_ss((const float*)xlate(%s))" if base == "movss" else "_mm_load_sd((const double*)xlate(%s))"
                 out.append(self.sse_dst(insn, d, view, ld % ea))
             else:
                 ea = self.mem_ea(insn, d)
-                st = "_mm_store_ss((float*)(%s), %s);" if base == "movss" else "_mm_store_sd((double*)(%s), %s);"
+                st = "_mm_store_ss((float*)xlate(%s), %s);" if base == "movss" else "_mm_store_sd((double*)xlate(%s), %s);"
                 out.append(st % (ea, arg(s, view)))
             if vex and d.type == X86_OP_REG:
                 out.append(self.zero_upper(d))

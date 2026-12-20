@@ -388,12 +388,36 @@ void* guest_alloc(uint64_t size) { return std::malloc((size_t)(size ? size : 1))
 void guest_free(void* p) { std::free(p); }
 void* guest_realloc(void* p, uint64_t size) { return std::realloc(p, (size_t)(size ? size : 1)); }
 extern "C" uint64_t sh_VirtualAlloc(CPUContext&, uint64_t* a) {
-    uint64_t size = (a[1] + 0xFFFull) & ~0xFFFull;
-    void* p = mmap(nullptr, (size_t)(size ? size : 4096), PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) return 0;
-    { std::lock_guard<std::mutex> g(g_vm_mutex); g_vm.push_back({(uint64_t)p, size ? size : 4096}); }
-    return (uint64_t)p;
+    uint64_t req = a[0];
+    uint64_t raw_size = a[1];
+    uint64_t flType = a[2];
+    uint64_t size = (raw_size + 0xFFFull) & ~0xFFFull;
+    if (!size) size = 4096;
+    if (req != 0 && (flType & 0x2000ull) == 0 && req + raw_size >= req) {
+        uint64_t p_req = req & ~0xFFFull;
+        uint64_t p_end = (req + raw_size + 0xFFFull) & ~0xFFFull;
+        if (p_end == p_req) p_end = p_req + 4096;
+        std::lock_guard<std::mutex> g(g_vm_mutex);
+        for (const auto& r : g_vm) {
+            if (p_req >= r.first && p_end <= r.first + r.second) return p_req;
+        }
+    }
+    // Windows VirtualAlloc guarantees 64 KB (dwAllocationGranularity) alignment;
+    // AnvilNext's allocator indexes its L2 page table by (ptr >> 16).
+    const size_t gran = 0x10000u;
+    const size_t alloc_sz = (size_t)size;
+    if (alloc_sz > SIZE_MAX - gran) return 0;
+    uint8_t* raw = (uint8_t*)mmap(nullptr, alloc_sz + gran, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (raw == MAP_FAILED) return 0;
+    uintptr_t raw_addr = (uintptr_t)raw;
+    uintptr_t aligned = (raw_addr + (gran - 1u)) & ~(gran - 1u);
+    size_t lead = aligned - raw_addr;
+    size_t trail = gran - lead;
+    if (lead) munmap((void*)raw_addr, lead);
+    if (trail) munmap((void*)(aligned + alloc_sz), trail);
+    { std::lock_guard<std::mutex> g(g_vm_mutex); g_vm.push_back({(uint64_t)aligned, (uint64_t)alloc_sz}); }
+    return (uint64_t)aligned;
 }
 extern "C" uint64_t sh_VirtualFree(CPUContext&, uint64_t* a) {
     uint64_t addr = a[0], size = 0;
@@ -411,18 +435,16 @@ extern "C" uint64_t sh_VirtualFree(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_VirtualProtect(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_VirtualQuery(CPUContext&, uint64_t* a) {
-    if (a[2]) {
-        uint8_t* p = (uint8_t*)guest_buf(a[2]);
-        std::memset(p, 0, 48);
-        *(uint64_t*)(p + 0) = a[0];
-        *(uint64_t*)(p + 8) = a[0];
-        *(uint64_t*)(p + 16) = 0;
-        *(uint32_t*)(p + 24) = 0x1000;
-        *(uint32_t*)(p + 28) = 0x04;
-        *(uint32_t*)(p + 32) = 0x1000;
-        *(uint32_t*)(p + 36) = 0x04;
-        *(uint32_t*)(p + 40) = 0x20000;
-    }
+    if (!a[1] || a[2] < 48) return 0;
+    uint8_t* p = (uint8_t*)guest_buf(a[1]);
+    std::memset(p, 0, 48);
+    *(uint64_t*)(p + 0) = a[0];
+    *(uint64_t*)(p + 8) = a[0];
+    *(uint64_t*)(p + 16) = 0x04;
+    *(uint64_t*)(p + 24) = 0x1000;
+    *(uint32_t*)(p + 32) = 0x1000;
+    *(uint32_t*)(p + 36) = 0x04;
+    *(uint32_t*)(p + 40) = 0x20000;
     return 48;
 }
 extern "C" uint64_t sh_GetSystemInfo(CPUContext&, uint64_t* a) {
@@ -468,6 +490,7 @@ static std::mutex g_sl_mutex;
 extern "C" uint64_t sh_CreateThread(CPUContext&, uint64_t* a) {
     uint64_t start = a[2], param = a[3];
     HObj* o = new HObj(); o->kind = HK_THREAD;
+    o->count = (a[4] & 4u) ? 1u : 0u; // CREATE_SUSPENDED (logical count only)
     o->th = std::thread([start, param]() {
         CPUContext* t = ac_make_context();
         if (!t) return;
@@ -491,16 +514,25 @@ extern "C" uint64_t sh_GetExitCodeThread(CPUContext&, uint64_t* a) { if (a[1]) *
 extern "C" uint64_t sh_SetThreadPriority(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetThreadPriorityBoost(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_GetThreadPriority(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_SuspendThread(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_SuspendThread(CPUContext&, uint64_t* a) {
+    HObj* o = handle_get(a[0]);
+    if (!o || o->kind != HK_THREAD) return 0xffffffff;
+    std::lock_guard<std::mutex> g(o->m);
+    return o->count++;
+}
 extern "C" uint64_t sh_ResumeThread(CPUContext&, uint64_t* a) {
-    // Host threads are started immediately (CREATE_SUSPENDED is not emulated),
-    // but report the one logical suspend the guest believes it requested.
-    // Returning -1 here makes unsigned ResumeThread result loops spin forever.
-    return handle_get(a[0]) ? 1 : 0xffffffff;
+    // Host threads start immediately, but preserve Win32's logical suspend
+    // count: each resume returns the previous count and decrements it.
+    HObj* o = handle_get(a[0]);
+    if (!o || o->kind != HK_THREAD) return 0xffffffff;
+    std::lock_guard<std::mutex> g(o->m);
+    const uint32_t previous = o->count;
+    if (o->count) --o->count;
+    return previous;
 }
 extern "C" uint64_t sh_OpenThread(CPUContext&, uint64_t*) { return ~1ull; }
 extern "C" uint64_t sh_TerminateProcess(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_DuplicateHandle(CPUContext&, uint64_t* a) { if (a[6]) *(uint64_t*)guest_buf(a[6]) = a[2]; return 1; }
+extern "C" uint64_t sh_DuplicateHandle(CPUContext&, uint64_t* a) { if (a[3]) *(uint64_t*)guest_buf(a[3]) = a[1]; return 1; }
 extern "C" uint64_t sh_GetThreadTimes(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetThreadIdealProcessor(CPUContext&, uint64_t*) { return 0xffffffff; }
 extern "C" uint64_t sh_GetThreadContext(CPUContext&, uint64_t*) { return 0; }
@@ -613,17 +645,39 @@ extern "C" uint64_t sh_WaitForSingleObjectEx(CPUContext& c, uint64_t* a) { retur
 extern "C" uint64_t sh_WaitForMultipleObjects(CPUContext&, uint64_t* a) {
     uint32_t n = a_u32(a, 0);
     uint64_t arr = a[1];
-    uint32_t ms = a_u32(a, 2);
+    bool wait_all = a_u32(a, 2) != 0;
+    uint32_t ms = a_u32(a, 3);
     if (n > 64) n = 64;
+    if (n == 0) return 0xFFFFFFFFu; // WAIT_FAILED
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms == 0xffffffffu ? 0 : ms);
     for (;;) {
-        for (uint32_t i = 0; i < n; i++) {
-            uint64_t h = l64(arr + i * 8);
-            HObj* o = handle_get(h);
-            if (!o) continue;
-            if (o->kind == HK_THREAD) { if (!o->th.joinable()) return i; continue; }
-            std::lock_guard<std::mutex> g(o->m);
-            if (o->signaled) { if (!o->manual) o->signaled = false; return i; }
+        if (wait_all) {
+            bool all_ok = true;
+            for (uint32_t i = 0; i < n; i++) {
+                HObj* o = handle_get(l64(arr + i * 8));
+                if (!o) { all_ok = false; break; }
+                if (o->kind == HK_THREAD) { if (o->th.joinable()) { all_ok = false; break; } continue; }
+                std::lock_guard<std::mutex> g(o->m);
+                if (!o->signaled) { all_ok = false; break; }
+            }
+            if (all_ok) {
+                for (uint32_t i = 0; i < n; i++) {
+                    HObj* o = handle_get(l64(arr + i * 8));
+                    if (!o || o->kind == HK_THREAD) continue;
+                    std::lock_guard<std::mutex> g(o->m);
+                    if (!o->manual) o->signaled = false;
+                }
+                return 0;
+            }
+        } else {
+            for (uint32_t i = 0; i < n; i++) {
+                uint64_t h = l64(arr + i * 8);
+                HObj* o = handle_get(h);
+                if (!o) continue;
+                if (o->kind == HK_THREAD) { if (!o->th.joinable()) return i; continue; }
+                std::lock_guard<std::mutex> g(o->m);
+                if (o->signaled) { if (!o->manual) o->signaled = false; return i; }
+            }
         }
         if (ms == 0) return kWaitTimeout;
         if (ms != 0xffffffffu && std::chrono::steady_clock::now() >= deadline) return kWaitTimeout;

@@ -48,9 +48,16 @@ file(GLOB AC_BATCH01_SOURCES CONFIGURE_DEPENDS
 file(GLOB AC_BATCH03_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/batch_03*/*.cpp)
 
-# Required optimisation policy: batch 1 at -O2, engine core at -O1.
-set_source_files_properties(${AC_BATCH01_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
+# Optimisation policy: generated shards at -O1 -g0 for faster local rebuilds
+# and lower RAM usage (link_sym.cmd and target_link_options already pass
+# -Wl,--strip-debug, while .symtab + -funwind-tables remain intact).
+set_source_files_properties(${AC_BATCH01_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1")
 set_source_files_properties(${AC_BATCH03_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1")
+
+# Force-include SSE xlate wrapper and apply -O1 -g0 for generated shards only
+# (not runtime/shims). Keeps ac_runtime.hpp and phase2/src/generated/* untouched.
+set_property(SOURCE ${AC_GENERATED_SOURCES} APPEND PROPERTY
+  COMPILE_OPTIONS "-O1" "-g0" "-include" "${CMAKE_CURRENT_SOURCE_DIR}/include/sse_xlate_wrap.hpp")
 
 set(AC_CORE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/runtime.cpp

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "updated": "2026-12-11",
+  "builds": {
+    "6ecbeba0de33daae0f51bd78c695f85988d30326e7e7bcfc0e965871cf0c4b65": {
+      "name": "AC Origins Steam v1.0.0",
+      "exe_size": 79880192,
+      "sha256": "6ecbeba0de33daae0f51bd78c695f85988d30326e7e7bcfc0e965871cf0c4b65",
+      "forge_files": [
+        "data/pc/forge/main.forge",
+        "data/pc/forge/patch.forge",
+        "data/pc/forge/dlc.forge"
+      ],
+      "video_files": [
+        "data/pc/videos/intro.bk2",
+        "data/pc/videos/outro.bk2"
+      ]
+    }
+  }
+}
