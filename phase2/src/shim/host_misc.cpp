@@ -257,7 +257,7 @@ extern "C" uint64_t sh__wmakepath_s(CPUContext&, uint64_t* a) {
     write_wide(a[0], out, (size_t)a[1]);
     return 0;
 }
-extern "C" uint64_t sh__wsplitpath_s(CPUContext&, uint64_t* a) {
+extern "C" uint64_t sh__wsplitpath_s(CPUContext& c, uint64_t* a) {
     // (path, drive, dn, dir, dn, fname, fn, ext, en)
     std::u16string p = read_wide(a[0]);
     size_t slash = p.find_last_of(u"\\/");
@@ -272,7 +272,8 @@ extern "C" uint64_t sh__wsplitpath_s(CPUContext&, uint64_t* a) {
     if (a[1] && a[2]) write_wide(a[1], drive, (size_t)a[2]);
     if (a[3] && a[4]) write_wide(a[3], dir, (size_t)a[4]);
     if (a[5] && a[6]) write_wide(a[5], name, (size_t)a[6]);
-    if (a[7] && a[8]) write_wide(a[7], ext, (size_t)a[8]);
+    uint64_t ext_cap = a[7] ? l64(c.rsp + 0x48ull) : 0ull;
+    if (a[7] && ext_cap) write_wide(a[7], ext, (size_t)ext_cap);
     return 0;
 }
 

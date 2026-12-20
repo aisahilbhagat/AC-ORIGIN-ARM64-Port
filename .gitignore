@@ -41,7 +41,7 @@ build/
 *.obj
 *.a
 *.lib
-tools/
+/tools/
 .venv/
 __pycache__/
 *.pyc
