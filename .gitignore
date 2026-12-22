@@ -11,9 +11,13 @@
 
 # === Generated Lifted Code & Extracted PE Data Blobs ===
 phase2/src/generated/
+phase2/src/generated_sample/
+phase2/src/generated_shims/import_shims.cpp
 phase2/src/quarantine/
 phase2/src/vtable_thunks*
 phase2/src/runtime/pe_image_data*
+phase2/src/runtime/function_table.inc
+phase2/data/*.json
 *.bin
 *.dat
 *.spv
@@ -26,6 +30,8 @@ phase3/logs/
 
 # === Large Static Analysis Outputs & Ghidra Databases ===
 phase1/output/
+work/cfg_validate*/
+work/*.json
 work/stub_build/
 work/ghidra_project*/
 work/*.gpr
