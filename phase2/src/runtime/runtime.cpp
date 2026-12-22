@@ -10934,14 +10934,9 @@ static void override_02D82A90(CPUContext& c) {
     uint64_t rbx = l64(r14);
     while (rbx != 0ull) {
         const uint64_t expected_rsp = c.rsp;
-        const uint64_t cb_fn = l64(rbx + 8ull);
         c.rdx = expected_rsp + 0x50ull;
         c.rcx = rbx;
         push64(c, 0x02D82ADDull); ac_dispatch(c, 0x02D829D0ull);
-        if (c.rsp != expected_rsp) {
-            log_info("d82a-leak-fn", rbx, cb_fn);
-            log_info("d82a-leak-sp", expected_rsp - c.rsp, l32(c.rax));
-        }
         if (l32(c.rax) != 1u) {
             r14 = rbx + 0x20ull;
             rbx = l64(rbx + 0x20ull);
@@ -11666,12 +11661,7 @@ static void override_02E109F0(CPUContext& c) {
     c.rcx = vec2; c.rdx = ht;
     push64(c, 0x02E10CDEull); ac_dispatch(c, 0x02E11CD0ull);
     c.rcx = self;
-    {
-        const uint64_t sp0 = c.rsp;
-        const uint64_t vt40 = l64(l64(self) + 0x40ull);
-        push64(c, 0x02E10CE8ull); ac_dispatch(c, vt40);
-        if (c.rsp != sp0) log_info("e109-sp-vt40", vt40, sp0 - c.rsp);
-    }
+    push64(c, 0x02E10CE8ull); ac_dispatch(c, l64(l64(self) + 0x40ull));
     c.rcx = ht; c.rdx = 0x046FA588ull;
     push64(c, 0x02E10CF8ull); ac_dispatch(c, 0x02D9C910ull);
 
@@ -11875,17 +11865,67 @@ static void override_02E108F0(CPUContext& c) {
     c.rsp += 8;
 }
 
-static void override_02D782D0(CPUContext& c) {
-    // Diagnostic wrapper around PE 0x02D782D0: mov rdx, rcx; mov rcx, [0x528DC38]; jmp 0x2E10410.
-    const uint64_t sv_rbx = c.rbx;
-    const uint64_t sv_rsp = c.rsp;
-    c.rdx = c.rcx;
-    c.rcx = l64(0x0528DC38ull);
-    ac_dispatch(c, 0x02E10410ull);
-    if (c.rbx != sv_rbx || c.rsp != sv_rsp + 8ull) {
-        log_info("d782d0-rbx", sv_rbx, c.rbx);
-        log_info("d782d0-rsp", sv_rsp + 8ull, c.rsp);
+static void override_02DE53B0(CPUContext& c) {
+    // Complete PE 0x02DE53B0..0x02DE542C (3-chunk .pdata-split hkStringBuf(const char*)).
+    const uint64_t sv_rbx = c.rbx, sv_rsi = c.rsi, sv_rdi = c.rdi;
+    const uint64_t self = c.rcx;
+    const uint64_t src = c.rdx;
+    s32(self + 0x8ull, 0u);
+    s64(self, self + 0x10ull);
+    s32(self + 0xCull, 0x80000080u);
+    if (src == 0ull) {
+        s32(self + 0x8ull, 1u);
+        s8(self + 0x10ull, 0u);
+    } else {
+        c.rsp = subv(c, c.rsp, 0x28ull, 8);
+        c.rcx = src;
+        push64(c, 0x02DE53E7ull); ac_dispatch(c, 0x02D7E8C0ull);
+        const uint32_t len = (uint32_t)c.eax;
+        c.rcx = self; c.rdx = (uint64_t)len;
+        push64(c, 0x02DE53F3ull); ac_dispatch(c, 0x02D905D0ull);
+        c.rcx = l64(self); c.rdx = src; c.r8 = (uint64_t)len;
+        push64(c, 0x02DE5401ull); ac_dispatch(c, 0x02D7F4F0ull);
+        c.rsp = addv(c, c.rsp, 0x28ull, 8);
     }
+    c.rax = self;
+    c.rbx = sv_rbx; c.rsi = sv_rsi; c.rdi = sv_rdi;
+    c.rsp += 8;
+}
+
+static void override_02E6B220(CPUContext& c) {
+    // Complete PE 0x02E6B220..0x02E6B2CD (3-chunk .pdata-split UTF-8 to UTF-16 string helper).
+    const uint64_t sv_rbx = c.rbx, sv_rsi = c.rsi, sv_rdi = c.rdi;
+    const uint64_t self = c.rcx;
+    const uint64_t src = c.rdx;
+    s64(self, self + 0x10ull);
+    s32(self + 0xCull, 0x80000100u);
+    s32(self + 0x8ull, 0u);
+    if (src == 0ull) {
+        s64(self, 0ull);
+        s32(self + 0x8ull, 0u);
+        s32(self + 0xCull, 0x80000000u);
+    } else {
+        c.rsp = subv(c, c.rsp, 0x38ull, 8);
+        c.rcx = src; c.rdx = 0xFFFFFFFFull;
+        push64(c, 0x02E6B258ull); ac_dispatch(c, 0x02E6B100ull);
+        const int32_t len = (int32_t)c.eax;
+        if (len > 0x100) {
+            s32(c.rsp + 0x20ull, 2u);
+            c.rcx = c.rsp + 0x40ull;
+            c.rdx = 0x046FA588ull;
+            c.r8 = self;
+            c.r9 = (uint64_t)(uint32_t)((len < 0x200) ? 0x200 : len);
+            push64(c, 0x02E6B28Bull); ac_dispatch(c, 0x02D78930ull);
+        }
+        s32(self + 0x8ull, (uint32_t)len);
+        c.rcx = l64(self); c.rdx = (uint64_t)(uint32_t)len;
+        c.r8 = src; c.r9 = 0xFFFFFFFFull;
+        push64(c, 0x02E6B29Full); ac_dispatch(c, 0x02E6B0E0ull);
+        c.rsp = addv(c, c.rsp, 0x38ull, 8);
+    }
+    c.rax = self;
+    c.rbx = sv_rbx; c.rsi = sv_rsi; c.rdi = sv_rdi;
+    c.rsp += 8;
 }
 
 static void override_02DE50C0(CPUContext& c) {
@@ -17347,8 +17387,9 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02E109F0u, &override_02E109F0},
     {0x02DCE7D0u, &override_02DCE7D0},
     {0x02DCC890u, &override_02DCC890},
-    {0x02D782D0u, &override_02D782D0},
     {0x02E108F0u, &override_02E108F0},
+    {0x02DE53B0u, &override_02DE53B0},
+    {0x02E6B220u, &override_02E6B220},
     {0x0064A9F0u, &override_0064A9F0},
     {0x00642480u, &override_00642480},
     {0x00649EE0u, &override_00649EE0},
@@ -19072,6 +19113,8 @@ void sub_02E109F0(CPUContext& c) { ac::override_02E109F0(c); }
 void sub_02DCE7D0(CPUContext& c) { ac::override_02DCE7D0(c); }
 void sub_02DCC890(CPUContext& c) { ac::override_02DCC890(c); }
 void sub_02E108F0(CPUContext& c) { ac::override_02E108F0(c); }
+void sub_02DE53B0(CPUContext& c) { ac::override_02DE53B0(c); }
+void sub_02E6B220(CPUContext& c) { ac::override_02E6B220(c); }
 void sub_0064A9F0(CPUContext& c) { ac::override_0064A9F0(c); }
 void sub_00642480(CPUContext& c) { ac::override_00642480(c); }
 void sub_00649EE0(CPUContext& c) { ac::override_00649EE0(c); }
