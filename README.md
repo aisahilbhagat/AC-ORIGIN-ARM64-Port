@@ -4,7 +4,7 @@ What happens when you try to statically AOT-recompile a stripped, 273,567-functi
 
 You run straight into every undocumented corner of **MSVC x64 code generation**, the **Windows UCRT & PE loader contract**, **Direct3D 11 / COM ABI assumptions**, **Clang/AArch64 optimizer behavior**, **Android seccomp & GPU driver fragmentation**, and **real-world AAA engine architecture**.
 
-This document is a **public technical reference of what we discovered** across Phases 1–4 of the port (through bring-up checkpoint `split200`). It is written for reverse engineers, static-recompiler authors, compatibility-layer developers, and anyone curious about how modern Windows C++ binaries and AnvilNext 2.0 / Scimitar actually work under the hood.
+This document is a **public technical reference of what we discovered** across Phases 1–4 of the port (through bring-up checkpoint `split210`). It is written for reverse engineers, static-recompiler authors, compatibility-layer developers, and anyone curious about how modern Windows C++ binaries and AnvilNext 2.0 / Scimitar actually work under the hood.
 
 > **Clean-Room & Copyright Notice:** This repository contains **no game binaries, no proprietary assets, no ripped shaders/media, no cracked loaders, and no generated lifted C++ shards**. All structural layouts, statistics, and ABI findings below are original engineering notes obtained from static analysis and runtime diagnostics.
 
@@ -54,7 +54,7 @@ flowchart LR
     PE["x86-64 PE Image<br/>(273,579 .pdata records)"] --> P1["Phase 1: Static Analysis<br/>IAT, Unwind/EH, RTTI,<br/>CFG/ISA, Switch Recovery,<br/>SCC Topological Batching"]
     P1 --> P2["Phase 2 / 2.5: AOT Lifter<br/>11.25M insns → 143 C++20 shards<br/>sse2neon + SSE4.2 helpers<br/>5-export lock + 16 KB align"]
     P2 --> P3["Phase 3: Android Backends<br/>io_uring (+ pread64 fallback)<br/>Oodle bridge, XAudio2→AAudio,<br/>Bink→MediaCodec, ASTC/SPAK"]
-    P3 --> P4["Phase 4: Vulkan 1.3 & Bring-Up<br/>Host-trampoline COM vtables,<br/>D3D11/DXGI bridge, thin APK,<br/>351 overrides + 42 thunks"]
+    P3 --> P4["Phase 4: Vulkan 1.3 & Bring-Up<br/>Host-trampoline COM vtables,<br/>D3D11/DXGI bridge, thin APK,<br/>383 overrides + 43 shims"]
 ```
 
 | Stage | Status | Concrete Engineering Outcome |
@@ -62,7 +62,7 @@ flowchart LR
 | **Phase 1** ([report](phase1/PHASE1_EVIDENCE_REPORT.md)) | Complete | 273,567 / 273,567 unwind-valid functions decomposed into 7 SCC-ordered batches; 857 switch tables recovered; 839 RTTI classes decoded; 1,658 import rows classified across 11 PE images; structural Ghidra 12.2 cross-check verified. |
 | **Phase 2 / 2.5** ([report](phase2/PHASE2_EVIDENCE_REPORT.md)) | Complete | 11,245,513 instructions lowered across 450 mnemonics into 143 shards; SSE4.2 `pcmpistri`/`movshdup` lowered; 364 quarantine RVAs trapped loudly; stripped `.so` shrunk from **3.9 GB → 388.7 MB** with exactly **5 exported symbols** and **0 undefined user symbols**. |
 | **Phase 3** ([report](phase3/PHASE3_EVIDENCE_REPORT.md)) | Complete | `io_uring` async reader (+ `pread64` fallback), clean-room Oodle decompression bridge, XAudio2 → AAudio COM bridge, Bink → MediaCodec H.265 bridge, tier-scoped ASTC/SPAK asset transcoder and modding overlay. |
-| **Phase 4 (`split200`)** ([report](phase4/PHASE4_EVIDENCE_REPORT.md)) | Live bring-up | Thin non-Gradle APK initializes Vulkan swapchain plumbing on real hardware (Snapdragon 8+ Gen 1 / Adreno 730, Android 15), runs past PE mapping, static TLS, security cookies, UCRT startup, worker thread spawning, RTTI/type-schema registration, JudyL/`sparsehash`/pool subsystems, and most of the global singleton lazy-init list (currently paused at callback `0x2E64990`). **No rendered game frame has been captured yet** — D3D11 `Draw*`/`Dispatch` calls remain deferred no-ops. |
+| **Phase 4 (`split210`)** ([report](phase4/PHASE4_EVIDENCE_REPORT.md)) | Live bring-up | Thin non-Gradle APK initializes Vulkan swapchain plumbing on real hardware (Snapdragon 8+ Gen 1 / Adreno 730, Android 15), runs past PE mapping, static TLS, security cookies, UCRT startup, worker thread spawning, RTTI/type-schema registration, JudyL/`sparsehash`/pool subsystems, the `0x528BEC0` global singleton lazy-init registry, and `0x2E10410` type-registry finalization (currently paused inside `sub_02DAD570+2292`). **No rendered game frame has been captured yet** — D3D11 `Draw*`/`Dispatch` calls remain deferred no-ops. |
 
 ---
 
@@ -72,19 +72,19 @@ flowchart LR
 
 - **Static decomposition & lifting (Phases 1–2.5):** All 273,567 unwind-valid functions decomposed, lifted to C++20 across 143 shards, compiled with NDK r27c (`armv8-a+crypto`, 16 KB page alignment), and locked to exactly 5 exported symbols (`388.7 MB` stripped; `0` undefined user symbols).
 - **Android host & native backends (Phase 3):** Thin non-Gradle APK passes the hardware gate, initializes JNI via `RegisterNatives`, creates a Vulkan surface/swapchain, detects Android `seccomp` blocking `io_uring` and drops cleanly to `pread64`, and links the Oodle, XAudio2 → AAudio, and Bink → MediaCodec bridges.
-- **Live engine boot milestones reached (Phase 4, `split1`–`split200`):** With **351** `kRvaOverrides` and **42** `kRvaShims`, lifted guest execution now clears:
+- **Live engine boot milestones reached (Phase 4, `split1`–`split210`):** With **383** `kRvaOverrides` and **43** `kRvaShims`, lifted guest execution now clears:
   - PE image mapping, section protections, DOS/NT header validation, and static TLS (`gs:[0x58]`)
   - Security cookie / pointer-guard setup and UCRT startup (including delay-loaded `kernel32` API lookups)
   - Worker thread creation and synchronization primitives
   - Custom two-level 64 KB page-table allocator, freelist pools, ring buffers, and RB-tree / recursive-spinlock paths
   - Engine RTTI / type-schema registration, JudyL radix trees, and Google `sparsehash` / `dense_hash_map` tables
-  - CPU topology / `GetLogicalProcessorInformation` / TSC calibration and most of the global singleton lazy-init registry (`0x528BEC0`)
+  - CPU topology / `GetLogicalProcessorInformation` / TSC calibration, `NO_PDATA` `rdtsc` leaf thunks (`0F 31`), the `0x528BEC0` global singleton lazy-init registry (all split wrappers scanned across the binary — 15 total — and `0x2D7xxxx`–`0x2F8xxxx` singletons patched), and `0x2E10410` / `0x2D781E0` type-registry finalization
 
 ### What We Are Currently Stuck On
 
-1. **Immediate boot crash (`split200`):** Execution currently hits `SIGSEGV` (`SEGV_ACCERR`) immediately after running callback **`0x2E64990`** inside the global singleton lazy-init list (`0x528BEC0`), right after `sub_02D82A90` / `sub_02D829D0` cleared six identical 3-chunk `.pdata`-split singleton callbacks (`0x2E1C1D0`, `0x2DB42D0`, `0x2F83430`, `0x300DC20`, `0x3011A40`, `0x34572C0`) plus `0x2D789F0` and `0x2EB9D60`.
-   - **Call chain at stop point:** `override_02D82A90` ← `sub_02D829D0` ← `sub_02D826F0` ← `sub_00F17690` ← `sub_00F669A0` ← `sub_0159C1E0` ← `sub_02BF16F0` ← `sub_02BF1ED0` ← `sub_02BF3DF0` ← `sub_03244C90`.
-   - **Known next split already spotted:** `0x2F58990` (a 5-chunk `.pdata`-split invoked by `0xF18B80` shortly after `0xF17690` returns).
+1. **Immediate boot crash (`split210`):** Execution currently hits `SIGSEGV` (`SEGV_MAPERR`, fault `0x007374616d726f56` / `x0=0x2e7374616d726f56`, ASCII `"Vormats."`) inside `leaf_mem_rd` ← `leaf_dispatch(0x02D783E0)` (atomic refcount release) called from **`sub_02DAD570+2292`**, immediately after clearing `0x02E447C0`, `0x02E1B390` (`rdtsc`), `0x02E11EF0`, `0x02E109F0`, `0x02DCE7D0`, `0x02DCC890`, and `0x02E108F0` (`vt+0x40`) with zero remaining `rsp` leaks on the `0x528BEC0` list.
+   - **Call chain at stop point:** `leaf_mem_rd` ← `0x02D783E0` ← `sub_02DAD570+2292` ← `ac_singleton_lazy_init` ← `sub_02D829D0` ← `override_02D82A90` ← `sub_02D829D0` ← `sub_02D826F0` ← `sub_00F17690` ← `sub_00F669A0` ← `sub_0159C1E0` ← `sub_02BF16F0` ← `sub_02BF1ED0` ← `sub_02BF3DF0` ← `sub_03244C90`.
+   - **Next diagnostic lead:** Inspect `sub_02DAD570+2292` and the `.pdata` chains of the trace callees (`0x02DE5414`, `0x02DE5A00`, `0x02D7E8C0`, `0x02D7F4F0`, `0x02D7F500`, `0x02D84F40`, `0x02E44BE0`); keep `0x2F58990` (a 5-chunk `.pdata`-split invoked by `0xF18B80` shortly after `0xF17690` returns) on the radar.
 2. **Systemic bring-up bottleneck (the `.pdata` split tail):** Because the Phase 2 lifter emitted each `.pdata` `RUNTIME_FUNCTION` record separately, entering any new engine subsystem keeps surfacing more unlabeled cross-chunk fall-throughs (105,710 chained records exist across the binary!). Each missing fall-through leaks stack frames or corrupts nonvolatile registers, occasionally compounded by Clang `-fhalf-no-semantic-interposition` inlining small broken stubs into same-TU callers. Overcoming this cleanly at scale means either continuing targeted overrides through engine init or re-lifting with full `UNW_FLAG_CHAININFO` fragment merging.
 3. **No rendered game frame yet (graphics backend deferred):**
    - `Draw`, `DrawIndexed`, `DrawInstanced`, `DrawIndexedInstanced`, and `Dispatch` are still recorded no-ops; `VkPipeline` and descriptor-set translation are not yet implemented.
@@ -160,6 +160,7 @@ Under the Windows x64 ABI, leaf functions that do not modify `rsp` (or allocate 
   - Indirect forwarding thunks (`mov rcx, [rcx+N]; mov rax, [rcx]; jmp [rax+M]`)
   - Hotpatch-prefixed stubs (`66 90` NOP padding)
   - Direct tail-jumps (`E9 rel32`, `FF 25 [rip+d]` IAT jumps, `FF E0` `jmp rax` register jumps)
+  - Timing stubs (`0F 31` `rdtsc; shl rdx, 0x20; or rax, rdx; ret`)
 - **Dispatch contract gotcha:** When a runtime thunk interpreter handles a target missing from the lifted function table, it must use a **no-push `dispatch_direct()`** path on tail jumps so the guest stack continues to contain **exactly one** return address (pushed by the original caller). Pushing a synthetic return address on a tail jump breaks every callee that indexes stack arguments at `[rsp + 0x28]`.
 
 ---
@@ -448,7 +449,7 @@ Bring-up directly exposed the exact data structures running inside AnvilNext boo
 
 During boot, AnvilNext performs several distinct self-assembly passes:
 1. **Engine RTTI / type-schema finalization:** Builds a type descriptor graph, executes an Euler-tour DFS, propagates base-class flags downward, hashes enum values, computes schema hashes, and runs MSVC `std::sort` passes over descriptors.
-2. **Global intrusive singleton lazy-init registry:** Engine subsystems link static descriptor nodes into an intrusive singly linked list (`0x528BEC0` list head). Initialization iterates the list, checks `*slot == 0`, reads the **thread-local allocator** from `[TlsGetValue(tls_slot) + 0x58]` (falling back to a global allocator struct when TLS is null), constructs the singleton, and installs it with an atomic refcounted release (`lock cmpxchg` decrementing the packed upper 16-bit refcount by `0x10000`). Multiple singletons share the exact same 3-chunk `.pdata`-split lazy-init template.
+2. **Global intrusive singleton lazy-init registry:** Engine subsystems link static descriptor nodes into an intrusive singly linked list (`0x528BEC0` list head). Initialization iterates the list, checks `*slot == 0`, reads the **thread-local allocator** from `[TlsGetValue(tls_slot) + 0x58]` (falling back to a global allocator struct when TLS is null), constructs the singleton, and installs it with an atomic refcounted release (`lock cmpxchg` decrementing the packed upper 16-bit refcount by `0x10000`). Multiple singletons share the exact same 3-chunk `.pdata`-split lazy-init template; a binary-wide byte-signature scan for the 23-byte `push rbx; sub rsp, 0x20; mov rbx, rcx; call split_target; mov rax, rbx; add rsp, 0x20; pop rbx; ret` wrapper finds **15** split targets total across the entire executable.
 3. **List filter/reordering callbacks:** Before finalizing, the registry runs a recursive two-pass filter callback that separates deferred nodes (`callback(node) == 1`) into a temporary vector, grows it via a shared 3-chunk vector-grow helper, and re-appends nodes as their dependencies clear.
 
 ### 6.6 CPU Topology, TSC Calibration, `MXCSR` & Crypto Stack
@@ -486,7 +487,7 @@ During boot, AnvilNext performs several distinct self-assembly passes:
 
 ## 8. Bring-Up Diagnostic Playbook
 
-Techniques that consistently turned opaque crashes into 1-cycle root-cause fixes across 200 bring-up checkpoints:
+Techniques that consistently turned opaque crashes into 1-cycle root-cause fixes across 210 bring-up checkpoints:
 
 1. **Exact `.pdata` chain walk first:** Before patching any crashing function, mask `UnwindData & ~0x1` and walk `UNW_FLAG_CHAININFO` recursively (with cycle guard) across its entire call subtree to override all broken fragments together.
 2. **Always check Clang inlining with `llvm-objdump`:** Before assuming a small override takes effect, verify same-TU callers emit `bl` rather than inlining the broken stub.
@@ -503,7 +504,7 @@ Techniques that consistently turned opaque crashes into 1-cycle root-cause fixes
 | [phase1/](phase1/) | Static PE/IAT/unwind/RTTI/CFG analyzers, evidence report, and offline/vendor C++20 stubs |
 | [phase2/scripts/](phase2/scripts/) | x86-64 → C++20 lifter (`emitter.py`, `lift_to_cpp20.py`), SSE repair patchers, symbol & import-shim generators |
 | [phase2/include/](phase2/include/) | Runtime/host ABI headers and force-included `sse_xlate_wrap.hpp` |
-| [phase2/src/runtime/](phase2/src/runtime/) | PE image loader, static TLS setup, thunk/leaf interpreter, host-trampoline registry, 351 `kRvaOverrides` + 42 `kRvaShims` (`runtime.cpp`), SSE4.2 helpers |
+| [phase2/src/runtime/](phase2/src/runtime/) | PE image loader, static TLS setup, thunk/leaf interpreter, host-trampoline registry, 383 `kRvaOverrides` + 43 `kRvaShims` (`runtime.cpp`), SSE4.2 helpers |
 | [phase2/src/shim/](phase2/src/shim/) | Win32, UCRT, memory (64 KB `VirtualAlloc`), thread/sync, crypto, and COM compatibility layer |
 | [phase3/](phase3/) | `io_uring` (+ `pread64` fallback), clean-room Oodle bridge, XAudio2 → AAudio, Bink → MediaCodec, ASTC/SPAK asset transcoder |
 | [phase4/](phase4/) | Static D3D11 → Vulkan 1.3 backend, asset modding map, thin bootstrap APK tooling, and device bring-up notes |
