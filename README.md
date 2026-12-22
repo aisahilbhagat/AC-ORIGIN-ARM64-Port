@@ -12,39 +12,40 @@ This document is a **public technical reference of what we discovered** across P
 
 ## Table of Contents
 
-1. [Project Architecture & Honest Status](#1-project-architecture--honest-status)
-2. [MSVC x64 Binary Layout, Unwind & ABI Secrets](#2-msvc-x64-binary-layout-unwind--abi-secrets)
-   - [2.1 Split Functions & Chained Unwind (`.pdata` / `UNWIND_INFO`)](#21-split-functions--chained-unwind-pdata--unwind_info)
-   - [2.2 Frameless `NO_PDATA` Functions & Leaf Thunks](#22-frameless-no_pdata-functions--leaf-thunks)
-   - [2.3 Image-Base-Relative Switch Jump Tables](#23-image-base-relative-switch-jump-tables)
-   - [2.4 MSVC x64 RTTI Binary Layout](#24-msvc-x64-rtti-binary-layout)
-   - [2.5 C++ Exception Handling Metadata & Repack Anomalies](#25-c-exception-handling-metadata--repack-anomalies)
-   - [2.6 MS x64 Calling Convention & Shadow Space](#26-ms-x64-calling-convention--shadow-space)
-   - [2.7 Static TLS & PE Self-Inspection](#27-static-tls--pe-self-inspection)
-   - [2.8 MSVC STL Layouts Observed in the Wild](#28-msvc-stl-layouts-observed-in-the-wild)
-3. [Undocumented & Subtle UCRT / Win32 Runtime Quirks](#3-undocumented--subtle-ucrt--win32-runtime-quirks)
-4. [Direct3D 11, DXGI, COM & Vulkan 1.3 Translation Lessons](#4-direct3d-11-dxgi-com--vulkan-13-translation-lessons)
-   - [4.1 Why Host C++ Vtables Crash Lifted Guest Code](#41-why-host-c-vtables-crash-lifted-guest-code)
-   - [4.2 MSVC x64 COM Vtable Slot Layouts](#42-msvc-x64-com-vtable-slot-layouts)
-   - [4.3 `D3D11CreateDevice` 10-Argument Stack ABI](#43-d3d11createdevice-10-argument-ms-x64-stack-abi)
-   - [4.4 Vulkan 1.3 vs. Real Mobile GPU Drivers](#44-vulkan-13-vs-real-mobile-gpu-drivers)
-   - [4.5 Device-Keyed Pipeline Caches & `SPAK` Shader Index](#45-device-keyed-pipeline-caches--spak-shader-index)
-   - [4.6 Mobile Tile-GPU & Texture-Compression Tiering](#46-mobile-tile-gpu--texture-compression-tiering)
-5. [AnvilNext 2.0 / Scimitar Engine Internals](#5-anvilnext-20--scimitar-engine-internals)
-   - [5.1 Static Binary, Call-Graph & ISA Census](#51-static-binary-call-graph--isa-census)
-   - [5.2 Middleware Fingerprint](#52-middleware-fingerprint)
-   - [5.3 The Two-Level 64 KB Page-Table Allocator](#53-the-two-level-64-kb-page-table-allocator)
-   - [5.4 Core Containers & Concurrency Primitives](#54-core-containers--concurrency-primitives)
-   - [5.5 Engine Initialization, RTTI Schema & Global Singleton Registry](#55-engine-initialization-rtti-schema--global-singleton-registry)
-   - [5.6 CPU Topology, TSC Calibration, `MXCSR` & Crypto Stack](#56-cpu-topology-tsc-calibration-mxcsr--crypto-stack)
-   - [5.7 Streaming, Compression & Media Architecture](#57-streaming-compression--media-architecture)
-6. [Static AOT Lifter, Clang & AArch64 Engineering Lessons](#6-static-aot-lifter-clang--aarch64-engineering-lessons)
-7. [Bring-Up Diagnostic Playbook](#7-bring-up-diagnostic-playbook)
-8. [Repository Map](#8-repository-map)
+1. [Project Architecture & Pipeline](#1-project-architecture--pipeline)
+2. [Current Progress & Active Blockers](#2-current-progress--active-blockers)
+3. [MSVC x64 Binary Layout, Unwind & ABI Secrets](#3-msvc-x64-binary-layout-unwind--abi-secrets)
+   - [3.1 Split Functions & Chained Unwind (`.pdata` / `UNWIND_INFO`)](#31-split-functions--chained-unwind-pdata--unwind_info)
+   - [3.2 Frameless `NO_PDATA` Functions & Leaf Thunks](#32-frameless-no_pdata-functions--leaf-thunks)
+   - [3.3 Image-Base-Relative Switch Jump Tables](#33-image-base-relative-switch-jump-tables)
+   - [3.4 MSVC x64 RTTI Binary Layout](#34-msvc-x64-rtti-binary-layout)
+   - [3.5 C++ Exception Handling Metadata & Repack Anomalies](#35-c-exception-handling-metadata--repack-anomalies)
+   - [3.6 MS x64 Calling Convention & Shadow Space](#36-ms-x64-calling-convention--shadow-space)
+   - [3.7 Static TLS & PE Self-Inspection](#37-static-tls--pe-self-inspection)
+   - [3.8 MSVC STL Layouts Observed in the Wild](#38-msvc-stl-layouts-observed-in-the-wild)
+4. [Undocumented & Subtle UCRT / Win32 Runtime Quirks](#4-undocumented--subtle-ucrt--win32-runtime-quirks)
+5. [Direct3D 11, DXGI, COM & Vulkan 1.3 Translation Lessons](#5-direct3d-11-dxgi-com--vulkan-13-translation-lessons)
+   - [5.1 Why Host C++ Vtables Crash Lifted Guest Code](#51-why-host-c-vtables-crash-lifted-guest-code)
+   - [5.2 MSVC x64 COM Vtable Slot Layouts](#52-msvc-x64-com-vtable-slot-layouts)
+   - [5.3 `D3D11CreateDevice` 10-Argument Stack ABI](#53-d3d11createdevice-10-argument-ms-x64-stack-abi)
+   - [5.4 Vulkan 1.3 vs. Real Mobile GPU Drivers](#54-vulkan-13-vs-real-mobile-gpu-drivers)
+   - [5.5 Device-Keyed Pipeline Caches & `SPAK` Shader Index](#55-device-keyed-pipeline-caches--spak-shader-index)
+   - [5.6 Mobile Tile-GPU & Texture-Compression Tiering](#56-mobile-tile-gpu--texture-compression-tiering)
+6. [AnvilNext 2.0 / Scimitar Engine Internals](#6-anvilnext-20--scimitar-engine-internals)
+   - [6.1 Static Binary, Call-Graph & ISA Census](#61-static-binary-call-graph--isa-census)
+   - [6.2 Middleware Fingerprint](#62-middleware-fingerprint)
+   - [6.3 The Two-Level 64 KB Page-Table Allocator](#63-the-two-level-64-kb-page-table-allocator)
+   - [6.4 Core Containers & Concurrency Primitives](#64-core-containers--concurrency-primitives)
+   - [6.5 Engine Initialization, RTTI Schema & Global Singleton Registry](#65-engine-initialization-rtti-schema--global-singleton-registry)
+   - [6.6 CPU Topology, TSC Calibration, `MXCSR` & Crypto Stack](#66-cpu-topology-tsc-calibration-mxcsr--crypto-stack)
+   - [6.7 Streaming, Compression & Media Architecture](#67-streaming-compression--media-architecture)
+7. [Static AOT Lifter, Clang & AArch64 Engineering Lessons](#7-static-aot-lifter-clang--aarch64-engineering-lessons)
+8. [Bring-Up Diagnostic Playbook](#8-bring-up-diagnostic-playbook)
+9. [Repository Map](#9-repository-map)
 
 ---
 
-## 1. Project Architecture & Honest Status
+## 1. Project Architecture & Pipeline
 
 Rather than interpreting or JIT-translating x86-64 instructions at runtime, this project lifts every unwind-valid PE function ahead-of-time into C++20 and cross-compiles it with Android NDK r27c (Clang 18.0.3) targeting `arm64-v8a` / `android-29`.
 
@@ -65,9 +66,40 @@ flowchart LR
 
 ---
 
-## 2. MSVC x64 Binary Layout, Unwind & ABI Secrets
+## 2. Current Progress & Active Blockers
 
-### 2.1 Split Functions & Chained Unwind (`.pdata` / `UNWIND_INFO`)
+### What Already Works (Verified on Real ARM64 Hardware)
+
+- **Static decomposition & lifting (Phases 1–2.5):** All 273,567 unwind-valid functions decomposed, lifted to C++20 across 143 shards, compiled with NDK r27c (`armv8-a+crypto`, 16 KB page alignment), and locked to exactly 5 exported symbols (`388.7 MB` stripped; `0` undefined user symbols).
+- **Android host & native backends (Phase 3):** Thin non-Gradle APK passes the hardware gate, initializes JNI via `RegisterNatives`, creates a Vulkan surface/swapchain, detects Android `seccomp` blocking `io_uring` and drops cleanly to `pread64`, and links the Oodle, XAudio2 → AAudio, and Bink → MediaCodec bridges.
+- **Live engine boot milestones reached (Phase 4, `split1`–`split200`):** With **351** `kRvaOverrides` and **42** `kRvaShims`, lifted guest execution now clears:
+  - PE image mapping, section protections, DOS/NT header validation, and static TLS (`gs:[0x58]`)
+  - Security cookie / pointer-guard setup and UCRT startup (including delay-loaded `kernel32` API lookups)
+  - Worker thread creation and synchronization primitives
+  - Custom two-level 64 KB page-table allocator, freelist pools, ring buffers, and RB-tree / recursive-spinlock paths
+  - Engine RTTI / type-schema registration, JudyL radix trees, and Google `sparsehash` / `dense_hash_map` tables
+  - CPU topology / `GetLogicalProcessorInformation` / TSC calibration and most of the global singleton lazy-init registry (`0x528BEC0`)
+
+### What We Are Currently Stuck On
+
+1. **Immediate boot crash (`split200`):** Execution currently hits `SIGSEGV` (`SEGV_ACCERR`) immediately after running callback **`0x2E64990`** inside the global singleton lazy-init list (`0x528BEC0`), right after `sub_02D82A90` / `sub_02D829D0` cleared six identical 3-chunk `.pdata`-split singleton callbacks (`0x2E1C1D0`, `0x2DB42D0`, `0x2F83430`, `0x300DC20`, `0x3011A40`, `0x34572C0`) plus `0x2D789F0` and `0x2EB9D60`.
+   - **Call chain at stop point:** `override_02D82A90` ← `sub_02D829D0` ← `sub_02D826F0` ← `sub_00F17690` ← `sub_00F669A0` ← `sub_0159C1E0` ← `sub_02BF16F0` ← `sub_02BF1ED0` ← `sub_02BF3DF0` ← `sub_03244C90`.
+   - **Known next split already spotted:** `0x2F58990` (a 5-chunk `.pdata`-split invoked by `0xF18B80` shortly after `0xF17690` returns).
+2. **Systemic bring-up bottleneck (the `.pdata` split tail):** Because the Phase 2 lifter emitted each `.pdata` `RUNTIME_FUNCTION` record separately, entering any new engine subsystem keeps surfacing more unlabeled cross-chunk fall-throughs (105,710 chained records exist across the binary!). Each missing fall-through leaks stack frames or corrupts nonvolatile registers, occasionally compounded by Clang `-fhalf-no-semantic-interposition` inlining small broken stubs into same-TU callers. Overcoming this cleanly at scale means either continuing targeted overrides through engine init or re-lifting with full `UNW_FLAG_CHAININFO` fragment merging.
+3. **No rendered game frame yet (graphics backend deferred):**
+   - `Draw`, `DrawIndexed`, `DrawInstanced`, `DrawIndexedInstanced`, and `Dispatch` are still recorded no-ops; `VkPipeline` and descriptor-set translation are not yet implemented.
+   - The current backend requests **Vulkan 1.3** (`dynamicRendering`, `synchronization2`), while the Android 15 test tablet's Adreno 730 driver reports **Vulkan `1.1.128`**. Reaching real rendering on that hardware requires either a Vulkan 1.1 renderpass fallback or a Vulkan 1.3-capable driver/device.
+4. **Remaining secondary gaps:**
+   - **Reactive `NO_PDATA` / mid-function dispatch:** `43,881` raw `ac_dispatch` literals target RVAs absent from the lifted function table and are handled reactively as boot reaches them.
+   - **Oodle decompression:** Still a clean-room simplified approximation rather than a bit-exact Kraken/Mermaid/Selkie/Leviathan decoder.
+   - **Audio / Video / Surface lifecycle:** XAudio2 voice state and Bink → MediaCodec presentation are simplified; `surfaceDestroyed` rebinds the window pointer without rebuilding the Vulkan swapchain yet.
+   - **Pre-window init remaining:** Boot has not yet reached `CreateWindowEx`, `D3D11CreateDevice`, `.forge` archive loading, or `Present()`.
+
+---
+
+## 3. MSVC x64 Binary Layout, Unwind & ABI Secrets
+
+### 3.1 Split Functions & Chained Unwind (`.pdata` / `UNWIND_INFO`)
 
 If you take one lesson away from this entire project, make it this one: **a single `.pdata` `RUNTIME_FUNCTION` entry does NOT represent a whole C++ function under MSVC x64.**
 
@@ -116,7 +148,7 @@ Measured across the main executable's **273,579** `.pdata` records (12 bytes eac
 
 ---
 
-### 2.2 Frameless `NO_PDATA` Functions & Leaf Thunks
+### 3.2 Frameless `NO_PDATA` Functions & Leaf Thunks
 
 Under the Windows x64 ABI, leaf functions that do not modify `rsp` (or allocate stack / call other functions) do not require a `.pdata` record.
 
@@ -132,7 +164,7 @@ Under the Windows x64 ABI, leaf functions that do not modify `rsp` (or allocate 
 
 ---
 
-### 2.3 Image-Base-Relative Switch Jump Tables
+### 3.3 Image-Base-Relative Switch Jump Tables
 
 Unlike 32-bit x86 (which embeds absolute VA tables) or ELF PIC (which commonly uses table-relative `int32` deltas), MSVC x64 emits **image-base-relative 32-bit RVA tables**:
 
@@ -151,7 +183,7 @@ Key findings:
 
 ---
 
-### 2.4 MSVC x64 RTTI Binary Layout
+### 3.4 MSVC x64 RTTI Binary Layout
 
 On x64, MSVC uses the **image-relative RVA variant** of RTTI (`signature == 1`) so descriptors stay relocatable in 32 bits even inside a 64-bit address space:
 
@@ -177,7 +209,7 @@ vtable[0..N] ──► Full 64-bit VAs to virtual method entries (many NO_PDATA!
 
 ---
 
-### 2.5 C++ Exception Handling Metadata & Repack Anomalies
+### 3.5 C++ Exception Handling Metadata & Repack Anomalies
 
 MSVC registers exception/cookie handlers per `UNWIND_INFO` (`UNW_FLAG_EHANDLER` / `UNW_FLAG_UHANDLER`):
 
@@ -195,7 +227,7 @@ Surprising observations from decoding all **551** unique `FuncInfo` records:
 
 ---
 
-### 2.6 MS x64 Calling Convention & Shadow Space
+### 3.6 MS x64 Calling Convention & Shadow Space
 
 Every static override or host shim crossing the MS x64 boundary must respect three invariants religiously:
 
@@ -212,7 +244,7 @@ Caller stack on entry to callee:
 
 ---
 
-### 2.7 Static TLS & PE Self-Inspection
+### 3.7 Static TLS & PE Self-Inspection
 
 - **Static TLS (`IMAGE_TLS_DIRECTORY`, `DataDir[9]`):** Lifted MSVC code compiles `__declspec(thread)` accesses down to the exact Windows loader sequence:
   ```asm
@@ -226,7 +258,7 @@ Caller stack on entry to callee:
 
 ---
 
-### 2.8 MSVC STL Layouts Observed in the Wild
+### 3.8 MSVC STL Layouts Observed in the Wild
 
 1. **`std::wstring` Small-String Optimization (SSO):**
    | Offset | Size | Field | Meaning |
@@ -240,7 +272,7 @@ Caller stack on entry to callee:
 
 ---
 
-## 3. Undocumented & Subtle UCRT / Win32 Runtime Quirks
+## 4. Undocumented & Subtle UCRT / Win32 Runtime Quirks
 
 Every item below caused an actual runtime failure or subtle miscompilation during device bring-up:
 
@@ -259,9 +291,9 @@ Every item below caused an actual runtime failure or subtle miscompilation durin
 
 ---
 
-## 4. Direct3D 11, DXGI, COM & Vulkan 1.3 Translation Lessons
+## 5. Direct3D 11, DXGI, COM & Vulkan 1.3 Translation Lessons
 
-### 4.1 Why Host C++ Vtables Crash Lifted Guest Code
+### 5.1 Why Host C++ Vtables Crash Lifted Guest Code
 
 In a static AOT port, lifted guest code calls COM methods indirectly through `ac_dispatch(c, vtable[slot])`. You **cannot** populate a guest-visible COM vtable with ARM64 C++ function pointers: `ac_dispatch` expects a guest RVA or a recognized synthetic token, not a native host PC.
 
@@ -288,7 +320,7 @@ sequenceDiagram
 - Guest vtables are raw `uint64_t[]` arrays populated by `ac_host_tramp_alloc(&handler)`.
 - `QueryInterface` (slot `0`) returns the object for `IUnknown` and its primary IID, and `E_NOINTERFACE` (`0x80004002`) for everything else.
 
-### 4.2 MSVC x64 COM Vtable Slot Layouts
+### 5.2 MSVC x64 COM Vtable Slot Layouts
 
 Implemented in [phase4/src/gfx/vk_backend.hpp](phase4/src/gfx/vk_backend.hpp):
 
@@ -300,7 +332,7 @@ Implemented in [phase4/src/gfx/vk_backend.hpp](phase4/src/gfx/vk_backend.hpp):
 | `IDXGISwapChain(+1)` | 36 | `GetDevice` (`6`), `Present` (`7`), `GetBuffer` (`8`), `ResizeBuffers` (`12`), `GetDesc1` (`17`), `Present1` (`21`) |
 | `IDXGIFactory1` | 14 | `EnumAdapters` (`7`), `CreateSwapChain` (`10`), `EnumAdapters1` (`12`), `IsCurrent` (`13`) |
 
-### 4.3 `D3D11CreateDevice` 10-Argument MS x64 Stack ABI
+### 5.3 `D3D11CreateDevice` 10-Argument MS x64 Stack ABI
 
 If your generic import trampoline only marshals the first 8 arguments into `a[0..7]`, `D3D11CreateDevice` silently drops its three output pointers! On MS x64, read arguments 7–9 directly from the guest stack (after return address + 32-byte shadow space):
 
@@ -317,16 +349,16 @@ r9        = Flags               (arg 3)
 [rsp+0x50]= ppImmediateContext  (arg 9)  ← write guest context object
 ```
 
-### 4.4 Vulkan 1.3 vs. Real Mobile GPU Drivers
+### 5.4 Vulkan 1.3 vs. Real Mobile GPU Drivers
 
 **Lesson:** Android OS version does **not** guarantee Vulkan 1.3 driver support. In our live test environment (Snapdragon 8+ Gen 1 / Adreno 730 on Android 15), the GPU driver reports **Vulkan `1.1.128`**. Because the backend requests Vulkan `1.3` features (`dynamicRendering`, `synchronization2`), drivers lacking 1.3 must fail gracefully and disable the GPU path cleanly rather than aborting — or else provide a Vulkan 1.1 renderpass fallback.
 
-### 4.5 Device-Keyed Pipeline Caches & `SPAK` Shader Index
+### 5.5 Device-Keyed Pipeline Caches & `SPAK` Shader Index
 
 - **Pipeline cache isolation:** Caching `VkPipelineCache` under `<asset_root>/shader_cache/<pipelineCacheUUID>.bin` guarantees a cache produced on one GPU/driver revision is never blindly loaded on another.
 - **Shader lookup (`SPAK`):** Rather than shipping a runtime DXBC→SPIR-V compiler inside the APK, the backend hashes incoming DXBC blobs with **FNV-1a 64-bit** and looks them up in a flat `shaders.pack` index (32-byte header: magic `'SPAK'`, version, count, `index_off`, `data_off`; 28-byte entries mapping `dxbc_hash` → SPIR-V offset/length/stage), falling back to a minimal valid SPIR-V module during early boot if a hash is uncached.
 
-### 4.6 Mobile Tile-GPU & Texture-Compression Tiering
+### 5.6 Mobile Tile-GPU & Texture-Compression Tiering
 
 Desktop BCn textures and unbounded render targets exceed mobile RAM/bandwidth budgets quickly. The backend mirrors a 3-tier console-locked profile table ([vk_backend.hpp](phase4/src/gfx/vk_backend.hpp), [hardware_gate.cpp](phase2/src/android_host/hardware_gate.cpp)):
 
@@ -340,9 +372,9 @@ Desktop BCn textures and unbounded render targets exceed mobile RAM/bandwidth bu
 
 ---
 
-## 5. AnvilNext 2.0 / Scimitar Engine Internals
+## 6. AnvilNext 2.0 / Scimitar Engine Internals
 
-### 5.1 Static Binary, Call-Graph & ISA Census
+### 6.1 Static Binary, Call-Graph & ISA Census
 
 From the full Phase 1 sweep over all **273,567** unwind-valid functions (**619 s** runtime):
 
@@ -367,7 +399,7 @@ From the full Phase 1 sweep over all **273,567** unwind-valid functions (**619 s
 | AES-NI | 3 | — | Mapped to ARMv8 crypto extensions (`armv8-a+crypto`) |
 | AVX-512 | **0** | **0** | Not used |
 
-### 5.2 Middleware Fingerprint
+### 6.2 Middleware Fingerprint
 
 Analysis of **11** PE images (**1,640** static + **18** delay imports = **1,658** import rows) and **839** RTTI classes revealed:
 
@@ -376,7 +408,7 @@ Analysis of **11** PE images (**1,640** static + **18** delay imports = **1,658*
 - **No RTTI for UI frontend:** **0** classes matched `Scaleform`/`GFx`; the render frontend had to be identified from `d3d11`/`dxgi`/`d3dcompiler` imports and RIP-relative strings.
 - **Satellite libraries:** Oodle compression (`oo2core_4_win64.dll`), Bink video (`bink2w64.dll`), `d3dcompiler_47.dll`, AMD AGS (`amd_ags_x64.dll`), NVIDIA Aftermath, Tobii eye tracking, Wwise audio (`.pck`), and `dbghelp64.dll`.
 
-### 5.3 The Two-Level 64 KB Page-Table Allocator
+### 6.3 The Two-Level 64 KB Page-Table Allocator
 
 AnvilNext avoids storing slab metadata headers next to small allocations by mapping **any pointer** back to its owning heap/pool via a two-level radix table indexed by 64 KB page number (`ptr >> 16`):
 
@@ -401,7 +433,7 @@ AnvilNext avoids storing slab metadata headers next to small allocations by mapp
 
 **Why this matters:** Any allocation handed back to the engine from `VirtualAlloc` **must** be 64 KB-aligned. If an OS shim returns ordinary 4 KB-aligned `mmap` pointers, adjacent pages collide inside the same `l2_idx` slot, lookup returns the wrong pool (or `0` / default), and frees crash inside the allocator's intrusive linked lists.
 
-### 5.4 Core Containers & Concurrency Primitives
+### 6.4 Core Containers & Concurrency Primitives
 
 Bring-up directly exposed the exact data structures running inside AnvilNext boot:
 
@@ -412,21 +444,21 @@ Bring-up directly exposed the exact data structures running inside AnvilNext boo
 - **RW-lock observer notification lists** and **ring-buffer queues** (resize, locked enqueue, pop, batch release, pending-destroy flush).
 - **Intrusive red-black trees:** Frameless `NO_PDATA` insert-fixup loops exceed generic leaf-interpreter step budgets unless overridden natively.
 
-### 5.5 Engine Initialization, RTTI Schema & Global Singleton Registry
+### 6.5 Engine Initialization, RTTI Schema & Global Singleton Registry
 
 During boot, AnvilNext performs several distinct self-assembly passes:
 1. **Engine RTTI / type-schema finalization:** Builds a type descriptor graph, executes an Euler-tour DFS, propagates base-class flags downward, hashes enum values, computes schema hashes, and runs MSVC `std::sort` passes over descriptors.
 2. **Global intrusive singleton lazy-init registry:** Engine subsystems link static descriptor nodes into an intrusive singly linked list (`0x528BEC0` list head). Initialization iterates the list, checks `*slot == 0`, reads the **thread-local allocator** from `[TlsGetValue(tls_slot) + 0x58]` (falling back to a global allocator struct when TLS is null), constructs the singleton, and installs it with an atomic refcounted release (`lock cmpxchg` decrementing the packed upper 16-bit refcount by `0x10000`). Multiple singletons share the exact same 3-chunk `.pdata`-split lazy-init template.
 3. **List filter/reordering callbacks:** Before finalizing, the registry runs a recursive two-pass filter callback that separates deferred nodes (`callback(node) == 1`) into a temporary vector, grows it via a shared 3-chunk vector-grow helper, and re-appends nodes as their dependencies clear.
 
-### 5.6 CPU Topology, TSC Calibration, `MXCSR` & Crypto Stack
+### 6.6 CPU Topology, TSC Calibration, `MXCSR` & Crypto Stack
 
 - **CPU detection:** Queries CPUID vendor/family/model (special-casing Intel/AMD/VIA/other thresholds), decodes leaf-2 cache descriptors (falling back cleanly to `-1` when no descriptors exist), and queries `GetSystemInfo` + `GetLogicalProcessorInformation` via `LoadLibraryA("kernel32.dll")` + `GetProcAddress` to compute physical/logical core counts (clamped to `32`!).
 - **TSC calibration:** Uses a 5-chunk `.pdata`-split initializer backed by `QueryPerformanceFrequency`.
 - **Floating-point mode:** Subsystem initialization explicitly toggles **`MXCSR` bit 15** (Flush-To-Zero / FTZ) via `stmxcsr` / `bts` / `ldmxcsr`.
 - **Hashing & crypto:** Slicing-by-4 CRC32, MD5 (`Update`/`Final`), 1-block and 4-block AES-NI encryption helpers, PCLMUL/GCM, and `bswap32` word copies.
 
-### 5.7 Streaming, Compression & Media Architecture
+### 6.7 Streaming, Compression & Media Architecture
 
 - **`.forge` archives** abstracted onto async overlapped-style reads (`io_uring` on Linux, automatic `pread64` fallback on Android).
 - **Oodle block compression** (`oo2core_4_win64.dll`: Kraken / Mermaid / Selkie / Leviathan API surface).
@@ -435,7 +467,7 @@ During boot, AnvilNext performs several distinct self-assembly passes:
 
 ---
 
-## 6. Static AOT Lifter, Clang & AArch64 Engineering Lessons
+## 7. Static AOT Lifter, Clang & AArch64 Engineering Lessons
 
 1. **Dual-mode `xlate()` (bare RVA vs. full VA):** Our lifter emitted bare RVAs (`l64(0x34923F8)`) for static image accesses while `xlate()` initially translated only full VAs (`>= 0x140000000`). Translating both (`a < kSizeOfImage` → `g_image + a`; in-image full VAs → `g_image + (a - kImageBase)`; host pointers pass through) fixed every static reference across 274K functions without regenerating 143 shards.
 2. **Image-layout blob vs. file-offset copying:** When embedding a PE image expanded to `SizeOfImage` (91.6 MB), copying sections from file offsets (`raw_ptr`) instead of `blob + rva` shifted `.text`/`.rdata` by `0xA00` bytes and `.pdata` by ~11 MB. The giveaway? Parsing `IMAGE_TLS_DIRECTORY` returned ASCII CRT note text (`"++ CRT: Note you"`) instead of pointers!
@@ -452,7 +484,7 @@ During boot, AnvilNext performs several distinct self-assembly passes:
 
 ---
 
-## 7. Bring-Up Diagnostic Playbook
+## 8. Bring-Up Diagnostic Playbook
 
 Techniques that consistently turned opaque crashes into 1-cycle root-cause fixes across 200 bring-up checkpoints:
 
@@ -464,7 +496,7 @@ Techniques that consistently turned opaque crashes into 1-cycle root-cause fixes
 
 ---
 
-## 8. Repository Map
+## 9. Repository Map
 
 | Path | Contents |
 |---|---|
