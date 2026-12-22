@@ -62,3 +62,8 @@ phase4/logs/
 
 work/ghidra_proj/
 phase4/acorigins_symbols.map
+
+# === Local/Temp Files (Do Not Commit) ===
+HANDOFF.md
+phase2_fix_bundle.zip
+nim_proxy.py
