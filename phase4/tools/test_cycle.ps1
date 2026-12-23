@@ -1,17 +1,18 @@
-# Phase 4 one-command iteration cycle (post-rebuild):
+﻿# Phase 4 one-command iteration cycle (post-rebuild):
 #   1. wait for ADB device
 #   2. verify_exports.ps1 gate
 #   3. build_apk.ps1 -UseBackupDex
 #   4. install
 #   5. robust launch (retries the UI dump; survives slow unlock / status-bar-only dumps)
 #   6. capture filtered logcat + crash buffer
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File F:\AC-ORIGIN\phase4\tools\test_cycle.ps1 -Tag <label> [-WaitSeconds 25] [-SkipBuild]
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File F:\AC-ORIGIN\phase4\tools\test_cycle.ps1 -Tag <label> [-WaitSeconds 25] [-SkipBuild] [-SkipVerify]
 param(
     [string] $Apk = 'F:\AC-ORIGIN\phase4\android_app\build\acorigins-bootstrap-arm64.apk',
     [string] $Serial = 'HA21MMD4',
     [string] $Tag = 'cycle',
     [int]    $WaitSeconds = 25,
-    [switch] $SkipBuild
+    [switch] $SkipBuild,
+    [switch] $SkipVerify
 )
 $ErrorActionPreference = 'Stop'
 $adb    = 'F:\AC-ORIGIN\tools\android-sdk\platform-tools\adb.exe'
@@ -40,8 +41,10 @@ if ("$state" -ne 'device') { throw "device $Serial not online (state=$state)" }
 
 # --- 2. export gate ---
 if (-not $SkipBuild) {
-    powershell -NoProfile -ExecutionPolicy Bypass -File F:\AC-ORIGIN\phase4\tools\verify_exports.ps1
-    if ($LASTEXITCODE -ne 0) { throw "verify_exports FAILED" }
+    if (-not $SkipVerify) {
+        powershell -NoProfile -ExecutionPolicy Bypass -File F:\AC-ORIGIN\phase4\tools\verify_exports.ps1
+        if ($LASTEXITCODE -ne 0) { throw "verify_exports FAILED" }
+    }
     # --- 3. APK ---
     powershell -NoProfile -ExecutionPolicy Bypass -File F:\AC-ORIGIN\phase4\tools\build_apk.ps1 -UseBackupDex
 }

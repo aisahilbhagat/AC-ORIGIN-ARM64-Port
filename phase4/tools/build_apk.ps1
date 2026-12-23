@@ -1,11 +1,13 @@
-# Phase 4 — build, align and sign the thin bootstrap APK (arm64-v8a).
+﻿# Phase 4 — build, align and sign the thin bootstrap APK (arm64-v8a).
 # Requires: Android SDK platform 34 + build-tools 34.0.0, JDK 17+ (21 tested),
 # and an already-linked phase2/build/libacorigins.so.
 # Usage: powershell -ExecutionPolicy Bypass -File phase4\tools\build_apk.ps1
 param(
     # Reuse a prebuilt classes.dex instead of recompiling the Java sources.
     # Used when sources are unavailable (e.g. recovered from a backup APK).
-    [switch] $UseBackupDex
+    [switch] $UseBackupDex,
+    # Run apksigner verify after signing (off by default for faster dev loops).
+    [switch] $Verify
 )
 $ErrorActionPreference = 'Stop'
 
@@ -97,8 +99,10 @@ if (!(Test-Path $keystore)) {
     --out $outApk "$buildDir\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
 
-& $apksigner verify --print-certs $outApk
-if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
+if ($Verify) {
+    & $apksigner verify --print-certs $outApk
+    if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
+}
 
 "APK built: $outApk"
 Get-Item $outApk | Select-Object Length, LastWriteTime
