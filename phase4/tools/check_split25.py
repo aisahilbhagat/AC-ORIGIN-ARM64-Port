@@ -14,7 +14,7 @@ GENERATED = ROOT / "phase2/src/generated"
 QSTUB = ROOT / "phase2/src/quarantine/quarantined_stubs.cpp"
 QJSON = ROOT / "phase2/data/quarantine.json"
 NM = ROOT / "tools/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-nm.exe"
-SYM = ROOT / "phase2/build/libacorigins_sym.so"
+SYM = ROOT / "phase2/build/libacorigins.so"
 
 TARGETS = [0x61F8D4, 0x61E6B0, 0x611100, 0x60CAE0, 0x60DB70, 0x6208D0]
 NAMES = [f"sub_{x:08X}" for x in TARGETS]

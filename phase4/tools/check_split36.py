@@ -9,7 +9,7 @@ import pefile
 ROOT = Path(r"F:\AC-ORIGIN")
 EXE = Path(r"E:\Assassins-Creed-Origin-SteamRIP.com\Assassins Creed Origins\ACOrigins.exe")
 BLOB = ROOT / "phase2/data/pe_image_blob.bin"
-SYM = ROOT / "phase2/build/libacorigins_sym.so"
+SYM = ROOT / "phase2/build/libacorigins.so"
 NM = ROOT / "tools/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-nm.exe"
 OBJDUMP = ROOT / "tools/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-objdump.exe"
 QSTUB = ROOT / "phase2/src/quarantine/quarantined_stubs.cpp"

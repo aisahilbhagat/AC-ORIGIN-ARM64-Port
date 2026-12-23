@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Deterministic MS x64 -> C++20 code generator for ACOrigins.exe Phase 2.
 # Emits CPUContext-based functions; never prints disassembly or generated source.
-import argparse, collections, json, os, re, struct, sys, time
+import argparse, bisect, collections, json, os, re, struct, sys, time
 sys.dont_write_bytecode = True
 from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 from capstone.x86 import X86_OP_REG, X86_OP_IMM, X86_OP_MEM
@@ -34,6 +34,133 @@ def load_json(path):
         return json.load(f)
 
 
+TERMINATORS = ("ret", "retn", "retf", "retfq", "jmp", "ljmp", "int3", "ud2", "hlt")
+
+
+def is_terminator(mnemonic):
+    return mnemonic in TERMINATORS or mnemonic.startswith("jmp")
+
+
+class PdataMap:
+    """Parsed PE .pdata RUNTIME_FUNCTION table with chain/overlap helpers."""
+
+    def __init__(self, blob):
+        self.blob = blob
+        self.entries = []
+        self.starts = []
+        self.max_end = []
+        self.chain_children = {}
+        self.entry_root = {}
+        self._load()
+
+    def _read_rf(self, off):
+        if off < 0 or off + 12 > len(self.blob):
+            return None
+        return struct.unpack_from("<III", self.blob, off)
+
+    def _walk_chain(self, b, e, u):
+        chain = []
+        seen = set()
+        cur = (b, e, u)
+        while cur is not None:
+            cb, ce, cu = cur
+            if cb in seen:
+                break
+            seen.add(cb)
+            chain.append((cb, ce))
+            if cu & 1:
+                # RUNTIME_FUNCTION_INDIRECT: dereference to an embedded triple.
+                rf = self._read_rf(cu & ~1)
+                if rf is None:
+                    break
+                if rf[0] in seen:
+                    break
+                cur = rf
+                continue
+            if cu + 4 > len(self.blob):
+                break
+            ver_flags, _prolog, count_codes, _frame_reg = struct.unpack_from(
+                "<BBBB", self.blob, cu)
+            if (ver_flags >> 3) & 0x4:  # UNW_FLAG_CHAININFO
+                codes_off = cu + 4 + ((count_codes + 1) & ~1) * 2
+                parent = self._read_rf(codes_off)
+                if parent is None:
+                    break
+                if parent[0] in seen:
+                    break
+                cur = parent
+            else:
+                break
+        return chain
+
+    def _load(self):
+        blob = self.blob
+        n = len(blob)
+        if n < 0x40:
+            return
+        e_lfanew = struct.unpack_from("<I", blob, 0x3C)[0]
+        if e_lfanew + 24 + 112 + 4 * 8 > n:
+            return
+        if blob[e_lfanew:e_lfanew + 4] != b"PE\0\0":
+            return
+        if struct.unpack_from("<H", blob, e_lfanew + 24)[0] != 0x20B:
+            return
+        dd_off = e_lfanew + 24 + 112 + 3 * 8
+        pdata_rva, pdata_size = struct.unpack_from("<II", blob, dd_off)
+        if pdata_rva <= 0 or pdata_size < 12:
+            return
+        entries = []
+        for i in range(pdata_size // 12):
+            off = pdata_rva + i * 12
+            if off + 12 > n:
+                break
+            b, e, u = struct.unpack_from("<III", blob, off)
+            if 0 < b < e <= TEXT_END:
+                entries.append((b, e, u))
+        entries.sort(key=lambda x: (x[0], x[1]))
+        self.entries = entries
+        self.starts = [x[0] for x in entries]
+        max_end = []
+        m = 0
+        for _b, e, _u in entries:
+            if e > m:
+                m = e
+            max_end.append(m)
+        self.max_end = max_end
+
+        chain_children = {}
+        entry_root = {}
+        for b, e, u in entries:
+            # Fast path: ordinary leaf/primary RUNTIME_FUNCTION with no chain.
+            if not (u & 1) and u + 4 <= n and not ((blob[u] >> 3) & 0x4):
+                entry_root[b] = b
+                continue
+            chain = self._walk_chain(b, e, u)
+            if not chain:
+                entry_root[b] = b
+                continue
+            root_begin = chain[-1][0]
+            entry_root[b] = root_begin
+            if len(chain) > 1:
+                kids = chain_children.setdefault(root_begin, set())
+                for cb, ce in chain[:-1]:
+                    kids.add((cb, ce))
+        self.chain_children = {k: sorted(v) for k, v in chain_children.items()}
+        self.entry_root = entry_root
+
+    def overlaps(self, lo, hi):
+        if not self.entries or lo >= hi:
+            return []
+        idx = bisect.bisect_left(self.starts, hi)
+        j = bisect.bisect_right(self.max_end, lo)
+        out = []
+        for k in range(j, idx):
+            b, e, _u = self.entries[k]
+            if e > lo:
+                out.append((b, e))
+        return out
+
+
 def reg_base(md, rid):
     n = md.reg_name(rid)
     if n in REG_WRITE:
@@ -42,7 +169,8 @@ def reg_base(md, rid):
 
 
 class Unit:
-    __slots__ = ("rva", "end", "kind", "batch", "fn", "insns", "labels", "switch_info", "captures")
+    __slots__ = ("rva", "end", "kind", "batch", "fn", "insns", "labels", "switch_info",
+                 "captures", "tables")
 
     def __init__(self, rva, end, kind, batch, fn=None):
         self.rva = rva
@@ -54,14 +182,17 @@ class Unit:
         self.labels = set()
         self.switch_info = {}
         self.captures = []
+        self.tables = []
 
 
 class CodeGen:
-    def __init__(self, blob, md, func_rvas, imports_by_iat):
+    def __init__(self, blob, md, func_rvas, imports_by_iat, pdata=None, fn_by_rva=None):
         self.blob = blob
         self.md = md
         self.func_rvas = func_rvas
         self.imports_by_iat = imports_by_iat
+        self.pdata = pdata
+        self.fn_by_rva = fn_by_rva or {}
         self.emitter = Emitter(md, blob, func_rvas, imports_by_iat, {})
         self.unsupported = collections.Counter()
         self.stats = collections.Counter()
@@ -88,15 +219,15 @@ class CodeGen:
                 out.append(None)
         return out
 
-    def table_ranges(self, fn):
+    def table_ranges_tables(self, tables):
         ranges = []
-        for t in fn.get("switch_tables") or []:
+        for t in tables or []:
             n = 4 if t.get("kind") == "relative_image_i32" else 8
             start = int(t["table_rva"])
             end = start + n * int(t["entry_count"])
             if start < len(self.blob):
                 ranges.append((start, min(end, len(self.blob)), t))
-        ranges.sort()
+        ranges.sort(key=lambda x: (x[0], x[1]))
         merged = []
         for s, e, t in ranges:
             if merged and s <= merged[-1][1]:
@@ -106,24 +237,135 @@ class CodeGen:
                 merged.append([s, e, [t]])
         return merged
 
-    def disasm_normal(self, unit):
-        begin, end = unit.rva, unit.end
+    def table_ranges(self, fn):
+        return self.table_ranges_tables(fn.get("switch_tables") if fn else None)
+
+    def _subtract_ranges(self, start, end, ranges):
         segments = []
-        cursor = begin
-        ranges = self.table_ranges(unit.fn)
+        cursor = start
         for s, e, _t in ranges:
+            if e <= cursor:
+                continue
+            if s >= end:
+                break
             if s > cursor:
                 segments.append((cursor, min(s, end)))
-            cursor = max(cursor, e)
+            if e > cursor:
+                cursor = e
+            if cursor >= end:
+                break
         if cursor < end:
             segments.append((cursor, end))
+        return segments
+
+    def unit_segments(self, unit):
+        if unit.kind != "function":
+            return [(unit.rva, unit.end)]
+        lo, hi = unit.rva, unit.end
+        kids = self.pdata.chain_children.get(lo) if self.pdata else None
+        overlaps = []
+        if self.pdata:
+            overlaps = [(b, e) for (b, e) in self.pdata.overlaps(lo, hi)
+                        if (b, e) != (lo, hi)]
+        if not kids and not overlaps:
+            return [(lo, hi)]
+        segs = {(lo, hi)}
+        if kids:
+            segs.update(kids)
+        root_begin = self.pdata.entry_root.get(lo, lo) if self.pdata else lo
+        for b, e in overlaps:
+            if self.pdata.entry_root.get(b) == root_begin or (b < hi and e > lo):
+                segs.add((b, e))
+        return sorted(segs, key=lambda x: (x[0], x[1]))
+
+    def _extend_fallthrough(self, unit, ranges):
+        if unit.kind != "function":
+            return
+        for _ in range(4096):
+            if not unit.insns:
+                return
+            last = unit.insns[-1]
+            if is_terminator(last.mnemonic):
+                return
+            cont = last.address + last.size
+            if cont in self.func_rvas:
+                return
+            if cont <= last.address or cont >= TEXT_END or cont >= len(self.blob):
+                return
+            limit = min(cont + 4096, TEXT_END, len(self.blob))
+            new = []
+            for ss, ee in self._subtract_ranges(cont, limit, ranges):
+                for insn in self.md.disasm(self.blob[ss:ee], ss):
+                    new.append(insn)
+                    if is_terminator(insn.mnemonic):
+                        break
+                if new and is_terminator(new[-1].mnemonic):
+                    break
+            if not new:
+                return
+            have = {i.address for i in unit.insns}
+            added = 0
+            for insn in new:
+                if insn.address not in have:
+                    have.add(insn.address)
+                    unit.insns.append(insn)
+                    added += 1
+                if is_terminator(insn.mnemonic):
+                    break
+            if added == 0:
+                return
+            unit.insns.sort(key=lambda i: i.address)
+            unit.end = max(unit.end, unit.insns[-1].address + unit.insns[-1].size)
+
+    def _add_gap_labels(self, unit):
+        insns = unit.insns
+        addrs = {i.address for i in insns}
+        for k in range(len(insns) - 1):
+            insn = insns[k]
+            if is_terminator(insn.mnemonic):
+                continue
+            ft = insn.address + insn.size
+            if ft != insns[k + 1].address and ft in addrs:
+                unit.labels.add(ft)
+
+    def disasm_normal(self, unit):
+        segments = self.unit_segments(unit)
+        fns = []
+        seen_fn = set()
+        if unit.fn:
+            fns.append(unit.fn)
+            seen_fn.add(int(unit.fn["begin_rva"]))
+        for s, _e in segments:
+            fn = self.fn_by_rva.get(s)
+            if fn is not None:
+                fb = int(fn["begin_rva"])
+                if fb not in seen_fn:
+                    seen_fn.add(fb)
+                    fns.append(fn)
+        tables = []
+        for fn in fns:
+            for t in fn.get("switch_tables") or []:
+                tables.append(t)
+        unit.tables = tables
+        ranges = self.table_ranges_tables(tables)
+        collected = []
         for s, e in segments:
             if e <= s:
                 continue
-            for insn in self.md.disasm(self.blob[s:e], s):
-                if insn.address < end:
-                    unit.insns.append(insn)
+            for ss, ee in self._subtract_ranges(s, e, ranges):
+                if ee <= ss:
+                    continue
+                for insn in self.md.disasm(self.blob[ss:ee], ss):
+                    if insn.address < e:
+                        collected.append(insn)
+        by_addr = {}
+        for insn in collected:
+            if insn.address not in by_addr:
+                by_addr[insn.address] = insn
+        unit.insns = [by_addr[a] for a in sorted(by_addr)]
+        self._extend_fallthrough(unit, ranges)
         unit.labels = self.collect_labels(unit, ranges)
+        self._add_gap_labels(unit)
 
     def disasm_span(self, unit, max_bytes):
         end = min(unit.rva + max_bytes, TEXT_END, len(self.blob))
@@ -157,10 +399,11 @@ class CodeGen:
 
     # ---------------------------------------------------------- switches
     def build_switch_info(self, unit):
-        if not unit.fn:
+        if not unit.fn and not unit.tables:
             return
         jmp_index = {i.address: k for k, i in enumerate(unit.insns)}
-        for t in unit.fn.get("switch_tables") or []:
+        tables = unit.tables or ((unit.fn.get("switch_tables") or []) if unit.fn else [])
+        for t in tables:
             jrva = int(t["insn_rva"])
             k = jmp_index.get(jrva)
             if k is None:
@@ -247,7 +490,8 @@ class CodeGen:
             seen.add(cap["var"])
             lines.append("  uint64_t %s = 0;" % cap["var"])
         last = None
-        for insn in unit.insns:
+        insns = unit.insns
+        for k, insn in enumerate(insns):
             if insn.address in unit.labels:
                 lines.append("L_%08X:;" % insn.address)
             out = []
@@ -280,9 +524,20 @@ class CodeGen:
             if bad:
                 self.unsupported[insn.mnemonic] += 1
             last = insn
-        if last is None or not (last.mnemonic in ("ret", "retn", "retf", "retfq", "jmp", "ljmp")
-                                or last.mnemonic.startswith("jmp")):
+            if k + 1 < len(insns) and not is_terminator(insn.mnemonic):
+                ft = insn.address + insn.size
+                if ft != insns[k + 1].address:
+                    if ft in unit.labels:
+                        lines.append("  goto L_%08X;" % ft)
+                    else:
+                        lines.append("  ac_dispatch(c, 0x%Xull); return;" % ft)
+        if last is None:
             lines.append("  return;")
+        elif not is_terminator(last.mnemonic):
+            # Unknown continuations were inlined by _extend_fallthrough(); this
+            # dispatch is the residual safe tail for known entry points.
+            last_end = last.address + last.size
+            lines.append("  ac_dispatch(c, 0x%Xull); return;" % last_end)
         lines.append("}")
         lines.append("")
         return lines
@@ -332,18 +587,24 @@ def main():
                          if f.startswith("batch_0") and f.endswith(".json"))
     batches = {}
     normal_rvas = set()
+    fn_by_rva = {}
     for bf in batch_files:
         d = load_json(os.path.join(P1, "batches", bf))
         batches[d["batch_id"]] = d
         for fn in d["functions"]:
-            normal_rvas.add(int(fn["begin_rva"]))
+            rva = int(fn["begin_rva"])
+            normal_rvas.add(rva)
+            fn_by_rva[rva] = fn
     if args.batch:
         batches = {k: v for k, v in batches.items() if k == args.batch}
 
     symbol_rvas = normal_rvas | thunk_rvas | eh_rvas | qset
+    pdata = PdataMap(blob)
+    log("pdata entries=%d chain_roots=%d" %
+        (len(pdata.entries), len(pdata.chain_children)))
     md = Cs(CS_ARCH_X86, CS_MODE_64)
     md.detail = True
-    cg = CodeGen(blob, md, symbol_rvas, imports_by_iat)
+    cg = CodeGen(blob, md, symbol_rvas, imports_by_iat, pdata, fn_by_rva)
 
     # ---- build units ----------------------------------------------------
     units_by_batch = collections.OrderedDict()
