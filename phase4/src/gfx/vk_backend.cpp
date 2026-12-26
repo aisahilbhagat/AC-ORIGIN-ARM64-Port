@@ -147,9 +147,9 @@ const AcGuid* primary_iid(uint64_t kind) {
 
 HRESULT query_interface_impl(ac::CPUContext& c) {
     const uint64_t self = c.rcx;
-    const auto* iid = reinterpret_cast<const AcGuid*>(c.rdx);
-    auto* ppv = reinterpret_cast<void**>(c.r8);
-    if (!ppv) { c.rax = E_POINTER; return E_POINTER; }
+    const auto* iid = reinterpret_cast<const AcGuid*>(c.rdx ? xlate(c.rdx) : 0);
+    auto* ppv = reinterpret_cast<void**>(c.r8 ? xlate(c.r8) : 0);
+    if (!ppv) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
     *ppv = nullptr;
     const uint64_t kind = obj_kind(self);
     const AcGuid* pid = primary_iid(kind);
@@ -978,28 +978,31 @@ HRESULT tramp_create_deferred_context(ac::CPUContext& c) {
 }
 
 HRESULT tramp_get_private_data(ac::CPUContext& c) {
-    auto* size = reinterpret_cast<uint32_t*>(c.rdx);
+    // GetPrivateData(this, REFGUID guid, UINT *pDataSize, void *pData)
+    auto* size = reinterpret_cast<uint32_t*>(c.r8 ? xlate(c.r8) : 0);
     if (size) *size = 0;
     c.rax = S_OK;
     return S_OK;
 }
 
 HRESULT tramp_check_format_support(ac::CPUContext& c) {
-    auto* support = reinterpret_cast<uint32_t*>(c.rdx);
-    if (support) *support = 1; // shader-sample + render-target support
+    // CheckFormatSupport(this, DXGI_FORMAT Format, UINT *pFormatSupport)
+    auto* support = reinterpret_cast<uint32_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (support) *support = 1; // basic support
     c.rax = S_OK;
     return S_OK;
 }
 
 HRESULT tramp_check_msaa(ac::CPUContext& c) {
-    auto* levels = reinterpret_cast<uint32_t*>(c.r8);
+    // CheckMultisampleQualityLevels(this, DXGI_FORMAT Format, UINT SampleCount, UINT *pNumQualityLevels)
+    auto* levels = reinterpret_cast<uint32_t*>(c.r9 ? xlate(c.r9) : 0);
     if (levels) *levels = 1;
     c.rax = S_OK;
     return S_OK;
 }
 
 HRESULT tramp_check_feature(ac::CPUContext& c) {
-    auto* data = reinterpret_cast<void*>(c.r8);
+    auto* data = reinterpret_cast<void*>(c.r8 ? xlate(c.r8) : 0);
     const uint64_t size = c.r9;
     if (data && size) std::memset(data, 0, (size_t)std::min<uint64_t>(size, 128));
     c.rax = S_OK;
@@ -1008,60 +1011,63 @@ HRESULT tramp_check_feature(ac::CPUContext& c) {
 
 HRESULT tramp_create_buffer(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    auto* pp = reinterpret_cast<uint64_t*>(c.r9);
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
-    *pp = create_buffer(c.rdx, c.r8);
-    c.rax = *pp ? S_OK : E_FAIL;
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    *pp = create_buffer(c.rdx ? xlate(c.rdx) : 0, c.r8 ? xlate(c.r8) : 0);
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return *pp ? S_OK : E_FAIL;
 }
 
 HRESULT tramp_create_texture2d(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    auto* pp = reinterpret_cast<uint64_t*>(c.r9);
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
-    *pp = create_texture(reinterpret_cast<const void*>(c.rdx),
-                         reinterpret_cast<const void*>(c.r8));
-    c.rax = *pp ? S_OK : E_FAIL;
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    *pp = create_texture(reinterpret_cast<const void*>(c.rdx ? xlate(c.rdx) : 0),
+                         reinterpret_cast<const void*>(c.r8 ? xlate(c.r8) : 0));
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return *pp ? S_OK : E_FAIL;
 }
 
 HRESULT tramp_create_srv(ac::CPUContext& c) {
-    auto* pp = reinterpret_cast<uint64_t*>(c.r9);
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjSRV);
-    c.rax = *pp ? S_OK : E_FAIL; return *pp ? S_OK : E_FAIL;
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
 }
 HRESULT tramp_create_rtv(ac::CPUContext& c) {
-    auto* pp = reinterpret_cast<uint64_t*>(c.r9);
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjRTV);
-    c.rax = *pp ? S_OK : E_FAIL; return *pp ? S_OK : E_FAIL;
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
 }
 HRESULT tramp_create_dsv(ac::CPUContext& c) {
-    auto* pp = reinterpret_cast<uint64_t*>(c.r9);
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjDSV);
-    c.rax = *pp ? S_OK : E_FAIL; return *pp ? S_OK : E_FAIL;
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
 }
 
 HRESULT tramp_create_input_layout(ac::CPUContext& c) {
-    auto* pp = reinterpret_cast<uint64_t*>(c.r8);
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
+    // CreateInputLayout(this, pDescs, NumElements, pBytecode, BytecodeLength, ppInputLayout)
+    uint64_t arg5 = host_arg(c, 5);
+    auto* pp = reinterpret_cast<uint64_t*>(arg5 ? xlate(arg5) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjInputLayout);
-    c.rax = *pp ? S_OK : E_FAIL; return *pp ? S_OK : E_FAIL;
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
 }
 
 HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind) {
-    auto* pp = reinterpret_cast<uint64_t*>(host_arg(c, 4));
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
+    uint64_t arg4 = host_arg(c, 4);
+    auto* pp = reinterpret_cast<uint64_t*>(arg4 ? xlate(arg4) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
     uint64_t hash = 1469598103934665603ull;
-    const auto* p = reinterpret_cast<const uint8_t*>(c.rdx);
+    const auto* p = reinterpret_cast<const uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
     const uint64_t n = c.r8;
     for (uint64_t i = 0; i < n && p; ++i) { hash ^= p[i]; hash *= 1099511628211ull; }
     if (g && g->initialized) vk_get_shader_module(hash, kind == kObjVertexShader ? 0 :
                                                   kind == kObjPixelShader ? 1 : 2);
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kind, hash);
-    c.rax = *pp ? S_OK : E_FAIL;
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return *pp ? S_OK : E_FAIL;
 }
 HRESULT tramp_create_vs(ac::CPUContext& c) { return tramp_create_shader(c, kObjVertexShader); }
@@ -1069,10 +1075,10 @@ HRESULT tramp_create_ps(ac::CPUContext& c) { return tramp_create_shader(c, kObjP
 HRESULT tramp_create_cs(ac::CPUContext& c) { return tramp_create_shader(c, kObjComputeShader); }
 
 HRESULT tramp_create_state(ac::CPUContext& c) {
-    auto* pp = reinterpret_cast<uint64_t*>(c.r8);
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjSampler);
-    c.rax = *pp ? S_OK : E_FAIL;
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return *pp ? S_OK : E_FAIL;
 }
 HRESULT tramp_create_sampler(ac::CPUContext& c) { return tramp_create_state(c); }
@@ -1084,8 +1090,9 @@ HRESULT tramp_create_depthstencil(ac::CPUContext& c) { return tramp_create_state
 HRESULT tramp_map(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     const uint64_t res = c.rdx;
-    auto* mapped = reinterpret_cast<uint8_t*>(host_arg(c, 5));
-    if (!mapped) { c.rax = E_POINTER; return E_POINTER; }
+    uint64_t arg5 = host_arg(c, 5);
+    auto* mapped = reinterpret_cast<uint8_t*>(arg5 ? xlate(arg5) : 0);
+    if (!mapped) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
     std::memset(mapped, 0, 16);
     if (g) {
         auto it = g->buffers.find(res);
@@ -1106,7 +1113,8 @@ HRESULT tramp_unmap(ac::CPUContext&) { return S_OK; }
 HRESULT tramp_update_subresource(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     const uint64_t dst = c.rdx;
-    const void* src = reinterpret_cast<const void*>(host_arg(c, 4));
+    uint64_t arg4 = host_arg(c, 4);
+    const void* src = reinterpret_cast<const void*>(arg4 ? xlate(arg4) : 0);
     if (!g || !src) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
     auto it = g->buffers.find(dst);
     if (it != g->buffers.end() && it->second.mapped) {
@@ -1140,8 +1148,8 @@ HRESULT tramp_present(ac::CPUContext& c) {
 }
 HRESULT tramp_getbuffer(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    auto* pp = reinterpret_cast<uint64_t*>(c.r9);
-    if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
     const uint32_t index = (uint32_t)c.rdx;
     *pp = 0;
     if (!g || !g->initialized || index >= g->images.size()) {
@@ -1165,33 +1173,33 @@ HRESULT tramp_getbuffer(ac::CPUContext& c) {
     return S_OK;
 }
 HRESULT tramp_getdesc(ac::CPUContext& c) {
-    auto* desc = reinterpret_cast<uint8_t*>(c.rdx);
+    auto* desc = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
     if (desc) std::memset(desc, 0, 0x60);
     c.rax = S_OK;
     return S_OK;
 }
-HRESULT tramp_resize_buffers(ac::CPUContext& c) { (void)c; return S_OK; }
+HRESULT tramp_resize_buffers(ac::CPUContext& c) { c.rax = S_OK; return S_OK; }
 HRESULT tramp_get_last_present(ac::CPUContext& c) {
-    auto* count = reinterpret_cast<uint32_t*>(c.rdx);
+    auto* count = reinterpret_cast<uint32_t*>(c.rdx ? xlate(c.rdx) : 0);
     if (count) *count = 0;
     c.rax = S_OK;
     return S_OK;
 }
 HRESULT tramp_get_frame_stats(ac::CPUContext& c) {
-    auto* stats = reinterpret_cast<uint8_t*>(c.rdx);
+    auto* stats = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
     if (stats) std::memset(stats, 0, 0x18);
     c.rax = S_OK;
     return S_OK;
 }
 HRESULT tramp_get_fullscreen_state(ac::CPUContext& c) {
-    auto* fs = reinterpret_cast<int32_t*>(c.rdx);
+    auto* fs = reinterpret_cast<int32_t*>(c.rdx ? xlate(c.rdx) : 0);
     if (fs) *fs = 0;
-    auto* target = reinterpret_cast<uint64_t*>(c.r8);
+    auto* target = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
     if (target) *target = 0;
     c.rax = S_OK;
     return S_OK;
 }
-HRESULT tramp_set_fullscreen_state(ac::CPUContext& c) { (void)c; return S_OK; }
+HRESULT tramp_set_fullscreen_state(ac::CPUContext& c) { c.rax = S_OK; return S_OK; }
 
 extern uint64_t adapter_vtbl[kAdapterSlots];
 
@@ -1272,15 +1280,15 @@ HRESULT tramp_create_swapchain(ac::CPUContext& c) {
     return made ? S_OK : E_FAIL;
 }
 HRESULT tramp_is_current(ac::CPUContext& c) {
-    auto* out = reinterpret_cast<int32_t*>(c.rdx);
-    if (out) *out = 1;
-    c.rax = S_OK;
-    return S_OK;
+    // BOOL IDXGIFactory1::IsCurrent()
+    c.rax = 1;
+    return 1;
 }
 HRESULT tramp_get_parent(ac::CPUContext& c) {
-    auto* pp = reinterpret_cast<uint64_t*>(c.rdx);
+    // GetParent(this, REFIID riid, void **ppParent)
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
     if (pp) *pp = 0;
-    c.rax = E_NOINTERFACE;
+    c.rax = (uint32_t)E_NOINTERFACE;
     return E_NOINTERFACE;
 }
 
