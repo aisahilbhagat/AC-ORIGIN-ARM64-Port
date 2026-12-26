@@ -105,7 +105,9 @@ std::recursive_mutex g_mtx;
 uint64_t g_device_obj = 0;
 uint64_t g_context_obj = 0;
 uint64_t g_factory_obj = 0;
+uint64_t g_adapter_obj = 0;
 uint64_t g_swapchain_obj = 0;
+constexpr uint32_t kDxgiErrorNotFound = 0x887A0002u;
 
 // ---------------------------------------------------------------------
 // Guest object helpers
@@ -127,6 +129,7 @@ const AcGuid* primary_iid(uint64_t kind) {
         case kObjDevice:       return &IID_ID3D11Device_;
         case kObjContext:      return &IID_ID3D11DeviceContext_;
         case kObjFactory:      return &IID_IDXGIFactory1_;
+        case kObjAdapter:      return &IID_IDXGIAdapter1_;
         case kObjSwapChain:    return &IID_IDXGISwapChain_;
         case kObjBuffer:       return &IID_ID3D11Buffer_;
         case kObjTexture:      return &IID_ID3D11Texture2D_;
@@ -148,8 +151,13 @@ HRESULT query_interface_impl(ac::CPUContext& c) {
     auto* ppv = reinterpret_cast<void**>(c.r8);
     if (!ppv) { c.rax = E_POINTER; return E_POINTER; }
     *ppv = nullptr;
-    const AcGuid* pid = primary_iid(obj_kind(self));
+    const uint64_t kind = obj_kind(self);
+    const AcGuid* pid = primary_iid(kind);
+    const bool extra_match =
+        (kind == kObjFactory && std::memcmp(iid, &IID_IDXGIFactory_, sizeof(AcGuid)) == 0) ||
+        (kind == kObjAdapter && std::memcmp(iid, &IID_IDXGIAdapter_, sizeof(AcGuid)) == 0);
     if (iid && (std::memcmp(iid, &IID_IUnknown_, sizeof(AcGuid)) == 0 ||
+                extra_match ||
                 (pid && std::memcmp(iid, pid, sizeof(AcGuid)) == 0))) {
         *ppv = reinterpret_cast<void*>(self);
         c.rax = S_OK;
@@ -1165,12 +1173,81 @@ HRESULT tramp_get_fullscreen_state(ac::CPUContext& c) {
 }
 HRESULT tramp_set_fullscreen_state(ac::CPUContext& c) { (void)c; return S_OK; }
 
+extern uint64_t adapter_vtbl[kAdapterSlots];
+
+// Adapter/Factory trampolines
+HRESULT tramp_enum_adapters(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    const uint32_t idx = (uint32_t)c.rdx;
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    if (idx != 0) {
+        *pp = 0;
+        c.rax = kDxgiErrorNotFound;
+        return (HRESULT)kDxgiErrorNotFound;
+    }
+    if (!g_adapter_obj) {
+        g_adapter_obj = make_obj(reinterpret_cast<uint64_t>(adapter_vtbl), kObjAdapter);
+    }
+    *pp = g_adapter_obj;
+    c.rax = g_adapter_obj ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return g_adapter_obj ? S_OK : E_FAIL;
+}
+HRESULT tramp_adapter_enum_outputs(ac::CPUContext& c) {
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (pp) *pp = 0;
+    c.rax = kDxgiErrorNotFound;
+    return (HRESULT)kDxgiErrorNotFound;
+}
+HRESULT fill_adapter_desc(uint64_t dst_addr, bool desc1) {
+    auto* dst = reinterpret_cast<uint8_t*>(dst_addr ? xlate(dst_addr) : 0);
+    if (!dst) return E_INVALIDARG;
+    std::memset(dst, 0, desc1 ? 0x138 : 0x130);
+    static const char16_t kName[] = u"Qualcomm Adreno (TM) 730";
+    std::memcpy(dst, kName, sizeof(kName));
+    const uint32_t vendor_id = 0x5143u; // Qualcomm
+    const uint32_t device_id = 0x0730u; // Adreno 730
+    const uint64_t vram = 4ull << 30;
+    const uint64_t shared = 4ull << 30;
+    const uint32_t luid_lo = 1u;
+    std::memcpy(dst + 0x100, &vendor_id, 4);
+    std::memcpy(dst + 0x104, &device_id, 4);
+    std::memcpy(dst + 0x110, &vram, 8);
+    std::memcpy(dst + 0x120, &shared, 8);
+    std::memcpy(dst + 0x128, &luid_lo, 4);
+    return S_OK;
+}
+HRESULT tramp_adapter_get_desc(ac::CPUContext& c) {
+    HRESULT hr = fill_adapter_desc(c.rdx, false);
+    c.rax = (uint32_t)hr;
+    return hr;
+}
+HRESULT tramp_adapter_get_desc1(ac::CPUContext& c) {
+    HRESULT hr = fill_adapter_desc(c.rdx, true);
+    c.rax = (uint32_t)hr;
+    return hr;
+}
+HRESULT tramp_adapter_check_iface(ac::CPUContext& c) {
+    auto* ver = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (ver) *ver = 0x0001000000010000ull;
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_adapter_get_parent(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (!pp) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
+    *pp = g_factory_obj;
+    c.rax = g_factory_obj ? (uint32_t)S_OK : (uint32_t)E_NOINTERFACE;
+    return g_factory_obj ? S_OK : E_NOINTERFACE;
+}
+
 // Factory trampolines
 HRESULT tramp_create_swapchain(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
-    auto* pp = reinterpret_cast<uint64_t*>(c.r9);
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
     if (!pp) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
-    const bool made = dxgi_factory_create_swapchain(c.r8, reinterpret_cast<uint64_t*>(pp));
+    const bool made = dxgi_factory_create_swapchain(c.r8 ? xlate(c.r8) : 0, reinterpret_cast<uint64_t*>(pp));
     c.rax = made ? S_OK : E_FAIL;
     return made ? S_OK : E_FAIL;
 }
@@ -1193,6 +1270,7 @@ uint64_t dev_vtbl[kDeviceSlots]{};
 uint64_t ctx_vtbl[kContextSlots]{};
 uint64_t sc_vtbl[kSwapChainSlots]{};
 uint64_t fac_vtbl[kFactorySlots]{};
+uint64_t adapter_vtbl[kAdapterSlots]{};
 uint64_t child_vtbl[kChildSlots]{};
 std::once_flag vtbl_once;
 
@@ -1261,9 +1339,21 @@ void build_vtables() {
         fac_vtbl[kFacQueryInterface] = host_stub(tramp_qi);
         fac_vtbl[kFacAddRef] = host_stub(tramp_addref);
         fac_vtbl[kFacRelease] = host_stub(tramp_release);
+        fac_vtbl[kFacEnumAdapters] = host_stub(tramp_enum_adapters);
         fac_vtbl[kFacCreateSwapChain] = host_stub(tramp_create_swapchain);
+        fac_vtbl[kFacEnumAdapters1] = host_stub(tramp_enum_adapters);
         fac_vtbl[kFacIsCurrent] = host_stub(tramp_is_current);
         fac_vtbl[kFacGetWindowAssociation] = host_stub(tramp_ok);
+
+        for (auto& s : adapter_vtbl) s = host_stub(tramp_ok);
+        adapter_vtbl[kAdpQueryInterface] = host_stub(tramp_qi);
+        adapter_vtbl[kAdpAddRef] = host_stub(tramp_addref);
+        adapter_vtbl[kAdpRelease] = host_stub(tramp_release);
+        adapter_vtbl[kAdpGetParent] = host_stub(tramp_adapter_get_parent);
+        adapter_vtbl[kAdpEnumOutputs] = host_stub(tramp_adapter_enum_outputs);
+        adapter_vtbl[kAdpGetDesc] = host_stub(tramp_adapter_get_desc);
+        adapter_vtbl[kAdpCheckInterfaceSupport] = host_stub(tramp_adapter_check_iface);
+        adapter_vtbl[kAdpGetDesc1] = host_stub(tramp_adapter_get_desc1);
 
         for (auto& s : child_vtbl) s = host_stub(tramp_ok);
         child_vtbl[0] = host_stub(tramp_qi);
@@ -1282,6 +1372,7 @@ uint64_t* vk_device_vtbl() { build_vtables(); return dev_vtbl; }
 uint64_t* vk_context_vtbl() { build_vtables(); return ctx_vtbl; }
 uint64_t* vk_swapchain_vtbl() { build_vtables(); return sc_vtbl; }
 uint64_t* vk_factory_vtbl() { build_vtables(); return fac_vtbl; }
+uint64_t* vk_adapter_vtbl() { build_vtables(); return adapter_vtbl; }
 uint64_t* vk_child_vtbl() { build_vtables(); return child_vtbl; }
 
 void vk_backend_init(ANativeWindow* window, int profile) {
