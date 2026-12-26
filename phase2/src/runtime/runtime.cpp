@@ -12262,6 +12262,73 @@ static void override_02DE3320(CPUContext& c) {
     c.rsp += 8;
 }
 
+static void override_0317F2CF(CPUContext& c) {
+    // Mid-chunk JSON string-escape loop inside [0x0317F2C0..0x0317F451)
+    // (root 0x0317F1A0). Uses embedded switch tables at 0x317F3D8 / 0x317F3FC.
+    uint64_t rdi = c.rdi;
+    uint64_t rbx = c.rbx;
+    const uint8_t end_ch = c.sil;
+    if (l8(rdi) != end_ch) {
+        while (true) {
+            uint8_t ch = l8(rdi);
+            if (ch <= 0x1Fu || ch == 0x22u || ch == 0x5Cu) {
+                s8(rbx, '\\');
+                ++rdi;
+                switch (ch) {
+                    case 0x08u: s8(rbx + 1ull, 'b');  rbx += 2ull; break;
+                    case 0x09u: s8(rbx + 1ull, 't');  rbx += 2ull; break;
+                    case 0x0Au: s8(rbx + 1ull, 'n');  rbx += 2ull; break;
+                    case 0x0Cu: s8(rbx + 1ull, 'f');  rbx += 2ull; break;
+                    case 0x0Du: s8(rbx + 1ull, 'r');  rbx += 2ull; break;
+                    case 0x22u: s8(rbx + 1ull, '"');  rbx += 2ull; break;
+                    case 0x27u: s8(rbx + 1ull, '\''); rbx += 2ull; break;
+                    case 0x5Cu: s8(rbx + 1ull, '\\'); rbx += 2ull; break;
+                    default: {
+                        const uint64_t saved_rdi = rdi, saved_rbx = rbx;
+                        c.rdi = rdi; c.rbx = rbx;
+                        c.r9 = ch;
+                        c.r8 = 0x038BDF7Cull;
+                        c.rdx = 6ull;
+                        c.rcx = rbx + 1ull;
+                        push64(c, 0x0317F38Bull);
+                        ac_dispatch(c, 0x0063BEC0ull);
+                        rdi = saved_rdi;
+                        rbx = saved_rbx + 6ull;
+                        break;
+                    }
+                }
+            } else {
+                s8(rbx, ch);
+                ++rbx;
+                ++rdi;
+            }
+            if (l8(rdi) == 0u) break;
+        }
+    }
+    c.rdi = rdi;
+    c.rbx = rbx;
+    c.rdx = c.r15;
+    s64(c.rsp + 0x28ull, rbx);
+    c.rcx = c.rsp + 0x20ull;
+    push64(c, 0x0317F3AAull);
+    ac_dispatch(c, 0x031B0170ull);
+    if (l64(c.rsp + 0x50ull) >= 0x10ull) {
+        c.rcx = l64(c.rsp + 0x38ull);
+        push64(c, 0x0317F3BCull);
+        ac_dispatch(c, 0x00820020ull);
+    }
+    c.rax = c.r15;
+    c.rcx = l64(c.rsp + 0x58ull) ^ c.rsp;
+    push64(c, 0x0317F3CCull);
+    ac_dispatch(c, 0x03244F20ull);
+    c.rsp = addv(c, c.rsp, 0x68ull, 8);
+    c.r15 = pop64(c);
+    c.rdi = pop64(c);
+    c.rsi = pop64(c);
+    c.rbx = pop64(c);
+    c.rsp += 8;
+}
+
 static void override_031DDABA(CPUContext& c) {
     // Quarantined chained epilogue chunk starting at 0x031DDABA: `c3` (ret),
     // followed by alignment `90` and an embedded switch jump table.
@@ -17841,6 +17908,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02E13570u, &override_02E13570},
     {0x02E0FD10u, &override_02E0FD10},
     {0x02DE3320u, &override_02DE3320},
+    {0x0317F2CFu, &override_0317F2CF},
     {0x031DDABAu, &override_031DDABA},
     {0x02D7B8F0u, &override_02D7B8F0},
     {0x02F60E30u, &override_02F60E30},
