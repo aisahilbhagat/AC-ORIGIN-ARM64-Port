@@ -75,7 +75,7 @@ constexpr uint32_t kContextSlots     = 134;  // IUnknown + ID3D11DeviceChild + c
 constexpr uint32_t kSwapChainSlots   = 36;   // IDXGISwapChain(+1) chain
 constexpr uint32_t kFactorySlots     = 14;   // IDXGIFactory1
 constexpr uint32_t kAdapterSlots     = 11;   // IDXGIAdapter1
-constexpr uint32_t kChildSlots       = 7;    // ID3D11DeviceChild
+constexpr uint32_t kChildSlots       = 11;   // ID3D11DeviceChild + ID3D11Resource + GetDesc (0..10)
 
 // ID3D11Device indices (0-based, after IUnknown 0..2)
 enum DeviceSlot : uint32_t {
