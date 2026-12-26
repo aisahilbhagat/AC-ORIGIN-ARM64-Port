@@ -18822,15 +18822,23 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
-        if (!pf3 && !pf2 && !p66 && (op2 == 0x2E || op2 == 0x2F)) {
+        if (!pf3 && !pf2 && (op2 == 0x2E || op2 == 0x2F)) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
             uint32_t total = i + m.len;
             if (commit) {
-                float a, b;
-                std::memcpy(&a, &c.xmm[m.reg].u32[0], 4);
-                uint32_t bu = m.is_reg ? c.xmm[m.rm].u32[0] : l32(resolve_ea(m, i, total));
-                std::memcpy(&b, &bu, 4);
+                double a, b;
+                if (p66) {
+                    std::memcpy(&a, &c.xmm[m.reg].u64[0], 8);
+                    uint64_t bu = m.is_reg ? c.xmm[m.rm].u64[0] : l64(resolve_ea(m, i, total));
+                    std::memcpy(&b, &bu, 8);
+                } else {
+                    float fa, fb;
+                    std::memcpy(&fa, &c.xmm[m.reg].u32[0], 4);
+                    uint32_t bu = m.is_reg ? c.xmm[m.rm].u32[0] : l32(resolve_ea(m, i, total));
+                    std::memcpy(&fb, &bu, 4);
+                    a = (double)fa; b = (double)fb;
+                }
                 c.flags.of = 0; c.flags.sf = 0; c.flags.af = 0;
                 if (std::isnan(a) || std::isnan(b)) {
                     c.flags.zf = 1; c.flags.pf = 1; c.flags.cf = 1;
@@ -18917,17 +18925,61 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
-        if (pf3 && (op2 == 0x58 || op2 == 0x59 || op2 == 0x5C || op2 == 0x5E)) {
+        if (op2 == 0x51 || (pf3 && (op2 == 0x52 || op2 == 0x53))) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
             uint32_t total = i + m.len;
             if (commit) {
-                float a, b;
-                std::memcpy(&a, &c.xmm[m.reg].u32[0], 4);
-                uint32_t b_u = m.is_reg ? c.xmm[m.rm].u32[0] : l32(resolve_ea(m, i, total));
-                std::memcpy(&b, &b_u, 4);
-                float r = (op2 == 0x58) ? (a + b) : (op2 == 0x59) ? (a * b) : (op2 == 0x5C) ? (a - b) : (a / b);
-                std::memcpy(&c.xmm[m.reg].u32[0], &r, 4);
+                if (pf3) {
+                    uint32_t bu = m.is_reg ? c.xmm[m.rm].u32[0] : l32(resolve_ea(m, i, total));
+                    float b; std::memcpy(&b, &bu, 4);
+                    float r = (op2 == 0x51) ? std::sqrt(b)
+                            : (op2 == 0x52) ? (1.0f / std::sqrt(b))
+                                            : (1.0f / b);
+                    std::memcpy(&c.xmm[m.reg].u32[0], &r, 4);
+                } else if (pf2) {
+                    uint64_t bu = m.is_reg ? c.xmm[m.rm].u64[0] : l64(resolve_ea(m, i, total));
+                    double b; std::memcpy(&b, &bu, 8);
+                    double r = std::sqrt(b);
+                    std::memcpy(&c.xmm[m.reg].u64[0], &r, 8);
+                } else if (!p66) {
+                    AcXMM src{};
+                    if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                    for (int k = 0; k < 4; ++k) {
+                        float b; std::memcpy(&b, &src.u32[k], 4);
+                        float r = std::sqrt(b);
+                        std::memcpy(&c.xmm[m.reg].u32[k], &r, 4);
+                    }
+                } else {
+                    return false;
+                }
+            }
+            return fin(total, 0);
+        }
+        if ((pf3 || pf2) && (op2 == 0x58 || op2 == 0x59 || op2 == 0x5C || op2 == 0x5D || op2 == 0x5E || op2 == 0x5F)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                if (pf3) {
+                    float a, b;
+                    std::memcpy(&a, &c.xmm[m.reg].u32[0], 4);
+                    uint32_t b_u = m.is_reg ? c.xmm[m.rm].u32[0] : l32(resolve_ea(m, i, total));
+                    std::memcpy(&b, &b_u, 4);
+                    float r = (op2 == 0x58) ? (a + b) : (op2 == 0x59) ? (a * b)
+                            : (op2 == 0x5C) ? (a - b) : (op2 == 0x5D) ? (a < b ? a : b)
+                            : (op2 == 0x5E) ? (a / b) : (a > b ? a : b);
+                    std::memcpy(&c.xmm[m.reg].u32[0], &r, 4);
+                } else {
+                    double a, b;
+                    std::memcpy(&a, &c.xmm[m.reg].u64[0], 8);
+                    uint64_t b_u = m.is_reg ? c.xmm[m.rm].u64[0] : l64(resolve_ea(m, i, total));
+                    std::memcpy(&b, &b_u, 8);
+                    double r = (op2 == 0x58) ? (a + b) : (op2 == 0x59) ? (a * b)
+                             : (op2 == 0x5C) ? (a - b) : (op2 == 0x5D) ? (a < b ? a : b)
+                             : (op2 == 0x5E) ? (a / b) : (a > b ? a : b);
+                    std::memcpy(&c.xmm[m.reg].u64[0], &r, 8);
+                }
             }
             return fin(total, 0);
         }
