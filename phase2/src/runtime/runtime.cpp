@@ -18745,6 +18745,25 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
     // Two-byte 0F opcodes
     if (op == 0x0F && i < avail) {
         uint8_t op2 = p[i++];
+        if (op2 == 0xAE && !pf3 && !pf2 && !p66) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t sub = m.reg & 7;
+            uint32_t total = i + m.len;
+            if (!m.is_reg && (sub == 2 || sub == 3)) {
+                if (commit) {
+                    uint64_t ea = resolve_ea(m, i, total);
+                    if (sub == 2) c.mxcsr = l32(ea);
+                    else s32(ea, c.mxcsr);
+                }
+                return fin(total, 0);
+            }
+            if (m.is_reg && (sub == 5 || sub == 6 || sub == 7)) {
+                if (commit) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                return fin(total, 0);
+            }
+            return false;
+        }
         if (op2 == 0x31) {
             if (commit) ac_rdtsc(c);
             return fin(i, 0);
