@@ -930,10 +930,22 @@ extern "C" uint64_t sh_UPLAY_GetLastError(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_GetNextEvent(CPUContext&, uint64_t* a) { if (a[0]) s32(a[0], 0); return 0; }
 extern "C" uint64_t sh_UPLAY_USER_IsInOfflineMode(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UPLAY_USER_IsOwned(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_UPLAY_USER_GetNameUtf8(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], (uint64_t)"player"); return 0; }
-extern "C" uint64_t sh_UPLAY_USER_GetTicketUtf8(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], (uint64_t)""); return 0; }
-extern "C" uint64_t sh_UPLAY_USER_GetAccountIdUtf8(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], (uint64_t)"0"); return 0; }
-extern "C" uint64_t sh_UPLAY_USER_GetEmailUtf8(CPUContext&, uint64_t* a) { if (a[0]) s64(a[0], (uint64_t)""); return 0; }
+extern "C" uint64_t sh_UPLAY_USER_GetNameUtf8(CPUContext&, uint64_t*) {
+    static const char kName[] = "player";
+    return (uint64_t)(uintptr_t)kName;
+}
+extern "C" uint64_t sh_UPLAY_USER_GetTicketUtf8(CPUContext&, uint64_t*) {
+    static const char kTicket[] = "";
+    return (uint64_t)(uintptr_t)kTicket;
+}
+extern "C" uint64_t sh_UPLAY_USER_GetAccountIdUtf8(CPUContext&, uint64_t*) {
+    static const char kAcct[] = "00000000-0000-0000-0000-000000000000";
+    return (uint64_t)(uintptr_t)kAcct;
+}
+extern "C" uint64_t sh_UPLAY_USER_GetEmailUtf8(CPUContext&, uint64_t*) {
+    static const char kEmail[] = "player@local";
+    return (uint64_t)(uintptr_t)kEmail;
+}
 extern "C" uint64_t sh_UPLAY_USER_GetGPUScore(CPUContext&, uint64_t*) { return 2; }
 extern "C" uint64_t sh_UPLAY_USER_GetCPUScore(CPUContext&, uint64_t*) { return 2; }
 extern "C" uint64_t sh_UPLAY_USER_GetGPUScoreConfidenceLevel(CPUContext&, uint64_t*) { return 1; }
