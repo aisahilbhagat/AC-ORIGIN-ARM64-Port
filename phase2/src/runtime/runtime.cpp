@@ -17930,6 +17930,105 @@ static void override_008103B0(CPUContext& c) {
     c.rsp = orig_rsp + 8ull;
 }
 
+// Complete PE 0x008136C0..0x00813876 (.pdata-split: 4 chunks); includes a
+// targeted diagnostic when returning a package whose +0x328 pointer is invalid
+// (tracing postlift32 SEGV 0xae720000146e0c in sub_00808270+2072).
+static void override_008136C0(CPUContext& c) {
+    const uint64_t orig_rsp = c.rsp;
+    const uint64_t saved_rbx = c.rbx, saved_rbp = c.rbp;
+    const uint64_t saved_rsi = c.rsi, saved_rdi = c.rdi;
+    const uint64_t saved_r12 = c.r12, saved_r13 = c.r13;
+    const uint64_t saved_r14 = c.r14, saved_r15 = c.r15;
+
+    const uint64_t mgr = c.rcx;
+    const uint64_t key = c.rdx;
+    const uint64_t out_idx = c.r8;
+    const uint64_t out_pkg = c.r9;
+    const uint64_t arg5 = l64(orig_rsp + 0x28ull);
+    const uint64_t arg6 = l64(orig_rsp + 0x30ull);
+    const uint64_t lock = mgr + 0xC8ull;
+
+    c.rsp = orig_rsp - 0x48ull;
+    c.rcx = lock;
+    push64(c, 0x00813710ull);
+    ac_dispatch(c, 0x005D45B0ull);
+
+    c.rcx = mgr;
+    push64(c, 0x00813733ull);
+    ac_dispatch(c, 0x0080F4D0ull);
+
+    const uint32_t cnt = l32(mgr + 0xC4ull) >> 17;
+    const uint64_t vec = l64(mgr + 0xBCull);
+    bool found = false;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const uint64_t node = l64(vec + (uint64_t)i * 8ull);
+        const uint64_t pkg = l64(node + 0x10ull);
+        const uint64_t info = l64(pkg + 0x40ull);
+        uint32_t ebx = l32(0x03C0B628ull);
+        if (key != 0) {
+            c.rcx = l64(info + 0x60ull);
+            c.rdx = key;
+            c.r8 = 0;
+            push64(c, 0x0081377Full);
+            ac_dispatch(c, 0x00770B10ull);
+            if (c.rax != 0) ebx = l32(c.rax);
+        }
+        if (ebx != 0xFFFFFFFFu) {
+            const uint32_t node_id = l32(node + 8ull);
+            c.rcx = mgr;
+            c.rdx = node_id;
+            push64(c, 0x00813810ull);
+            ac_dispatch(c, 0x008049F0ull);
+            if ((uint8_t)c.rax == 0) {
+                c.rcx = mgr;
+                c.rdx = node_id;
+                c.r8 = 0;
+                push64(c, 0x00813822ull);
+                ac_dispatch(c, 0x007FE2F0ull);
+                s32(mgr + 0x2Cull, l32(mgr + 0x2Cull) + 1u);
+            }
+            s32(out_idx, node_id);
+            s64(out_pkg, pkg);
+            const uint64_t p328 = l64(pkg + 0x328ull);
+            if (p328 != 0 && (p328 >= 0x800000000000ull || p328 < 0x10000ull)) {
+                static int logged = 0;
+                if (logged++ < 4) {
+                    log_info("8136-bad", pkg, p328);
+                    log_info("8136-b2", l32(pkg + 0x330ull), l32(pkg + 0x318ull));
+                    log_info("8136-b3", l64(pkg + 0x310ull), l8(pkg + 0x38ull));
+                    log_info("8136-b4", key, ebx);
+                    log_info("8136-b5", l64(pkg + 0x40ull), l64(pkg + 0x280ull));
+                    log_info("8136-b6", l32(pkg + 0x320ull), l32(pkg + 0x334ull));
+                    __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                        "8136-name='%s' node_id=%u i=%u/%u",
+                                        (const char*)xlate(pkg + 0x48ull), node_id, i, cnt);
+                }
+            }
+            const uint64_t entry = l64(l64(pkg + 0x40ull) + 0x50ull) + (uint64_t)(ebx * 24u);
+            s64(arg5, l64(entry));
+            if (arg6 != 0) s32(arg6, l32(entry + 0x10ull));
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        s32(out_idx, 0xFFFFFFFFu);
+        s64(out_pkg, 0);
+        s64(arg5, ~0ull);
+        if (arg6 != 0) s32(arg6, 0);
+    }
+
+    c.rcx = lock;
+    push64(c, 0x008137F7ull);
+    ac_dispatch(c, 0x005D7E80ull);
+
+    c.rbx = saved_rbx; c.rbp = saved_rbp;
+    c.rsi = saved_rsi; c.rdi = saved_rdi;
+    c.r12 = saved_r12; c.r13 = saved_r13;
+    c.r14 = saved_r14; c.r15 = saved_r15;
+    c.rsp = orig_rsp + 8ull;
+}
+
 // Shared epilogue of 0x0089E2B0 (0x0089E3C9..0x0089E3D3); quarantined only
 // because Phase 1 decoded past `ret` into the jump table at 0x0089E3D4.
 static void override_0089E3C9(CPUContext& c) {
@@ -18331,6 +18430,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0080E060u, &override_0080E060},
     {0x0080E120u, &override_0080E120},
     {0x008103B0u, &override_008103B0},
+    {0x008136C0u, &override_008136C0},
     {0x0081B920u, &override_0081B920},
     {0x008182E0u, &override_008182E0},
     {0x008915D0u, &override_008915D0},
@@ -20499,6 +20599,7 @@ void sub_008182E0(CPUContext& c) { ac::override_008182E0(c); }
 void sub_0080E060(CPUContext& c) { ac::override_0080E060(c); }
 void sub_0080E120(CPUContext& c) { ac::override_0080E120(c); }
 void sub_008103B0(CPUContext& c) { ac::override_008103B0(c); }
+void sub_008136C0(CPUContext& c) { ac::override_008136C0(c); }
 void sub_0081B920(CPUContext& c) { ac::override_0081B920(c); }
 void sub_008915D0(CPUContext& c) { ac::override_008915D0(c); }
 void sub_00899F00(CPUContext& c) { ac::override_00899F00(c); }
