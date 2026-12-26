@@ -276,6 +276,26 @@ void unknown_target(CPUContext& c, uint64_t target) {
     log_info("unknown-target-rax", c.rax, c.rip);
     log_info("unknown-target-table-1160", l64(kImageBase + 0x3495680ull),
              l64(kImageBase + 0x3495678ull));
+    if (c.rip == 0x627bf0ull || target == 0ull) {
+        const uint64_t g47a = l64(0x047A94B0ull);
+        log_info("ut-47a94b0", g47a, g47a ? l64(g47a) : 0ull);
+        log_info("ut-47b0538", l64(0x047B0538ull), l64(0x047A94B0ull + 8ull));
+        if (c.rcx >= 0x10000ull && (c.rcx & 7ull) == 0ull) {
+            log_info("ut-rcx-00", l64(c.rcx + 0x00ull), l64(c.rcx + 0x08ull));
+            log_info("ut-rcx-10", l64(c.rcx + 0x10ull), l64(c.rcx + 0x18ull));
+            log_info("ut-rcx-48", l64(c.rcx + 0x48ull), l64(c.rcx + 0x50ull));
+            log_info("ut-rcx-b8", l64(c.rcx + 0xB8ull), l64(c.rcx + 0xC0ull));
+            log_info("ut-rcx-f0", l64(c.rcx + 0xF0ull), l64(c.rcx + 0xF8ull));
+        }
+        if (c.rax >= 0x10000ull && (c.rax & 7ull) == 0ull) {
+            log_info("ut-rax-00", l64(c.rax + 0x00ull), l64(c.rax + 0x08ull));
+            log_info("ut-rax-10", l64(c.rax + 0x10ull), l64(c.rax + 0x18ull));
+            log_info("ut-rax-180", l64(c.rax + 0x180ull), l64(c.rax + 0x188ull));
+        }
+        if (c.rdx >= 0x10000ull) {
+            log_info("ut-rdx-00", l64(c.rdx + 0x00ull), l64(c.rdx + 0x08ull));
+        }
+    }
     {
         uint32_t total = g_guest_trace_pos < kGuestTraceCount ? g_guest_trace_pos : kGuestTraceCount;
         uint32_t show = total < 20 ? total : 20;
@@ -17944,6 +17964,16 @@ static void override_008136C0(CPUContext& c) {
     const uint64_t key = c.rdx;
     const uint64_t out_idx = c.r8;
     const uint64_t out_pkg = c.r9;
+    {
+        static std::atomic<int> s_8136_once{0};
+        const uint64_t vt = mgr ? l64(mgr) : 0ull;
+        if (s_8136_once.exchange(1) == 0) {
+            log_info("8136-init", mgr, vt);
+        } else if (vt != 0x1434eeee0ull) {
+            static std::atomic<int> s_8136_bad{0};
+            if (s_8136_bad.fetch_add(1) < 4) log_info("8136-badvt", mgr, vt);
+        }
+    }
     const uint64_t arg5 = l64(orig_rsp + 0x28ull);
     const uint64_t arg6 = l64(orig_rsp + 0x30ull);
     const uint64_t lock = mgr + 0xC8ull;
@@ -17997,23 +18027,6 @@ static void override_008136C0(CPUContext& c) {
         }
     }
     if (!found) {
-        static int miss_logged = 0;
-        if (miss_logged++ < 4) {
-            log_info("8136-miss", key, cnt);
-            for (uint32_t i = 0; i < cnt && i < 8; ++i) {
-                const uint64_t node = l64(vec + (uint64_t)i * 8ull);
-                const uint64_t pkg = l64(node + 0x10ull);
-                const uint64_t info = l64(pkg + 0x40ull);
-                __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                                    "8136-pkg[%u] name='%s' type=%u info=%llx root=%llx t328=%llx n330=%u",
-                                    i, (const char*)xlate(pkg + 0x48ull),
-                                    (unsigned)l8(pkg + 0x38ull),
-                                    (unsigned long long)info,
-                                    info ? (unsigned long long)l64(info + 0x60ull) : 0ull,
-                                    (unsigned long long)l64(pkg + 0x328ull),
-                                    (unsigned)l32(pkg + 0x330ull));
-            }
-        }
         s32(out_idx, 0xFFFFFFFFu);
         s64(out_pkg, 0);
         s64(arg5, ~0ull);
