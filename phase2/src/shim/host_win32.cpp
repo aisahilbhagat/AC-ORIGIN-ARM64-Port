@@ -87,11 +87,25 @@ static void zero_guest(uint64_t a, size_t n) { if (a) std::memset(guest_buf(a), 
 // Resolve game asset paths using asset_root (checking mods/ first) for .forge,
 // video, known asset subdirectories, and bare loose root files.
 static std::string resolve_asset_path(const std::string& path) {
-    // If path is already absolute or contains a drive/scheme prefix, use as-is
-    if (path.empty() || path[0] == '/' || path.find(':') != std::string::npos) {
+    // Map virtual Windows game-root paths (e.g. "C:/DataPC_assets.forge") into asset_root.
+    std::string norm = path;
+    if (norm.size() >= 3 && std::isalpha((unsigned char)norm[0]) && norm[1] == ':' && norm[2] == '/') {
+        std::string tail = norm.substr(3);
+        while (!tail.empty() && tail[0] == '/') tail.erase(0, 1);
+        if (tail.find('/') == std::string::npos && !tail.empty()) {
+            norm = tail;
+        } else if (tail.rfind("data/", 0) == 0 || tail.rfind("Data/", 0) == 0 ||
+                   tail.rfind("forge/", 0) == 0 || tail.rfind("Forge/", 0) == 0 ||
+                   tail.rfind("videos/", 0) == 0 || tail.rfind("Videos/", 0) == 0 ||
+                   tail.rfind("sound", 0) == 0 || tail.rfind("Sound", 0) == 0 ||
+                   tail.rfind("audio/", 0) == 0 || tail.rfind("Audio/", 0) == 0) {
+            norm = tail;
+        } else {
+            return path;
+        }
+    } else if (norm.empty() || norm[0] == '/' || norm.find(':') != std::string::npos) {
         return path;
     }
-    std::string norm = path;
     if (norm.rfind("./", 0) == 0) norm = norm.substr(2);
     if (norm.empty() || norm.find("..") != std::string::npos) {
         return path;
@@ -159,28 +173,56 @@ uint64_t create_file(uint64_t* a, bool wide) {
     if (!f && want_write && (disp == 4 || disp == 3)) f = std::fopen(path.c_str(), "w+b");
     if (!f) {
         int err = errno;
-        if (is_asset_log_path(raw) || is_asset_log_path(path)) {
+        static int s_cf_miss_all = 0;
+        if (s_cf_miss_all++ < 16 || is_asset_log_path(raw) || is_asset_log_path(path)) {
             __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                                "CreateFile miss raw='%s' resolved='%s' errno=%d",
-                                raw.c_str(), path.c_str(), err);
+                                "CreateFile miss wide=%d raw='%s' resolved='%s' errno=%d",
+                                (int)wide, raw.c_str(), path.c_str(), err);
         }
         set_last_error((uint32_t)win_error_from_errno(err));
         return kInvalidHandleValue;
     }
     HObj* o = new HObj(); o->kind = HK_FILE; o->fp = f;
-    return handle_new(o);
+    uint64_t h = handle_new(o);
+    if (is_asset_log_path(raw)) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "CreateFile OK h=%llx raw='%s'",
+                            (unsigned long long)h, raw.c_str());
+    }
+    return h;
 }
 extern "C" uint64_t sh_CreateFileW(CPUContext& c, uint64_t* a) { (void)c; return create_file(a, true); }
 extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
-    if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
+    if (!o || !o->fp) {
+        static std::atomic<uint64_t> s_rf_bad{0};
+        uint64_t bc = s_rf_bad.fetch_add(1, std::memory_order_relaxed);
+        if (bc < 4) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "rf-badh #%llu h=%llx o=%p fp=%p want=%u ov=%llx",
+                                (unsigned long long)bc, (unsigned long long)a[0],
+                                (void*)o, o ? (void*)o->fp : nullptr, U32(a, 2),
+                                (unsigned long long)a[4]);
+        }
+        set_last_error(kErrorInvalidHandle);
+        return 0;
+    }
     const uint32_t want = U32(a, 2);
     const uint64_t ov = a[4];
+    uint64_t ov_off = 0;
     if (ov != 0) {
-        const uint64_t off = (uint64_t)l32(ov + 0x10ull) | ((uint64_t)l32(ov + 0x14ull) << 32);
-        std::fseek(o->fp, (long)off, SEEK_SET);
+        ov_off = (uint64_t)l32(ov + 0x10ull) | ((uint64_t)l32(ov + 0x14ull) << 32);
+        std::fseek(o->fp, (long)ov_off, SEEK_SET);
     }
     size_t n = std::fread(guest_buf(a[1]), 1, (size_t)want, o->fp);
+    static std::atomic<uint64_t> s_rf_cnt{0};
+    const uint64_t rfc = s_rf_cnt.fetch_add(1, std::memory_order_relaxed);
+    if ((rfc >= 200 && rfc < 204) || (rfc >= 10000 && rfc < 10004) || (rfc % 200000 == 0 && rfc > 0)) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "rf-stat #%llu h=%llx off=%llx want=%u n=%zu pos=%ld ov=%llx",
+                            (unsigned long long)rfc, (unsigned long long)a[0],
+                            (unsigned long long)ov_off, want, n, std::ftell(o->fp),
+                            (unsigned long long)ov);
+    }
     if (n == 0 && want > 0) {
         static int s_rf_eof = 0;
         if (s_rf_eof++ < 8) {
@@ -207,7 +249,19 @@ extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_WriteFile(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
-    if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
+    if (!o || !o->fp) {
+        static std::atomic<uint64_t> s_rf_bad{0};
+        uint64_t bc = s_rf_bad.fetch_add(1, std::memory_order_relaxed);
+        if (bc < 4) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "rf-badh #%llu h=%llx o=%p fp=%p want=%u ov=%llx",
+                                (unsigned long long)bc, (unsigned long long)a[0],
+                                (void*)o, o ? (void*)o->fp : nullptr, U32(a, 2),
+                                (unsigned long long)a[4]);
+        }
+        set_last_error(kErrorInvalidHandle);
+        return 0;
+    }
     size_t n = std::fwrite((const void*)xlate(a[1]), 1, (size_t)U32(a, 2), o->fp);
     if (a[3]) s32(a[3], (uint32_t)n);
     if (a[4]) zero_guest(a[4], 32);
@@ -234,7 +288,19 @@ extern "C" uint64_t sh_SetFilePointer(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_SetFilePointerEx(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
-    if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
+    if (!o || !o->fp) {
+        static std::atomic<uint64_t> s_rf_bad{0};
+        uint64_t bc = s_rf_bad.fetch_add(1, std::memory_order_relaxed);
+        if (bc < 4) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "rf-badh #%llu h=%llx o=%p fp=%p want=%u ov=%llx",
+                                (unsigned long long)bc, (unsigned long long)a[0],
+                                (void*)o, o ? (void*)o->fp : nullptr, U32(a, 2),
+                                (unsigned long long)a[4]);
+        }
+        set_last_error(kErrorInvalidHandle);
+        return 0;
+    }
     if (std::fseek(o->fp, (long)(int64_t)a[1], (int)U32(a, 3)) != 0) {
         set_last_error((uint32_t)win_error_from_errno(errno));
         return 0;
