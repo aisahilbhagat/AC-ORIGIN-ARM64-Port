@@ -12262,6 +12262,66 @@ static void override_02DE3320(CPUContext& c) {
     c.rsp += 8;
 }
 
+static uint64_t reg49af780_get_cat(CPUContext& c, uint64_t cat_va) {
+    const uint64_t reg = 0x1449AF780ull;
+    if (l8(0x1449B2398ull) == 0) {
+        c.rcx = reg;
+        c.rsp -= 0x20ull;
+        push64(c, 0x0006EBC4ull);
+        ac_dispatch(c, 0x00B100C0ull);
+        c.rsp += 0x20ull;
+        s8(0x1449B2398ull, 1u);
+    }
+    c.rcx = reg + 0x28ull;
+    c.rdx = cat_va;
+    c.rsp -= 0x20ull;
+    push64(c, 0x00B3612Dull);
+    ac_dispatch(c, 0x00B34FE0ull);
+    c.rsp += 0x20ull;
+    return c.rax;
+}
+
+static uint64_t reg49af780_get_sub(CPUContext& c, uint64_t cat, uint64_t sub_va) {
+    c.rcx = cat + 0x10ull;
+    c.rdx = sub_va;
+    c.rsp -= 0x20ull;
+    push64(c, 0x00B3613Eull);
+    ac_dispatch(c, 0x00B35060ull);
+    c.rsp += 0x20ull;
+    return c.rax;
+}
+
+static void override_0006EBA0(CPUContext& c) {
+    // .CRT$XCU 0x3496590: bypasses emitter.py crc32v(w*8) bug (hashes "Default").
+    uint64_t cat = reg49af780_get_cat(c, 0x1434C9F88ull); // "Default"
+    s64(0x1449AF528ull, cat);
+    c.rsp += 8;
+}
+
+static void override_0006EC70(CPUContext& c) {
+    // .CRT$XCU 0x3496558: bypasses emitter.py crc32v(w*8) bug ("Default"/"DepthOnly").
+    uint64_t cat = reg49af780_get_cat(c, 0x1434C9F88ull); // "Default"
+    uint64_t sub = reg49af780_get_sub(c, cat, 0x143520488ull); // "DepthOnly"
+    s64(0x1449AF720ull, sub);
+    c.rsp += 8;
+}
+
+static void override_0006EE00(CPUContext& c) {
+    // .CRT$XCU 0x3496550: bypasses emitter.py crc32v(w*8) bug ("Deferred"/"GBuffer").
+    uint64_t cat = reg49af780_get_cat(c, 0x14351E8B0ull); // "Deferred"
+    uint64_t sub = reg49af780_get_sub(c, cat, 0x14351ECC0ull); // "GBuffer"
+    s64(0x1449AF500ull, sub);
+    c.rsp += 8;
+}
+
+static void override_0006F950(CPUContext& c) {
+    // .CRT$XCU 0x3496588: bypasses emitter.py crc32v(w*8) bug (binds "Default" -> 0x410BEE8).
+    uint64_t cat = reg49af780_get_cat(c, 0x1434C9F88ull); // "Default"
+    s64(cat, 0x14410BEE8ull);
+    s8(0x1449AE47Dull, 1u);
+    c.rsp += 8;
+}
+
 static void override_03268100(CPUContext& c) {
     // PE 0x03268100 (ucrtbase atof): avoids broken 32-bit bsrv() in ac_runtime.hpp:385
     // inside sub_032639D8's big_integer float parser.
@@ -18085,6 +18145,10 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x009F5A00u, &override_009F5A00},
     {0x0159CD10u, &override_0159CD10},
     {0x0159CE70u, &override_0159CE70},
+    {0x0006EBA0u, &override_0006EBA0},
+    {0x0006EC70u, &override_0006EC70},
+    {0x0006EE00u, &override_0006EE00},
+    {0x0006F950u, &override_0006F950},
     {0x0327BFFCu, &override_0327BFFC},
 };
 
