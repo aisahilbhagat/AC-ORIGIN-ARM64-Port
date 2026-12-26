@@ -770,10 +770,29 @@ extern "C" uint64_t sh_GetModuleHandleA(CPUContext&, uint64_t*) { return kImageB
 extern "C" uint64_t sh_GetModuleHandleW(CPUContext&, uint64_t*) { return kImageBase; }
 extern "C" uint64_t sh_GetModuleHandleExA(CPUContext&, uint64_t* a) { if (a[2]) *(uint64_t*)guest_buf(a[2]) = kImageBase; return 1; }
 extern "C" uint64_t sh_GetModuleHandleExW(CPUContext&, uint64_t* a) { if (a[2]) *(uint64_t*)guest_buf(a[2]) = kImageBase; return 1; }
-extern "C" uint64_t sh_LoadLibraryA(CPUContext&, uint64_t*) { return 0x50000000ull; }
-extern "C" uint64_t sh_LoadLibraryW(CPUContext&, uint64_t*) { return 0x50000000ull; }
-extern "C" uint64_t sh_LoadLibraryExA(CPUContext&, uint64_t*) { return 0x50000000ull; }
-extern "C" uint64_t sh_LoadLibraryExW(CPUContext&, uint64_t*) { return 0x50000000ull; }
+static bool is_absent_optional_dll(const std::string& raw) {
+    if (raw.empty()) return false;
+    size_t slash = raw.find_last_of("\\/");
+    std::string base = (slash == std::string::npos) ? raw : raw.substr(slash + 1);
+    for (char& ch : base) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+    return base == "opencl.dll" || base == "opencl";
+}
+extern "C" uint64_t sh_LoadLibraryA(CPUContext&, uint64_t* a) {
+    if (a[0] && is_absent_optional_dll(read_ansi(a[0]))) { set_last_error(126); return 0; }
+    return 0x50000000ull;
+}
+extern "C" uint64_t sh_LoadLibraryW(CPUContext&, uint64_t* a) {
+    if (a[0] && is_absent_optional_dll(wide_to_utf8(read_wide(a[0])))) { set_last_error(126); return 0; }
+    return 0x50000000ull;
+}
+extern "C" uint64_t sh_LoadLibraryExA(CPUContext&, uint64_t* a) {
+    if (a[0] && is_absent_optional_dll(read_ansi(a[0]))) { set_last_error(126); return 0; }
+    return 0x50000000ull;
+}
+extern "C" uint64_t sh_LoadLibraryExW(CPUContext&, uint64_t* a) {
+    if (a[0] && is_absent_optional_dll(wide_to_utf8(read_wide(a[0])))) { set_last_error(126); return 0; }
+    return 0x50000000ull;
+}
 extern "C" uint64_t sh_FreeLibrary(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_FreeLibraryAndExitThread(CPUContext&, uint64_t* a) {
     guest_thread_exit(a[1]);
