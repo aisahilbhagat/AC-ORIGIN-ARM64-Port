@@ -12262,6 +12262,48 @@ static void override_02DE3320(CPUContext& c) {
     c.rsp += 8;
 }
 
+static void override_033824F0(CPUContext& c) {
+    // libcurl dprintf_formatf(data=rcx, stream=rdx, fmt=r8, va_list=r9).
+    // Bypasses quarantined sub_03381DA0 (dprintf_Pass1) and sub_03381CC0.
+    const uint64_t data = c.rcx;
+    const uint64_t stream = c.rdx;
+    const uint64_t fmt = c.r8;
+    const uint64_t ap = c.r9;
+    const uint64_t saved_rsp = c.rsp;
+    char buf[4096];
+    std::memset(buf, 0, sizeof(buf));
+    c.rcx = (uint64_t)(uintptr_t)buf;
+    c.rdx = sizeof(buf);
+    c.r8 = fmt;
+    c.r9 = ap;
+    override_005D8D80(c);
+    c.rsp = saved_rsp;
+    size_t len = (size_t)c.rax;
+    if (len >= sizeof(buf)) len = sizeof(buf) - 1;
+    uint64_t stream_rva = (stream >= kImageBase && stream - kImageBase < kSizeOfImage)
+                        ? (stream - kImageBase) : stream;
+    if (stream_rva == 0x03381940ull) {
+        uint64_t cur = l64(data + 0x0ull);
+        uint64_t cnt = l64(data + 0x8ull);
+        uint64_t max = l64(data + 0x10ull);
+        for (size_t i = 0; i < len && cnt < max; ++i) {
+            s8(cur++, (uint8_t)buf[i]);
+            ++cnt;
+        }
+        s64(data + 0x0ull, cur);
+        s64(data + 0x8ull, cnt);
+    } else if (stream != 0ull) {
+        for (size_t i = 0; i < len; ++i) {
+            c.rcx = (uint8_t)buf[i];
+            c.rdx = data;
+            push64(c, 0x03382E9Full);
+            ac_dispatch(c, stream);
+        }
+    }
+    c.rax = (uint32_t)len;
+    c.rsp = saved_rsp + 8;
+}
+
 static void override_0317F2CF(CPUContext& c) {
     // Mid-chunk JSON string-escape loop inside [0x0317F2C0..0x0317F451)
     // (root 0x0317F1A0). Uses embedded switch tables at 0x317F3D8 / 0x317F3FC.
@@ -17908,6 +17950,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02E13570u, &override_02E13570},
     {0x02E0FD10u, &override_02E0FD10},
     {0x02DE3320u, &override_02DE3320},
+    {0x033824F0u, &override_033824F0},
     {0x0317F2CFu, &override_0317F2CF},
     {0x031DDABAu, &override_031DDABA},
     {0x02D7B8F0u, &override_02D7B8F0},
@@ -19915,6 +19958,7 @@ void sub_02D73810(CPUContext& c) { ac::override_02D73810(c); }
 void sub_02E13570(CPUContext& c) { ac::override_02E13570(c); }
 void sub_02E0FD10(CPUContext& c) { ac::override_02E0FD10(c); }
 void sub_02DE3320(CPUContext& c) { ac::override_02DE3320(c); }
+void sub_033824F0(CPUContext& c) { ac::override_033824F0(c); }
 void sub_031DDABA(CPUContext& c) { ac::override_031DDABA(c); }
 void sub_010C6560(CPUContext& c) { ac::override_010C6560(c); }
 void sub_02E32A70(CPUContext& c) { ac::override_02E32A70(c); }
