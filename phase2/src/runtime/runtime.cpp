@@ -17737,6 +17737,15 @@ static void override_005DFA30(CPUContext& c) {
     ov5df_A8E(c);
 }
 
+// Shared epilogue of 0x0089E2B0 (0x0089E3C9..0x0089E3D3); quarantined only
+// because Phase 1 decoded past `ret` into the jump table at 0x0089E3D4.
+static void override_0089E3C9(CPUContext& c) {
+    c.rbx = l64(c.rsp + 0x38ull);
+    c.rsp += 0x20ull;
+    c.rsi = pop64(c);
+    c.rsp += 8ull;
+}
+
 struct AcRvaOverride { uint32_t rva; void (*fn)(CPUContext&); };
 static const AcRvaOverride kRvaOverrides[] = {
     {0x0000B2D0u, &override_0000B2D0},
@@ -18135,6 +18144,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0089AA50u, &override_0089AA50},
     {0x0089D620u, &override_0089D620},
     {0x0089D7EFu, &override_0089D7EF},
+    {0x0089E3C9u, &override_0089E3C9},
     {0x008A13A0u, &override_008A13A0},
     {0x008A3D20u, &override_008A3D20},
     {0x008A6960u, &override_008A6960},
@@ -20298,6 +20308,7 @@ void sub_0081B920(CPUContext& c) { ac::override_0081B920(c); }
 void sub_008915D0(CPUContext& c) { ac::override_008915D0(c); }
 void sub_00899F00(CPUContext& c) { ac::override_00899F00(c); }
 void sub_0089AA50(CPUContext& c) { ac::override_0089AA50(c); }
+void sub_0089E3C9(CPUContext& c) { ac::override_0089E3C9(c); }
 void sub_008A13A0(CPUContext& c) { ac::override_008A13A0(c); }
 void sub_008A3D20(CPUContext& c) { ac::override_008A3D20(c); }
 void sub_008A6960(CPUContext& c) { ac::override_008A6960(c); }
