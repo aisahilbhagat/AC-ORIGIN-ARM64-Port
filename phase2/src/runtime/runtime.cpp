@@ -18551,7 +18551,7 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
         LeafModRM m{};
         if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
         uint32_t sub = m.reg & 7;
-        if (sub != 4 && sub != 5 && sub != 7) return false;
+        if (sub != 0 && sub != 1 && sub != 4 && sub != 5 && sub != 7) return false;
         if (m.is_reg && reject_rsp_wr(m.rm, mw)) return false;
         if (avail - i - m.len < imm_sz) return false;
         uint32_t total = i + m.len + imm_sz;
@@ -18560,7 +18560,25 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
                          : (op == 0xD0 || op == 0xD1) ? 1u : (unsigned)c.cl;
             uint64_t ea = (!m.is_reg) ? resolve_ea(m, i, total) : 0;
             uint64_t a = m.is_reg ? leaf_gpr_rd(c, m.rm, mw, has_rex) : leaf_mem_rd(ea, mw);
-            uint64_t r = (sub == 4) ? shlv(c, a, cnt, mw) : (sub == 5) ? shrv(c, a, cnt, mw) : sarv(c, a, cnt, mw);
+            uint64_t r = 0;
+            if (sub == 0 || sub == 1) {
+                unsigned bits = (unsigned)(mw * 8);
+                unsigned sh = (cnt & (bits == 64u ? 63u : 31u)) % bits;
+                uint64_t mask = (bits == 64u) ? ~0ull : ((1ull << bits) - 1ull);
+                uint64_t v = a & mask;
+                r = (sh == 0u) ? v : ((sub == 0 ? ((v << sh) | (v >> (bits - sh)))
+                                                : ((v >> sh) | (v << (bits - sh)))) & mask);
+                if (sh != 0u) {
+                    c.flags.cf = (sub == 0) ? (uint8_t)(r & 1u) : (uint8_t)((r >> (bits - 1u)) & 1u);
+                    if (sh == 1u) {
+                        c.flags.of = (sub == 0)
+                            ? (uint8_t)(((r >> (bits - 1u)) ^ c.flags.cf) & 1u)
+                            : (uint8_t)(((r >> (bits - 1u)) ^ (r >> (bits - 2u))) & 1u);
+                    }
+                }
+            } else {
+                r = (sub == 4) ? shlv(c, a, cnt, mw) : (sub == 5) ? shrv(c, a, cnt, mw) : sarv(c, a, cnt, mw);
+            }
             if (m.is_reg) leaf_gpr_wr(c, m.rm, r, mw, has_rex);
             else leaf_mem_wr(ea, r, mw);
         }
