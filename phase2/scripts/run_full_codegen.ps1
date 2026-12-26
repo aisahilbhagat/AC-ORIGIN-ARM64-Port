@@ -10,8 +10,14 @@ New-Item -ItemType Directory -Force -Path $gen | Out-Null
 
 function Run-Codegen([string[]]$a) {
     Add-Content $log ("RUN " + ($a -join ' ') + "  " + (Get-Date -Format o))
-    $out = & $py $drv @a 2>&1
-    $code = $LASTEXITCODE
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $py $drv @a 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
     $out | Select-Object -Last 2 | Add-Content $log
     if ($code -ne 0) {
         Add-Content $log "FAIL code=$code"

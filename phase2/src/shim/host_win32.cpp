@@ -82,32 +82,49 @@ static std::string path_of(uint64_t p, bool wide) {
 }
 static void zero_guest(uint64_t a, size_t n) { if (a) std::memset(guest_buf(a), 0, n); }
 
-// Resolve game asset paths using asset_root for .forge, ASTC, video files
+// Resolve game asset paths using asset_root (checking mods/ first) for .forge,
+// video, known asset subdirectories, and bare loose root files.
 static std::string resolve_asset_path(const std::string& path) {
-    // If path is already absolute or contains asset root, use as-is
-    if (!path.empty() && (path[0] == '/' || path.find(":") != std::string::npos)) {
+    // If path is already absolute or contains a drive/scheme prefix, use as-is
+    if (path.empty() || path[0] == '/' || path.find(':') != std::string::npos) {
         return path;
     }
+    std::string norm = path;
+    if (norm.rfind("./", 0) == 0) norm = norm.substr(2);
+    if (norm.empty() || norm.find("..") != std::string::npos) {
+        return path;
+    }
+    const char* root = asset_root();
+    if (!root || !*root) return path;
+
+    auto with_mods = [&](const std::string& rel) -> std::string {
+        std::string r = acshim::resolve_asset_path(std::string_view(rel));
+        return r.empty() ? (std::string(root) + rel) : r;
+    };
     // Check for known game asset prefixes
     static const char* prefixes[] = {
         "data/", "Data/", "forge/", "Forge/", "videos/", "Videos/",
         "textures/", "Textures/", "audio/", "Audio/", "sound/", "Sound/"
     };
     for (const char* p : prefixes) {
-        if (path.rfind(p, 0) == 0) {
-            return std::string(asset_root()) + path;
+        if (norm.rfind(p, 0) == 0) {
+            return with_mods(norm);
         }
     }
-    // Check for .forge extension
-    if (path.size() >= 6 && path.substr(path.size() - 6) == ".forge") {
-        return std::string(asset_root()) + "forge/" + path;
+    // Check for .forge extension (bare filename -> <asset_root>/[mods/]forge/<name>)
+    if (norm.size() >= 6 && norm.substr(norm.size() - 6) == ".forge") {
+        return with_mods("forge/" + norm);
     }
-    // Check for video extensions
-    if (path.size() >= 4) {
-        std::string ext = path.substr(path.size() - 4);
+    // Check for video extensions (bare filename -> <asset_root>/[mods/]videos/<name>)
+    if (norm.size() >= 4) {
+        std::string ext = norm.substr(norm.size() - 4);
         if (ext == ".bik" || ext == ".bk2" || ext == ".mp4") {
-            return std::string(asset_root()) + "videos/" + path;
+            return with_mods("videos/" + norm);
         }
+    }
+    // Bare loose root files (e.g. localization.lang, ShaderDataDX11.bin) -> <asset_root>/[mods/]<name>
+    if (norm.find('/') == std::string::npos) {
+        return with_mods(norm);
     }
     return path;
 }
@@ -155,7 +172,7 @@ extern "C" uint64_t sh_CreateFileW(CPUContext& c, uint64_t* a) { (void)c; return
 extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
-    size_t n = std::fread(guest_buf(a[1]), 1, (size_t)a[2], o->fp);
+    size_t n = std::fread(guest_buf(a[1]), 1, (size_t)U32(a, 2), o->fp);
     if (a[3]) s32(a[3], (uint32_t)n);
     if (a[4]) zero_guest(a[4], 32);
     return 1;
@@ -163,25 +180,44 @@ extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_WriteFile(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
-    size_t n = std::fwrite((const void*)xlate(a[1]), 1, (size_t)a[2], o->fp);
+    size_t n = std::fwrite((const void*)xlate(a[1]), 1, (size_t)U32(a, 2), o->fp);
     if (a[3]) s32(a[3], (uint32_t)n);
     if (a[4]) zero_guest(a[4], 32);
     return 1;
 }
 extern "C" uint64_t sh_SetFilePointer(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
-    if (!o || !o->fp) return 0xffffffffu;
-    int64_t dist = (int64_t)((uint64_t)U32(a, 1) | ((uint64_t)U32(a, 2) << 32));
-    int r = std::fseek(o->fp, (long)dist, (int)a[3]);
-    if (r) { set_last_error((uint32_t)win_error_from_errno(errno)); return 0xffffffffu; }
+    if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0xffffffffu; }
+    int64_t dist = a[2]
+        ? (int64_t)(((uint64_t)l32(a[2]) << 32) | (uint64_t)U32(a, 1))
+        : (int64_t)(int32_t)U32(a, 1);
+    if (std::fseek(o->fp, (long)dist, (int)U32(a, 3)) != 0) {
+        set_last_error((uint32_t)win_error_from_errno(errno));
+        return 0xffffffffu;
+    }
+    long pos = std::ftell(o->fp);
+    if (pos < 0) {
+        set_last_error((uint32_t)win_error_from_errno(errno));
+        return 0xffffffffu;
+    }
+    if (a[2]) s32(a[2], (uint32_t)((uint64_t)pos >> 32));
     set_last_error(0);
-    return (uint64_t)(uint32_t)std::ftell(o->fp);
+    return (uint64_t)(uint32_t)pos;
 }
 extern "C" uint64_t sh_SetFilePointerEx(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
-    if (!o || !o->fp) return 0;
-    if (std::fseek(o->fp, (long)(int64_t)a[1], (int)a[3])) return 0;
-    if (a[2]) s64(a[2], (uint64_t)std::ftell(o->fp));
+    if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
+    if (std::fseek(o->fp, (long)(int64_t)a[1], (int)U32(a, 3)) != 0) {
+        set_last_error((uint32_t)win_error_from_errno(errno));
+        return 0;
+    }
+    long pos = std::ftell(o->fp);
+    if (pos < 0) {
+        set_last_error((uint32_t)win_error_from_errno(errno));
+        return 0;
+    }
+    if (a[2]) s64(a[2], (uint64_t)pos);
+    set_last_error(0);
     return 1;
 }
 extern "C" uint64_t sh_GetFileSize(CPUContext&, uint64_t* a) {

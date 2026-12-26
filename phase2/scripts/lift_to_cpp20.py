@@ -186,13 +186,14 @@ class Unit:
 
 
 class CodeGen:
-    def __init__(self, blob, md, func_rvas, imports_by_iat, pdata=None, fn_by_rva=None):
+    def __init__(self, blob, md, func_rvas, imports_by_iat, pdata=None, fn_by_rva=None, qset=None):
         self.blob = blob
         self.md = md
         self.func_rvas = func_rvas
         self.imports_by_iat = imports_by_iat
         self.pdata = pdata
         self.fn_by_rva = fn_by_rva or {}
+        self.qset = qset or set()
         self.emitter = Emitter(md, blob, func_rvas, imports_by_iat, {})
         self.unsupported = collections.Counter()
         self.stats = collections.Counter()
@@ -271,16 +272,26 @@ class CodeGen:
             return [(lo, hi)]
         segs = {(lo, hi)}
         if kids:
-            segs.update(kids)
+            segs.update((b, e) for b, e in kids if b not in self.qset)
         root_begin = self.pdata.entry_root.get(lo, lo) if self.pdata else lo
         for b, e in overlaps:
-            if self.pdata.entry_root.get(b) == root_begin or (b < hi and e > lo):
+            if b in self.qset:
+                continue
+            if self.pdata.entry_root.get(b) == root_begin:
                 segs.add((b, e))
         return sorted(segs, key=lambda x: (x[0], x[1]))
 
     def _extend_fallthrough(self, unit, ranges):
         if unit.kind != "function":
             return
+        # Never extend past alignment NOPs that follow a real terminator
+        # (e.g. ret; nop dword ptr [rax]; <jump table>; <next func>).
+        if unit.insns:
+            idx = len(unit.insns) - 1
+            while idx >= 0 and unit.insns[idx].mnemonic == "nop":
+                idx -= 1
+            if idx >= 0 and is_terminator(unit.insns[idx].mnemonic):
+                return
         for _ in range(4096):
             if not unit.insns:
                 return
@@ -293,13 +304,23 @@ class CodeGen:
             if cont <= last.address or cont >= TEXT_END or cont >= len(self.blob):
                 return
             limit = min(cont + 4096, TEXT_END, len(self.blob))
+            segs = self._subtract_ranges(cont, limit, ranges)
+            # Do not jump across an excluded switch-table gap into another function.
+            if not segs or segs[0][0] != cont:
+                return
             new = []
-            for ss, ee in self._subtract_ranges(cont, limit, ranges):
+            hit_other = False
+            for ss, ee in segs:
+                if ss != cont and ss in self.func_rvas:
+                    break
                 for insn in self.md.disasm(self.blob[ss:ee], ss):
+                    if insn.address != cont and insn.address in self.func_rvas:
+                        hit_other = True
+                        break
                     new.append(insn)
                     if is_terminator(insn.mnemonic):
                         break
-                if new and is_terminator(new[-1].mnemonic):
+                if hit_other or (new and is_terminator(new[-1].mnemonic)):
                     break
             if not new:
                 return
@@ -482,6 +503,18 @@ class CodeGen:
 
     def emit_unit(self, unit):
         self.emitter.cur_labels = unit.labels
+        # Scope switch metadata to this unit so stitched/overlapping units never
+        # leak undeclared _swidx_* variables from sibling units.
+        self.emitter.switches_by_insn = unit.switch_info
+        unit_caps = {}
+        seen_cap = set()
+        for cap in unit.captures:
+            key = (cap["rva"], cap["var"], cap["expr"])
+            if key in seen_cap:
+                continue
+            seen_cap.add(key)
+            unit_caps.setdefault(cap["rva"], []).append((cap["var"], cap["expr"]))
+        self.emitter.switch_captures = unit_caps
         lines = ["void sub_%08X(CPUContext& c) {" % unit.rva]
         seen = set()
         for cap in unit.captures:
@@ -604,7 +637,7 @@ def main():
         (len(pdata.entries), len(pdata.chain_children)))
     md = Cs(CS_ARCH_X86, CS_MODE_64)
     md.detail = True
-    cg = CodeGen(blob, md, symbol_rvas, imports_by_iat, pdata, fn_by_rva)
+    cg = CodeGen(blob, md, symbol_rvas, imports_by_iat, pdata, fn_by_rva, qset)
 
     # ---- build units ----------------------------------------------------
     units_by_batch = collections.OrderedDict()
