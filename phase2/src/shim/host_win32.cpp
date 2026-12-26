@@ -317,6 +317,23 @@ extern "C" uint64_t sh_FlushViewOfFile(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_FlushViewOfFile(CPUContext&, uint64_t*);
 
 // ------------------------------------------------------------- find files
+static bool glob_match_ci(const std::string& pat, const std::string& name) {
+    size_t pi = 0, ni = 0, star = std::string::npos, match = 0;
+    while (ni < name.size()) {
+        if (pi < pat.size() && (pat[pi] == '?' ||
+            std::tolower((unsigned char)pat[pi]) == std::tolower((unsigned char)name[ni]))) {
+            ++pi; ++ni;
+        } else if (pi < pat.size() && pat[pi] == '*') {
+            star = pi++; match = ni;
+        } else if (star != std::string::npos) {
+            pi = star + 1; ni = ++match;
+        } else {
+            return false;
+        }
+    }
+    while (pi < pat.size() && pat[pi] == '*') ++pi;
+    return pi == pat.size();
+}
 static void fill_find_data(uint64_t dst, const std::string& name, bool wide) {
     if (!dst) return;
     zero_guest(dst, wide ? 592 : 320);
@@ -333,23 +350,50 @@ static uint64_t find_first(uint64_t pattern, uint64_t data, bool wide, bool ex) 
     std::replace(p.begin(), p.end(), '\\', '/');
     std::string dir = ".", pat = p;
     size_t slash = p.find_last_of('/');
-    if (slash != std::string::npos) { dir = p.substr(0, slash); if (dir.empty()) dir = "/"; pat = p.substr(slash + 1); }
+    if (slash != std::string::npos) {
+        dir = p.substr(0, slash);
+        if (dir.empty()) dir = "/";
+        pat = p.substr(slash + 1);
+    }
+    const char* root_c = asset_root();
+    std::string root = (root_c && *root_c) ? std::string(root_c) : std::string();
+    if (!root.empty() && !dir.empty() && dir[0] != '/' && dir.find(':') == std::string::npos) {
+        if (dir == ".") {
+            std::string lo = pat;
+            for (char& ch : lo) ch = (char)std::tolower((unsigned char)ch);
+            if (lo.size() >= 6 && lo.substr(lo.size() - 6) == ".forge") dir = root + "forge";
+            else if (lo.size() >= 4 && (lo.substr(lo.size() - 4) == ".bik" || lo.substr(lo.size() - 4) == ".bk2" || lo.substr(lo.size() - 4) == ".mp4")) dir = root + "videos";
+            else dir = root;
+        } else {
+            if (dir.rfind("./", 0) == 0) dir = dir.substr(2);
+            dir = root + dir;
+        }
+    }
     DIR* d = opendir(dir.c_str());
-    if (!d) { set_last_error(kErrorPathNotFound); return kInvalidHandleValue; }
+    if (!d) {
+        if (is_asset_log_path(p) || is_asset_log_path(dir)) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "FindFirstFile miss raw='%s' dir='%s' pat='%s' errno=%d",
+                                p.c_str(), dir.c_str(), pat.c_str(), errno);
+        }
+        set_last_error(kErrorPathNotFound);
+        return kInvalidHandleValue;
+    }
     HObj* o = new HObj(); o->kind = HK_FIND;
     struct dirent* e;
     while ((e = readdir(d))) {
         std::string n = e->d_name;
         if (n == "." || n == "..") continue;
-        if (!pat.empty() && pat != "*.*" && pat != "*") {
-            // Prefix match up to the first wildcard.
-            size_t w = pat.find_first_of("*?");
-            std::string pre = w == std::string::npos ? pat : pat.substr(0, w);
-            if (n.compare(0, pre.size(), pre) != 0) continue;
-        }
+        if (!pat.empty() && pat != "*.*" && pat != "*" && !glob_match_ci(pat, n)) continue;
         o->names.push_back(n);
     }
     closedir(d);
+    std::sort(o->names.begin(), o->names.end());
+    if (is_asset_log_path(p) || is_asset_log_path(dir)) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "FindFirstFile dir='%s' pat='%s' count=%zu",
+                            dir.c_str(), pat.c_str(), o->names.size());
+    }
     uint64_t h = handle_new(o);
     if (o->names.empty()) {
         handle_close(h); set_last_error(kErrorFileNotFound); return kInvalidHandleValue;
@@ -360,8 +404,8 @@ static uint64_t find_first(uint64_t pattern, uint64_t data, bool wide, bool ex) 
 }
 extern "C" uint64_t sh_FindFirstFileA(CPUContext&, uint64_t* a) { return find_first(a[0], a[1], false, false); }
 extern "C" uint64_t sh_FindFirstFileW(CPUContext&, uint64_t* a) { return find_first(a[0], a[1], true, false); }
-extern "C" uint64_t sh_FindFirstFileExA(CPUContext&, uint64_t* a) { return find_first(a[0], a[1], false, true); }
-extern "C" uint64_t sh_FindFirstFileExW(CPUContext&, uint64_t* a) { return find_first(a[0], a[1], true, true); }
+extern "C" uint64_t sh_FindFirstFileExA(CPUContext&, uint64_t* a) { return find_first(a[0], a[2], false, true); }
+extern "C" uint64_t sh_FindFirstFileExW(CPUContext&, uint64_t* a) { return find_first(a[0], a[2], true, true); }
 static uint64_t find_next(uint64_t h, uint64_t data, bool wide) {
     HObj* o = handle_get(h);
     if (!o || o->cursor >= o->names.size()) { set_last_error(kErrorFileNotFound); return 0; }
