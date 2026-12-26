@@ -18069,10 +18069,11 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
     bool p66 = false, pf2 = false, pf3 = false, lock = false, pgs = false;
     uint8_t rex = 0;
     bool has_rex = false;
-    while (i < avail && i < 6) {
+    while (i < avail && i < 10) {
         uint8_t b = p[i];
         if (b == 0x66) { p66 = true; ++i; }
         else if (b == 0x65) { pgs = true; ++i; }
+        else if (b == 0x2E || b == 0x3E || b == 0x26 || b == 0x36) { ++i; }
         else if (b == 0xF2) { pf2 = true; ++i; }
         else if (b == 0xF3) { pf3 = true; ++i; }
         else if (b == 0xF0) { lock = true; ++i; }
