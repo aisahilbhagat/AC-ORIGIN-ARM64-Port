@@ -18743,14 +18743,104 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
-        if (op2 == 0x54 || op2 == 0x57) {
+        if (op2 == 0x54 || op2 == 0x55 || op2 == 0x56 || op2 == 0x57) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
             uint32_t total = i + m.len;
             if (commit) {
                 __m128i src = m.is_reg ? c.xmm[m.rm].i : ldq(resolve_ea(m, i, total));
-                c.xmm[m.reg].i = (op2 == 0x54) ? _mm_and_si128(c.xmm[m.reg].i, src)
-                                               : _mm_xor_si128(c.xmm[m.reg].i, src);
+                if (op2 == 0x54)      c.xmm[m.reg].i = _mm_and_si128(c.xmm[m.reg].i, src);
+                else if (op2 == 0x55) c.xmm[m.reg].i = _mm_andnot_si128(c.xmm[m.reg].i, src);
+                else if (op2 == 0x56) c.xmm[m.reg].i = _mm_or_si128(c.xmm[m.reg].i, src);
+                else                  c.xmm[m.reg].i = _mm_xor_si128(c.xmm[m.reg].i, src);
+            }
+            return fin(total, 0);
+        }
+        if (!pf3 && !pf2 && !p66 &&
+            (op2 == 0x58 || op2 == 0x59 || op2 == 0x5C || op2 == 0x5D || op2 == 0x5E || op2 == 0x5F)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                for (int k = 0; k < 4; ++k) {
+                    float a, b;
+                    std::memcpy(&a, &c.xmm[m.reg].u32[k], 4);
+                    std::memcpy(&b, &src.u32[k], 4);
+                    float r = (op2 == 0x58) ? (a + b)
+                            : (op2 == 0x59) ? (a * b)
+                            : (op2 == 0x5C) ? (a - b)
+                            : (op2 == 0x5D) ? (a < b ? a : b)
+                            : (op2 == 0x5E) ? (a / b)
+                                            : (a > b ? a : b);
+                    std::memcpy(&c.xmm[m.reg].u32[k], &r, 4);
+                }
+            }
+            return fin(total, 0);
+        }
+        if (!pf3 && !pf2 && !p66 && op2 == 0xC2) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            if (avail - i - m.len < 1) return false;
+            uint8_t pred = p[i + m.len] & 7u;
+            uint32_t total = i + m.len + 1;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                for (int k = 0; k < 4; ++k) {
+                    float a, b;
+                    std::memcpy(&a, &c.xmm[m.reg].u32[k], 4);
+                    std::memcpy(&b, &src.u32[k], 4);
+                    bool u = std::isnan(a) || std::isnan(b);
+                    bool res = false;
+                    switch (pred) {
+                        case 0: res = !u && (a == b); break;
+                        case 1: res = !u && (a < b); break;
+                        case 2: res = !u && (a <= b); break;
+                        case 3: res = u; break;
+                        case 4: res = u || (a != b); break;
+                        case 5: res = u || !(a < b); break;
+                        case 6: res = u || !(a <= b); break;
+                        case 7: res = !u; break;
+                    }
+                    c.xmm[m.reg].u32[k] = res ? 0xFFFFFFFFu : 0u;
+                }
+            }
+            return fin(total, 1);
+        }
+        if (!pf3 && !pf2 && !p66 && op2 == 0x50) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || !m.is_reg) return false;
+            if (reject_rsp_wr(m.reg, 4)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                uint32_t mask = 0u;
+                for (int k = 0; k < 4; ++k)
+                    mask |= ((c.xmm[m.rm].u32[k] >> 31) & 1u) << k;
+                leaf_gpr_wr(c, m.reg, mask, 4, has_rex);
+            }
+            return fin(total, 0);
+        }
+        if (!pf3 && !pf2 && !p66 && (op2 == 0x2E || op2 == 0x2F)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                float a, b;
+                std::memcpy(&a, &c.xmm[m.reg].u32[0], 4);
+                uint32_t bu = m.is_reg ? c.xmm[m.rm].u32[0] : l32(resolve_ea(m, i, total));
+                std::memcpy(&b, &bu, 4);
+                c.flags.of = 0; c.flags.sf = 0; c.flags.af = 0;
+                if (std::isnan(a) || std::isnan(b)) {
+                    c.flags.zf = 1; c.flags.pf = 1; c.flags.cf = 1;
+                } else if (a > b) {
+                    c.flags.zf = 0; c.flags.pf = 0; c.flags.cf = 0;
+                } else if (a < b) {
+                    c.flags.zf = 0; c.flags.pf = 0; c.flags.cf = 1;
+                } else {
+                    c.flags.zf = 1; c.flags.pf = 0; c.flags.cf = 0;
+                }
             }
             return fin(total, 0);
         }
