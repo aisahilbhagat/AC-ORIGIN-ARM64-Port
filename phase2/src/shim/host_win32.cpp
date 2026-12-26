@@ -36,10 +36,13 @@ extern "C" {
     bool forge_async_read(int fd, uint64_t guest_buffer, uint64_t offset, uint32_t length,
                           std::function<void(int)> callback, int* out_bytes);
     void forge_io_shutdown();
-    size_t OodleLZ_Decompress(const void* src_buf, size_t src_len,
-                              void* dst_buf, size_t dst_len,
-                              int compressor, int level, int thread_phase, void* dst_base, size_t dst_base_size,
-                              void* cb, void* cb_ctx, void* scratch, size_t scratch_size);
+    size_t OodleLZ_Decompress(const void* compBuf, size_t compBufSize,
+                              void* rawBuf, size_t rawLen,
+                              int fuzzSafe, int checkCRC, int verbosity,
+                              void* decBufBase, size_t decBufSize,
+                              void* fpCallback, void* callbackUserData,
+                              void* decoderMemory, size_t decoderMemorySize,
+                              int threadPhase);
     void* OodleLZDecoder_Create(int compressor, int max_window_size);
     int OodleLZDecoder_DecodeSome(void* decoder, const void* src_buf, size_t src_len,
                                   void* dst_buf, size_t dst_len,
@@ -1252,26 +1255,35 @@ extern "C" uint64_t sh_Tobii_UpdateInfiniteScreenSettings(CPUContext&, uint64_t*
 extern "C" uint64_t sh_Tobii_GetNewHeadPoses(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], 0); return 0; }
 extern "C" uint64_t sh_Tobii_Ctor(CPUContext&, uint64_t*) { return 0; }
 
-// Oodle: Phase 3 - Clean-room decompression (Kraken/Mermaid/Selkie/Leviathan)
-extern "C" uint64_t sh_OodleLZ_Decompress(CPUContext&, uint64_t* a) {
-    // args: src_buf, src_len, dst_buf, dst_len, compressor, level, thread_phase, dst_base, dst_base_size, cb, cb_ctx, scratch, scratch_size
-    const void* src_buf = (void*)xlate(a[0]);
-    size_t src_len = (size_t)a[1];
-    void* dst_buf = (void*)xlate(a[2]);
-    size_t dst_len = (size_t)a[3];
-    int compressor = (int)a[4];
-    int level = (int)a[5];
-    int thread_phase = (int)a[6];
-    void* dst_base = (void*)xlate(a[7]);
-    size_t dst_base_size = (size_t)a[8];
-    void* cb = (void*)xlate(a[9]);
-    void* cb_ctx = (void*)xlate(a[10]);
-    void* scratch = (void*)xlate(a[11]);
-    size_t scratch_size = (size_t)a[12];
+// Oodle: Phase 3 - Real decoder (zao/ooz + LZB16) with exact 14-arg Win64 ABI.
+// NOTE: acimp_0036 only marshals a[0..7] (rcx, rdx, r8, r9, [rsp+0x28..0x40]);
+// read args 9..14 directly from the guest stack (c.rsp + 0x48..0x70).
+extern "C" uint64_t sh_OodleLZ_Decompress(CPUContext& c, uint64_t* a) {
+    const void* compBuf = a[0] ? (const void*)xlate(a[0]) : nullptr;
+    size_t compBufSize = (size_t)a[1];
+    void* rawBuf = a[2] ? (void*)xlate(a[2]) : nullptr;
+    size_t rawLen = (size_t)a[3];
+    int fuzzSafe = (int)(uint32_t)a[4];
+    int checkCRC = (int)(uint32_t)a[5];
+    int verbosity = (int)(uint32_t)a[6];
+    void* decBufBase = a[7] ? (void*)xlate(a[7]) : nullptr;
+    size_t decBufSize = (size_t)l64(c.rsp + 0x48ull);
+    const uint64_t cb_guest = l64(c.rsp + 0x50ull);
+    const uint64_t cb_ctx_guest = l64(c.rsp + 0x58ull);
+    const uint64_t mem_guest = l64(c.rsp + 0x60ull);
+    size_t decoderMemorySize = (size_t)l64(c.rsp + 0x68ull);
+    int threadPhase = (int)l32(c.rsp + 0x70ull);
 
-    return OodleLZ_Decompress(src_buf, src_len, dst_buf, dst_len,
-                              compressor, level, thread_phase, dst_base, dst_base_size,
-                              cb, cb_ctx, scratch, scratch_size);
+    void* fpCallback = cb_guest ? (void*)xlate(cb_guest) : nullptr;
+    void* callbackUserData = cb_ctx_guest ? (void*)xlate(cb_ctx_guest) : nullptr;
+    void* decoderMemory = mem_guest ? (void*)xlate(mem_guest) : nullptr;
+
+    return OodleLZ_Decompress(compBuf, compBufSize, rawBuf, rawLen,
+                              fuzzSafe, checkCRC, verbosity,
+                              decBufBase, decBufSize,
+                              fpCallback, callbackUserData,
+                              decoderMemory, decoderMemorySize,
+                              threadPhase);
 }
 extern "C" uint64_t sh_OodleLZ_Compress(CPUContext&, uint64_t*) { return 0; } // Not implemented for decompression-only port
 extern "C" uint64_t sh_OodleLZ_GetCompressedBufferSizeNeeded(CPUContext&, uint64_t* a) { return a[1] * 2; }

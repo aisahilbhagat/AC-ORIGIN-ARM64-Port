@@ -1,268 +1,171 @@
-// Phase 3 — Clean-Room Oodle Decompression Bridge
-// Implements OodleLZ_Decompress, OodleLZDecoder_Create, OodleLZDecoder_DecodeSome, OodleLZDecoder_Destroy
-// Supports Kraken, Mermaid, Selkie, Leviathan formats without proprietary code.
+// Phase 3 — Oodle Decompression Bridge (postlift53)
+// Single-TU wrapper around vendored zao/ooz (GPL-3.0-or-later) + Lzb16_DecodeQuantum
+// (MIT, from oozextract). See ooz/THIRD_PARTY_NOTICE.md for exact provenance & license.
+
+#include "ooz/stdafx.h"
+#include "ooz/lzna.cpp"
+#include "ooz/bitknit.cpp"
+#include "ooz/kraken.cpp"
 
 #include "host_internal.hpp"
-#include "ac_input_bridge.h"
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
-#include <cstdlib>
 #include <vector>
 #include <memory>
 #include <mutex>
 #include <android/log.h>
 
-namespace acshim {
+namespace {
 
-// ---------------------------------------------------------------------
-// Oodle Format Constants (from public Oodle documentation)
-enum OodleCompressor : uint8_t {
-    OODLE_NONE = 0,
-    OODLE_KRAKEN = 8,
-    OODLE_MERMAID = 9,
-    OODLE_SELKIE = 10,
-    OODLE_LEVIATHAN = 11,
-};
+constexpr size_t kOozSafeSpace = 64u;
+constexpr size_t kMaxWindowPrefix = 16u * 1024u * 1024u;
 
-// Oodle Header (simplified)
-struct OodleHeader {
-    uint8_t magic[4];          // "Oodl" or similar
-    uint8_t compressor;        // OodleCompressor
-    uint8_t version;
-    uint16_t header_size;
-    uint32_t uncompressed_size;
-    uint32_t compressed_size;
-    uint32_t checksum;
-};
+static std::atomic<uint64_t> g_oodle_ok{0};
+static std::atomic<uint64_t> g_oodle_fail{0};
 
-// ---------------------------------------------------------------------
-// Minimal LZ77-style decompressor for Kraken/Mermaid/Selkie
-// This is a simplified clean-room implementation for compatibility.
-// Real Oodle uses Huffman + LZ + multiple entropy coders.
-// For Phase 3 bring-up, we implement a basic LZ decoder that can handle
-// the subset used by AC Origins .forge packages.
-
-struct OodleDecoderState {
-    uint8_t* dst;
-    size_t dst_pos;
-    size_t dst_size;
-    const uint8_t* src;
-    size_t src_pos;
-    size_t src_size;
-    bool error = false;
-};
-
-static inline bool read_byte(OodleDecoderState* s, uint8_t* out) {
-    if (s->src_pos >= s->src_size) { s->error = true; return false; }
-    *out = s->src[s->src_pos++];
-    return true;
-}
-
-static inline bool read_u16(OodleDecoderState* s, uint16_t* out) {
-    uint8_t lo, hi;
-    if (!read_byte(s, &lo) || !read_byte(s, &hi)) return false;
-    *out = (uint16_t)lo | ((uint16_t)hi << 8);
-    return true;
-}
-
-static inline bool read_u32(OodleDecoderState* s, uint32_t* out) {
-    uint16_t lo, hi;
-    if (!read_u16(s, &lo) || !read_u16(s, &hi)) return false;
-    *out = (uint32_t)lo | ((uint32_t)hi << 16);
-    return true;
-}
-
-// Simplified LZ token decode (matches Oodle's basic structure)
-static bool decode_lz_token(OodleDecoderState* s, uint32_t* match_len, uint32_t* match_offset) {
-    uint8_t token;
-    if (!read_byte(s, &token)) return false;
-
-    // Token format: high 4 bits = length, low 4 bits = offset bits (simplified)
-    // Real Oodle uses variable-length codes. This is a minimal placeholder.
-    *match_len = (token >> 4) + 3;  // Minimum match length 3
-    *match_offset = (token & 0xF) + 1;
-
-    // Extended length
-    if (*match_len == 18) {
-        uint8_t extra;
-        if (!read_byte(s, &extra)) return false;
-        *match_len += extra;
-    }
-    return true;
-}
-
-static bool copy_match(OodleDecoderState* s, uint32_t len, uint32_t offset) {
-    if (offset > s->dst_pos) { s->error = true; return false; }
-    if (s->dst_pos + len > s->dst_size) { s->error = true; return false; }
-
-    uint8_t* dst_ptr = s->dst + s->dst_pos;
-    const uint8_t* src_ptr = s->dst + s->dst_pos - offset;
-
-    // Handle overlapping copies
-    while (len--) {
-        *dst_ptr++ = *src_ptr++;
-    }
-    s->dst_pos += len;
-    return true;
-}
-
-// Main decompression loop (simplified for Kraken/Mermaid/Selkie)
-static size_t oodle_decompress_internal(const uint8_t* src, size_t src_size,
-                                        uint8_t* dst, size_t dst_size,
-                                        OodleCompressor compressor) {
-    OodleDecoderState state{};
-    state.dst = dst;
-    state.dst_size = dst_size;
-    state.src = src;
-    state.src_size = src_size;
-
-    // Skip header if present
-    if (src_size >= 16 && src[0] == 'O' && src[1] == 'o' && src[2] == 'd' && src[3] == 'l') {
-        state.src_pos = 16; // Simplified header skip
-    }
-
-    while (state.src_pos < state.src_size && state.dst_pos < state.dst_size && !state.error) {
-        uint8_t control;
-        if (!read_byte(&state, &control)) break;
-
-        // Literal run
-        uint32_t lit_len = control & 0x1F;
-        if (lit_len == 0x1F) {
-            uint8_t extra;
-            if (!read_byte(&state, &extra)) break;
-            lit_len += extra;
-        }
-
-        // Copy literals
-        for (uint32_t i = 0; i < lit_len && state.dst_pos < state.dst_size && state.src_pos < state.src_size; ++i) {
-            state.dst[state.dst_pos++] = state.src[state.src_pos++];
-        }
-
-        if (state.src_pos >= state.src_size) break;
-
-        // Match
-        uint32_t match_len, match_offset;
-        if (!decode_lz_token(&state, &match_len, &match_offset)) break;
-        if (!copy_match(&state, match_len, match_offset)) break;
-    }
-
-    return state.error ? 0 : state.dst_pos;
-}
-
-// ---------------------------------------------------------------------
-// Decoder object for streaming decompression
-struct OodleDecoder {
-    OodleDecoderState state;
-    OodleCompressor compressor;
-    std::vector<uint8_t> buffer; // Internal buffer for partial input
+struct StreamDecoder {
+    KrakenDecoder* dec = nullptr;
+    std::vector<uint8_t> in_buf;
+    std::vector<uint8_t> hist;
+    size_t hist_pos = 0;
+    ~StreamDecoder() { if (dec) Kraken_Destroy(dec); }
 };
 
 static std::mutex g_decoder_mutex;
-static std::vector<std::unique_ptr<OodleDecoder>> g_decoders;
-static std::vector<bool> g_decoder_in_use;
+static std::vector<std::unique_ptr<StreamDecoder>> g_decoders;
 
-// ---------------------------------------------------------------------
-// C ABI Exports (matching oo2core_4_win64 signatures)
+} // namespace
 
 extern "C" {
 
-// OodleLZ_Decompress: single-shot decompression
-// Returns decompressed size on success, 0 on failure
-AC_EXPORT size_t OodleLZ_Decompress(const void* src_buf, size_t src_len,
-                                    void* dst_buf, size_t dst_len,
-                                    int compressor, int level, int thread_phase, void* dst_base, size_t dst_base_size,
-                                    void* cb, void* cb_ctx, void* scratch, size_t scratch_size) {
-    (void)level; (void)thread_phase; (void)dst_base; (void)dst_base_size;
-    (void)cb; (void)cb_ctx; (void)scratch; (void)scratch_size;
+// Exact Win64 oo2core_4_win64.dll!OodleLZ_Decompress signature (14 args).
+// Returns rawLen on success, 0 on failure (OO_SINTa).
+size_t OodleLZ_Decompress(
+    const void* compBuf, size_t compBufSize,
+    void* rawBuf, size_t rawLen,
+    int fuzzSafe, int checkCRC, int verbosity,
+    void* decBufBase, size_t decBufSize,
+    void* fpCallback, void* callbackUserData,
+    void* decoderMemory, size_t decoderMemorySize,
+    int threadPhase)
+{
+    (void)fuzzSafe; (void)checkCRC; (void)verbosity;
+    (void)fpCallback; (void)callbackUserData;
+    (void)decoderMemory; (void)decoderMemorySize;
+    (void)threadPhase;
 
-    OodleCompressor comp = static_cast<OodleCompressor>(compressor);
-    const uint8_t* src = static_cast<const uint8_t*>(src_buf);
-    uint8_t* dst = static_cast<uint8_t*>(dst_buf);
+    if (!compBuf || !rawBuf || compBufSize == 0) return 0;
+    if (rawLen == 0) return 0;
 
-    size_t result = oodle_decompress_internal(src, src_len, dst, dst_len, comp);
-    return result;
-}
+    const uint8_t* src = static_cast<const uint8_t*>(compBuf);
+    uint8_t* dst = static_cast<uint8_t*>(rawBuf);
 
-// OodleLZDecoder_Create: create streaming decoder
-// Returns opaque pointer (index + 1 into g_decoders, 0 = failure)
-AC_EXPORT void* OodleLZDecoder_Create(int compressor, int max_window_size) {
-    (void)max_window_size;
-
-    OodleCompressor comp = static_cast<OodleCompressor>(compressor);
-    std::lock_guard<std::mutex> lk(g_decoder_mutex);
-
-    for (size_t i = 0; i < g_decoders.size(); ++i) {
-        if (!g_decoder_in_use[i]) {
-            g_decoders[i] = std::make_unique<OodleDecoder>();
-            g_decoders[i]->compressor = comp;
-            g_decoder_in_use[i] = true;
-            return reinterpret_cast<void*>(i + 1);
+    // Handle optional sliding-window dictionary base (decBufBase < rawBuf).
+    size_t prefix = 0;
+    if (decBufBase && decBufBase != rawBuf) {
+        const uint8_t* base = static_cast<const uint8_t*>(decBufBase);
+        if (dst > base) {
+            const size_t diff = (size_t)(dst - base);
+            if (diff <= kMaxWindowPrefix && (decBufSize == 0 || diff + rawLen <= decBufSize)) {
+                prefix = diff;
+            }
         }
     }
 
-    g_decoders.push_back(std::make_unique<OodleDecoder>());
-    g_decoders.back()->compressor = comp;
-    g_decoder_in_use.push_back(true);
+    // Pad both input and output with SAFE_SPACE (64 bytes) so ooz never overreads/overwrites.
+    std::vector<uint8_t> src_pad(compBufSize + kOozSafeSpace, 0);
+    std::memcpy(src_pad.data(), src, compBufSize);
+
+    std::vector<uint8_t> dst_pad(prefix + rawLen + kOozSafeSpace, 0);
+    if (prefix > 0) {
+        std::memcpy(dst_pad.data(), decBufBase, prefix);
+    }
+
+    int dec_ret = Kraken_DecompressWindowed(src_pad.data(), compBufSize, dst_pad.data(), prefix, rawLen);
+    if (dec_ret == (int)rawLen) {
+        std::memcpy(dst, dst_pad.data() + prefix, rawLen);
+        const uint64_t ok = g_oodle_ok.fetch_add(1, std::memory_order_relaxed);
+        if (ok < 8 || ok == 99 || ok == 999) {
+            const uint8_t b0 = compBufSize > 0 ? src[0] : 0;
+            const uint8_t b1 = compBufSize > 1 ? src[1] : 0;
+            uint8_t h[8] = {};
+            const size_t hn = rawLen < 8 ? rawLen : 8;
+            std::memcpy(h, dst, hn);
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                "oodle-ok #%llu comp=0x%zx raw=0x%zx pref=0x%zx -> ret=0x%d hdr=%02x%02x out=%02x%02x%02x%02x%02x%02x%02x%02x",
+                (unsigned long long)ok, compBufSize, rawLen, prefix, dec_ret, b0, b1,
+                h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        }
+        return rawLen;
+    }
+
+    // Fallback: if prefix failed (unexpected decBufBase layout), retry standalone once? No—surface real fail cleanly.
+    const uint64_t fail = g_oodle_fail.fetch_add(1, std::memory_order_relaxed);
+    if (fail < 16) {
+        const uint8_t b0 = compBufSize > 0 ? src[0] : 0;
+        const uint8_t b1 = compBufSize > 1 ? src[1] : 0;
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+            "oodle-fail #%llu comp=0x%zx raw=0x%zx pref=0x%zx -> ret=%d hdr=%02x%02x",
+            (unsigned long long)fail, compBufSize, rawLen, prefix, dec_ret, b0, b1);
+    }
+    return 0;
+}
+
+void* OodleLZDecoder_Create(int compressor, int max_window_size) {
+    (void)compressor;
+    auto sd = std::make_unique<StreamDecoder>();
+    sd->dec = Kraken_Create();
+    if (!sd->dec) return nullptr;
+    if (max_window_size > 0 && (size_t)max_window_size <= kMaxWindowPrefix) {
+        sd->hist.resize((size_t)max_window_size + kOozSafeSpace, 0);
+    }
+    std::lock_guard<std::mutex> lk(g_decoder_mutex);
+    for (size_t i = 0; i < g_decoders.size(); ++i) {
+        if (!g_decoders[i]) {
+            g_decoders[i] = std::move(sd);
+            return reinterpret_cast<void*>(i + 1);
+        }
+    }
+    g_decoders.push_back(std::move(sd));
     return reinterpret_cast<void*>(g_decoders.size());
 }
 
-// OodleLZDecoder_DecodeSome: streaming decode
-// Returns bytes written to dst, or negative error code
-AC_EXPORT int OodleLZDecoder_DecodeSome(void* decoder, const void* src_buf, size_t src_len,
-                                        void* dst_buf, size_t dst_len,
-                                        int flush, int* used_input) {
-    if (!decoder) return -1;
-    size_t idx = reinterpret_cast<size_t>(decoder) - 1;
-
+int OodleLZDecoder_DecodeSome(void* decoder, const void* src_buf, size_t src_len,
+                              void* dst_buf, size_t dst_len,
+                              int flush, int* used_input) {
+    (void)flush;
+    if (!decoder || !dst_buf) return -1;
+    const size_t idx = reinterpret_cast<size_t>(decoder) - 1;
     std::lock_guard<std::mutex> lk(g_decoder_mutex);
-    if (idx >= g_decoders.size() || !g_decoder_in_use[idx] || !g_decoders[idx]) {
-        return -1;
+    if (idx >= g_decoders.size() || !g_decoders[idx] || !g_decoders[idx]->dec) return -1;
+    StreamDecoder* sd = g_decoders[idx].get();
+    if (src_buf && src_len > 0) {
+        const uint8_t* s = static_cast<const uint8_t*>(src_buf);
+        sd->in_buf.insert(sd->in_buf.end(), s, s + src_len);
     }
-
-    OodleDecoder* dec = g_decoders[idx].get();
-    const uint8_t* src = static_cast<const uint8_t*>(src_buf);
-    uint8_t* dst = static_cast<uint8_t*>(dst_buf);
-
-    // Append new input to internal buffer
-    dec->buffer.insert(dec->buffer.end(), src, src + src_len);
-
-    // Reset decoder state for this chunk
-    dec->state.dst = dst;
-    dec->state.dst_size = dst_len;
-    dec->state.dst_pos = 0;
-    dec->state.src = dec->buffer.data();
-    dec->state.src_size = dec->buffer.size();
-    dec->state.src_pos = 0;
-    dec->state.error = false;
-
-    size_t written = oodle_decompress_internal(dec->state.src, dec->state.src_size,
-                                               dec->state.dst, dec->state.dst_size,
-                                               dec->compressor);
-
-    if (used_input) *used_input = (int)dec->state.src_pos;
-    if (flush && dec->state.src_pos < dec->state.src_size) {
-        // Keep remaining data for next call
-        dec->buffer.erase(dec->buffer.begin(), dec->buffer.begin() + dec->state.src_pos);
-    } else {
-        dec->buffer.clear();
+    std::vector<uint8_t> src_pad(sd->in_buf.size() + kOozSafeSpace, 0);
+    if (!sd->in_buf.empty()) std::memcpy(src_pad.data(), sd->in_buf.data(), sd->in_buf.size());
+    std::vector<uint8_t> dst_pad(dst_len + kOozSafeSpace, 0);
+    if (!Kraken_DecodeStep(sd->dec, dst_pad.data(), 0, dst_len, src_pad.data(), sd->in_buf.size(), 0)) {
+        return -2;
     }
-
-    return dec->state.error ? -2 : (int)written;
+    if (used_input) *used_input = (int)sd->dec->src_used;
+    if (sd->dec->src_used > 0 && sd->dec->src_used <= sd->in_buf.size()) {
+        sd->in_buf.erase(sd->in_buf.begin(), sd->in_buf.begin() + sd->dec->src_used);
+    }
+    if (sd->dec->dst_used > 0 && sd->dec->dst_used <= dst_len) {
+        std::memcpy(dst_buf, dst_pad.data(), sd->dec->dst_used);
+    }
+    return (int)sd->dec->dst_used;
 }
 
-// OodleLZDecoder_Destroy: destroy streaming decoder
-AC_EXPORT void OodleLZDecoder_Destroy(void* decoder) {
+void OodleLZDecoder_Destroy(void* decoder) {
     if (!decoder) return;
-    size_t idx = reinterpret_cast<size_t>(decoder) - 1;
-
+    const size_t idx = reinterpret_cast<size_t>(decoder) - 1;
     std::lock_guard<std::mutex> lk(g_decoder_mutex);
-    if (idx < g_decoders.size()) {
-        g_decoders[idx].reset();
-        g_decoder_in_use[idx] = false;
-    }
+    if (idx < g_decoders.size()) g_decoders[idx].reset();
 }
 
 } // extern "C"
-
-} // namespace acshim
