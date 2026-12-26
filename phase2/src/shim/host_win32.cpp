@@ -248,16 +248,43 @@ extern "C" uint64_t sh_CopyFileW(CPUContext&, uint64_t* a) {
     char buf[65536]; size_t n; while ((n = std::fread(buf, 1, sizeof buf, fi)) > 0) std::fwrite(buf, 1, n, fo);
     std::fclose(fi); std::fclose(fo); return 1;
 }
-extern "C" uint64_t sh_GetFileAttributesA(CPUContext&, uint64_t* a) {
-    struct stat st; if (stat(path_of(a[0], false).c_str(), &st)) return 0xffffffffu;
+static uint64_t get_file_attrs(uint64_t p, bool wide) {
+    std::string raw = path_of(p, wide);
+    std::string path = resolve_asset_path(raw);
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) {
+        if (is_asset_log_path(raw) || is_asset_log_path(path)) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "GetFileAttributes miss raw='%s' resolved='%s' errno=%d",
+                                raw.c_str(), path.c_str(), errno);
+        }
+        set_last_error((uint32_t)win_error_from_errno(errno));
+        return 0xffffffffu;
+    }
+    set_last_error(0);
     return (st.st_mode & S_IFDIR) ? 0x10u : 0x80u;
 }
-extern "C" uint64_t sh_GetFileAttributesW(CPUContext&, uint64_t* a) {
-    struct stat st; if (stat(path_of(a[0], true).c_str(), &st)) return 0xffffffffu;
-    return (st.st_mode & S_IFDIR) ? 0x10u : 0x80u;
-}
+extern "C" uint64_t sh_GetFileAttributesA(CPUContext&, uint64_t* a) { return get_file_attrs(a[0], false); }
+extern "C" uint64_t sh_GetFileAttributesW(CPUContext&, uint64_t* a) { return get_file_attrs(a[0], true); }
 extern "C" uint64_t sh_SetFileAttributesW(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_GetFileAttributesExW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetFileAttributesExW(CPUContext&, uint64_t* a) {
+    std::string raw = path_of(a[0], true);
+    std::string path = resolve_asset_path(raw);
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) {
+        set_last_error((uint32_t)win_error_from_errno(errno));
+        return 0;
+    }
+    if (a[2]) {
+        zero_guest(a[2], 36);
+        s32(a[2], (st.st_mode & S_IFDIR) ? 0x10u : 0x80u);
+        uint64_t sz = (uint64_t)st.st_size;
+        s32(a[2] + 28, (uint32_t)(sz >> 32));
+        s32(a[2] + 32, (uint32_t)sz);
+    }
+    set_last_error(0);
+    return 1;
+}
 extern "C" uint64_t sh_GetFileTime(CPUContext&, uint64_t* a) {
     if (a[1]) s64(a[1], 0); if (a[2]) s64(a[2], 0); if (a[3]) s64(a[3], 0); return 1;
 }
