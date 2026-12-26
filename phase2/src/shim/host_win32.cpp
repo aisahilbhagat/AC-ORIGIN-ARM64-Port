@@ -12,6 +12,8 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <cerrno>
+#include <cctype>
+#include <android/log.h>
 #include <algorithm>
 #include <random>
 #include <string>
@@ -112,9 +114,17 @@ static std::string resolve_asset_path(const std::string& path) {
 
 // ------------------------------------------------------------------ files
 extern "C" uint64_t sh_CreateFileA(CPUContext&, uint64_t* a) { return acshim::create_file(a, false); }
+static bool is_asset_log_path(const std::string& p) {
+    std::string lo = p;
+    for (char& ch : lo) ch = (char)std::tolower((unsigned char)ch);
+    static const char* kTerms[] = {".forge", ".pck", ".bin", ".lang", ".bk2", ".bik", ".mp4", "forge/", "data/", "sound", "video"};
+    for (const char* t : kTerms) if (lo.find(t) != std::string::npos) return true;
+    return false;
+}
+
 uint64_t create_file(uint64_t* a, bool wide) {
-    std::string path = path_of(a[0], wide);
-    path = resolve_asset_path(path);
+    std::string raw = path_of(a[0], wide);
+    std::string path = resolve_asset_path(raw);
     uint32_t access = U32(a, 1), disp = U32(a, 4);
     bool want_write = (access & 0x40000000u) != 0;
     const char* mode = "rb";
@@ -128,7 +138,16 @@ uint64_t create_file(uint64_t* a, bool wide) {
     }
     FILE* f = std::fopen(path.c_str(), mode);
     if (!f && want_write && (disp == 4 || disp == 3)) f = std::fopen(path.c_str(), "w+b");
-    if (!f) { set_last_error((uint32_t)win_error_from_errno(errno)); return kInvalidHandleValue; }
+    if (!f) {
+        int err = errno;
+        if (is_asset_log_path(raw) || is_asset_log_path(path)) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "CreateFile miss raw='%s' resolved='%s' errno=%d",
+                                raw.c_str(), path.c_str(), err);
+        }
+        set_last_error((uint32_t)win_error_from_errno(err));
+        return kInvalidHandleValue;
+    }
     HObj* o = new HObj(); o->kind = HK_FILE; o->fp = f;
     return handle_new(o);
 }

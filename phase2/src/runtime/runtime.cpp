@@ -7717,7 +7717,6 @@ static uint64_t judyl_get_impl(uint64_t root, uint64_t key, uint64_t err_ptr) {
     const uint64_t tag = root & 7ull;
     if (tag == 0ull) {
         if (root != 0ull) {
-            log_info("jget-err0", root, key);
             set_err(6u, 0xA7u);
             return 0xFFFFFFFFFFFFFFFFull;
         }
@@ -7734,7 +7733,6 @@ static uint64_t judyl_get_impl(uint64_t root, uint64_t key, uint64_t err_ptr) {
         return node + ((uint64_t)l8(0x034E69F9ull + last) + i) * 8ull;
     }
     if (tag != 3ull) {
-        log_info("jget-errt", root, key);
         set_err(6u, 0xA7u);
         return 0xFFFFFFFFFFFFFFFFull;
     }
@@ -7866,8 +7864,6 @@ static uint64_t judyl_get_impl(uint64_t root, uint64_t key, uint64_t err_ptr) {
             if (idx < 0) return 0ull;
             return (l64(jp) & ~7ull) + (uint64_t)idx * 8ull;
         }
-        log_info("jget-badjp", jp, (uint64_t)t | (root << 8));
-        log_info("jget-badjp2", l64(jp), l64(jp + 8ull));
         set_err(9u, 0x305u);
         return 0xFFFFFFFFFFFFFFFFull;
     }
@@ -7875,13 +7871,7 @@ static uint64_t judyl_get_impl(uint64_t root, uint64_t key, uint64_t err_ptr) {
 
 static void override_00770B10(CPUContext& c) {
     // Complete PE 0x00770B10..0x0077135C (.pdata-split: 4 chunks) — JudyLGet.
-    uint64_t r = judyl_get_impl(c.rcx, c.rdx, c.r8);
-    if (r == 0xFFFFFFFFFFFFFFFFull) {
-        log_info("jget-fail-ctx", l64(c.rsp), c.rcx);
-        log_info("jget-fail-arg", c.rdx, c.rsi);
-        log_info("jget-fail-bp", c.rbp, c.r14);
-    }
-    c.rax = r;
+    c.rax = judyl_get_impl(c.rcx, c.rdx, c.r8);
     c.rsp += 8;
 }
 

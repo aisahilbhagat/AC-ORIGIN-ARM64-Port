@@ -54,6 +54,7 @@ if (-not $SkipBuild) {
 if ($LASTEXITCODE -ne 0) { throw "adb install failed: $LASTEXITCODE" }
 
 # --- 5. robust launch ---
+& $adb -s $Serial logcat -G 8M | Out-Null
 & $adb -s $Serial logcat -c
 & $adb -s $Serial shell am force-stop com.acorigins.port
 & $adb -s $Serial shell am start -W -n com.acorigins.port/.MainActivity | Out-Null
@@ -74,8 +75,6 @@ $m = [regex]::Match($launch.bounds, '\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
 $tapX = ([int]$m.Groups[1].Value + [int]$m.Groups[3].Value) / 2
 $tapY = ([int]$m.Groups[2].Value + [int]$m.Groups[4].Value) / 2
 "tapping Launch at $tapX,$tapY"
-& $adb -s $Serial logcat -G 8M | Out-Null
-& $adb -s $Serial logcat -c
 & $adb -s $Serial shell input tap $tapX $tapY | Out-Null
 
 $deadline = (Get-Date).AddSeconds($WaitSeconds)
