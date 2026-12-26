@@ -74,6 +74,7 @@ constexpr uint32_t kDeviceSlots      = 40;   // IUnknown + ID3D11Device
 constexpr uint32_t kContextSlots     = 134;  // IUnknown + ID3D11DeviceChild + context tail
 constexpr uint32_t kSwapChainSlots   = 36;   // IDXGISwapChain(+1) chain
 constexpr uint32_t kFactorySlots     = 14;   // IDXGIFactory1
+constexpr uint32_t kAdapterSlots     = 11;   // IDXGIAdapter1
 constexpr uint32_t kChildSlots       = 7;    // ID3D11DeviceChild
 
 // ID3D11Device indices (0-based, after IUnknown 0..2)
@@ -144,6 +145,13 @@ enum FactorySlot : uint32_t {
     kFacCreateSoftwareAdapter = 11, kFacEnumAdapters1 = 12, kFacIsCurrent = 13
 };
 
+// IDXGIAdapter1 indices
+enum AdapterSlot : uint32_t {
+    kAdpQueryInterface = 0, kAdpAddRef = 1, kAdpRelease = 2,
+    kAdpGetParent = 6, kAdpEnumOutputs = 7, kAdpGetDesc = 8,
+    kAdpCheckInterfaceSupport = 9, kAdpGetDesc1 = 10
+};
+
 // Guest object header (host heap is directly addressable by lifted guest code).
 struct GuestObject {
     uint64_t vtbl;   // guest-visible vtable address
@@ -152,7 +160,7 @@ struct GuestObject {
     uint64_t aux;    // kind-specific
 };
 enum GuestKind : uint64_t {
-    kObjDevice = 1, kObjContext, kObjFactory, kObjSwapChain,
+    kObjDevice = 1, kObjContext, kObjFactory, kObjAdapter, kObjSwapChain,
     kObjBuffer = 10, kObjTexture, kObjSRV, kObjRTV, kObjDSV,
     kObjVertexShader, kObjPixelShader, kObjComputeShader,
     kObjInputLayout, kObjSampler, kObjBlend, kObjRasterizer, kObjDepthStencil
@@ -167,8 +175,14 @@ static const AcGuid IID_ID3D11DeviceContext_ =
     {0xCC86FABE, 0xA455, 0x47C1, {0x85,0xBD,0x62,0x58,0x38,0x5E,0x6B,0x9C}};
 static const AcGuid IID_IDXGISwapChain_ =
     {0x310D36A0, 0xD2E7, 0x4C0A, {0xAA,0x04,0x6A,0x9D,0x23,0xB8,0x88,0x6A}};
+static const AcGuid IID_IDXGIFactory_ =
+    {0x7B7166EC, 0x21C7, 0x44AE, {0xB2,0x1A,0xC9,0xAE,0x32,0x1A,0xE3,0x69}};
 static const AcGuid IID_IDXGIFactory1_ =
     {0x770AAE78, 0xF26F, 0x4DBA, {0xA8,0x29,0x25,0x3C,0x83,0x1A,0x8F,0xD3}};
+static const AcGuid IID_IDXGIAdapter_ =
+    {0x2411E7E1, 0x12AC, 0x4CCF, {0xBD,0x14,0x97,0x98,0xE8,0x53,0x4D,0xC0}};
+static const AcGuid IID_IDXGIAdapter1_ =
+    {0x29038F61, 0x3839, 0x4626, {0x91,0xFD,0x08,0x68,0x79,0x01,0x1A,0x05}};
 static const AcGuid IID_ID3D11Buffer_ =
     {0x4852EBF9, 0x60B2, 0x428E, {0x9D,0x2A,0x9F,0xAE,0x8D,0x1C,0x2C,0x0C}};
 static const AcGuid IID_ID3D11Texture2D_ =
@@ -209,6 +223,7 @@ uint64_t* vk_device_vtbl();
 uint64_t* vk_context_vtbl();
 uint64_t* vk_swapchain_vtbl();
 uint64_t* vk_factory_vtbl();
+uint64_t* vk_adapter_vtbl();
 uint64_t* vk_child_vtbl();
 
 } // namespace acshim
