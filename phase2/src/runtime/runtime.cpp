@@ -17737,6 +17737,199 @@ static void override_005DFA30(CPUContext& c) {
     ov5df_A8E(c);
 }
 
+// Complete PE 0x008103B0..0x008109B4 (.pdata-split: 8 chunks). Chunk
+// 0x008107EF..0x008109B4 (cases 11-14,18,20-23,29-33 + 0x3E7, containing
+// the 34-entry switch table at 0x0081092C) was dropped during lifting, so
+// sub_008103B0 dispatched 0x00810804 into ac_dispatch.
+static void override_008103B0(CPUContext& c) {
+    const uint64_t orig_rsp = c.rsp;
+    const uint64_t saved_rbx = c.rbx, saved_rbp = c.rbp;
+    const uint64_t saved_rsi = c.rsi, saved_rdi = c.rdi;
+    const uint64_t saved_r12 = c.r12, saved_r13 = c.r13;
+    const uint64_t saved_r14 = c.r14, saved_r15 = c.r15;
+
+    const uint64_t rbp = orig_rsp - 0x5Full;
+    const uint64_t r14 = c.rcx;
+    c.rbp = rbp;
+    c.r14 = r14;
+    c.rsp = orig_rsp - 0xC8ull;
+
+    auto free_block = [&](uint64_t ptr) {
+        c.rcx = l64(0x047A6980ull);
+        c.rdx = ptr;
+        push64(c, 0x00810456ull);
+        ac_dispatch(c, 0x0062D560ull);
+        const uint64_t tbl = l64(l64(0x047A6990ull));
+        c.r8 = c.rax;
+        c.rdx = ptr;
+        c.rcx = tbl;
+        c.r9 = l64(tbl);
+        push64(c, 0x0081046Dull);
+        ac_dispatch(c, l64(c.r9 + 0x28ull));
+    };
+    auto read_tag = [&]() -> uint32_t {
+        c.rcx = rbp + 0x0Full;
+        push64(c, 0x008104CAull);
+        ac_dispatch(c, 0x0089E3F0ull);
+        return (uint32_t)c.rax;
+    };
+    auto read_val = [&](uint64_t out_ptr) {
+        c.rcx = rbp + 0x0Full;
+        c.rdx = out_ptr;
+        push64(c, 0x0081050Dull);
+        ac_dispatch(c, 0x0089E2B0ull);
+    };
+    auto read_field = [&](uint64_t off) {
+        c.rcx = r14 + off;
+        c.rdx = rbp - 0x21ull;
+        push64(c, 0x00810543ull);
+        ac_dispatch(c, 0x007FD870ull);
+    };
+
+    const uint64_t pkg = l64(r14);
+    const uint64_t key = l64(pkg + 0x30ull);
+    const uint64_t info = l64(pkg + 0x40ull);
+    uint32_t entry_idx = l32(0x03C0B628ull);
+    if (key != 0) {
+        c.rcx = l64(info + 0x60ull);
+        c.rdx = key;
+        c.r8 = 0;
+        push64(c, 0x008103EDull);
+        ac_dispatch(c, 0x00770B10ull);
+        if (c.rax != 0) entry_idx = l32(c.rax);
+    }
+
+    s64(c.rsp + 0x20ull, 0x047A9520ull);
+    s64(rbp - 0x39ull, 0);
+    s32(rbp - 0x31ull, 0);
+    s32(rbp - 0x2Dull, 0xC0000000u);
+    c.rcx = l64(r14);
+    c.rdx = entry_idx;
+    c.r8 = rbp - 0x39ull;
+    c.r9 = 0;
+    push64(c, 0x00810429ull);
+    ac_dispatch(c, 0x008118D0ull);
+
+    uint32_t data_len = 0;
+    uint64_t data_ptr = 0;
+    if ((uint8_t)c.rax != 0) {
+        data_len = l32(rbp - 0x31ull);
+        data_ptr = l64(rbp - 0x39ull);
+    } else {
+        if ((l32(rbp - 0x2Dull) >> 30) & 1u) {
+            const uint64_t tmp = l64(rbp - 0x39ull);
+            if (tmp != 0) free_block(tmp);
+        }
+        data_len = l32(rbp + 0x67ull);
+        data_ptr = 0;
+    }
+
+    c.rcx = rbp + 0x0Full;
+    c.rdx = data_ptr;
+    c.r8 = data_len;
+    push64(c, 0x008104BAull);
+    ac_dispatch(c, 0x008910A0ull);
+    s32(rbp - 0x1Dull, 0xFFFFFFFFu);
+
+    uint32_t tag = read_tag();
+    while (tag != 0) {
+        read_val(rbp - 0x21ull);
+        if (tag == 0x3E7u) {
+            read_field(0x1D8ull);
+        } else if (tag >= 1u && tag <= 34u) {
+            switch (tag - 1u) {
+                case 0:  read_field(0x058ull); break;
+                case 1:  read_field(0x0A0ull); break;
+                case 2:  read_field(0x040ull); break;
+                case 3:  read_field(0x010ull); break;
+                case 4:  read_field(0x028ull); break;
+                case 6:  read_field(0x070ull); break;
+                case 7: {
+                    const uint32_t count = l32(rbp - 0x19ull);
+                    s64(rbp - 0x39ull, 0);
+                    s32(rbp - 0x31ull, 0);
+                    s32(rbp - 0x2Dull, 0xC0000000u);
+                    c.rcx = rbp - 0x39ull;
+                    c.rdx = count;
+                    c.r8 = l64(0x047F3B80ull);
+                    push64(c, 0x00810610ull);
+                    ac_dispatch(c, 0x008126B0ull);
+                    s32(rbp - 0x05ull, 0xFFFFFFFFu);
+                    for (uint32_t i = 0; i < count; ++i) {
+                        (void)read_tag();
+                        read_val(rbp - 0x09ull);
+                        const uint32_t elem = l32(rbp - 0x01ull);
+                        const uint32_t cur = l32(rbp - 0x31ull);
+                        uint32_t cap = l32(rbp - 0x2Dull) & 0x1FFFFFFFu;
+                        if (cur + 1u > cap) {
+                            do {
+                                cap += (cap < 16u) ? 4u : (cap >> 1);
+                            } while (cap < cur + 1u);
+                            c.rcx = rbp - 0x39ull;
+                            c.rdx = cap;
+                            c.r8 = l64(0x047F3B80ull);
+                            push64(c, 0x00810686ull);
+                            ac_dispatch(c, 0x008126B0ull);
+                        }
+                        const uint64_t buf = l64(rbp - 0x39ull);
+                        s32(buf + (uint64_t)cur * 4ull, elem);
+                        s32(rbp - 0x31ull, cur + 1u);
+                    }
+                    const uint32_t final_cnt = l32(rbp - 0x31ull);
+                    const uint64_t final_buf = l64(rbp - 0x39ull);
+                    c.rcx = r14 + 0x1A8ull;
+                    c.rdx = final_buf;
+                    c.r8 = (uint64_t)final_cnt * 4ull;
+                    push64(c, 0x008106C3ull);
+                    ac_dispatch(c, 0x00814B60ull);
+                    const uint32_t elem_tag = l32(rbp - 0x05ull);
+                    if (elem_tag <= 6u && ((0x56u >> elem_tag) & 1u)) {
+                        const uint64_t p = l64(rbp - 0x01ull);
+                        if (p != 0) free_block(p);
+                    }
+                    if ((l32(rbp - 0x2Dull) >> 30) & 1u) {
+                        if (final_buf != 0) free_block(final_buf);
+                    }
+                    break;
+                }
+                case 9:  read_field(0x0B8ull); break;
+                case 10: read_field(0x0D0ull); break;
+                case 11: read_field(0x0E8ull); break;
+                case 12: read_field(0x130ull); break;
+                case 13: read_field(0x100ull); break;
+                case 14: read_field(0x178ull); break;
+                case 15: read_field(0x088ull); break;
+                case 18: read_field(0x208ull); break;
+                case 20: read_field(0x148ull); break;
+                case 21: read_field(0x190ull); break;
+                case 22: read_field(0x1A8ull); break;
+                case 23: read_field(0x1C0ull); break;
+                case 29: read_field(0x1F0ull); break;
+                case 30: read_field(0x220ull); break;
+                case 31: read_field(0x118ull); break;
+                case 32: read_field(0x238ull); break;
+                case 33: read_field(0x160ull); break;
+                default: break;
+            }
+        }
+        tag = read_tag();
+    }
+
+    if (data_ptr != 0) free_block(data_ptr);
+    s8(r14 + 8ull, 1);
+    const uint32_t last_tag = l32(rbp - 0x1Dull);
+    if (last_tag <= 6u && ((0x56u >> last_tag) & 1u)) {
+        const uint64_t p = l64(rbp - 0x19ull);
+        if (p != 0) free_block(p);
+    }
+
+    c.rbx = saved_rbx; c.rbp = saved_rbp;
+    c.rsi = saved_rsi; c.rdi = saved_rdi;
+    c.r12 = saved_r12; c.r13 = saved_r13;
+    c.r14 = saved_r14; c.r15 = saved_r15;
+    c.rsp = orig_rsp + 8ull;
+}
+
 // Shared epilogue of 0x0089E2B0 (0x0089E3C9..0x0089E3D3); quarantined only
 // because Phase 1 decoded past `ret` into the jump table at 0x0089E3D4.
 static void override_0089E3C9(CPUContext& c) {
@@ -18137,6 +18330,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0084B920u, &override_0084B920},
     {0x0080E060u, &override_0080E060},
     {0x0080E120u, &override_0080E120},
+    {0x008103B0u, &override_008103B0},
     {0x0081B920u, &override_0081B920},
     {0x008182E0u, &override_008182E0},
     {0x008915D0u, &override_008915D0},
@@ -20304,6 +20498,7 @@ void sub_0084B920(CPUContext& c) { ac::override_0084B920(c); }
 void sub_008182E0(CPUContext& c) { ac::override_008182E0(c); }
 void sub_0080E060(CPUContext& c) { ac::override_0080E060(c); }
 void sub_0080E120(CPUContext& c) { ac::override_0080E120(c); }
+void sub_008103B0(CPUContext& c) { ac::override_008103B0(c); }
 void sub_0081B920(CPUContext& c) { ac::override_0081B920(c); }
 void sub_008915D0(CPUContext& c) { ac::override_008915D0(c); }
 void sub_00899F00(CPUContext& c) { ac::override_00899F00(c); }
