@@ -42,6 +42,8 @@ struct TextureMeta {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     bool swapchain_owned = false;
     uint64_t bytes = 0;
+    uint8_t desc_bytes[44]{}; // D3D11_TEXTURE2D_DESC
+    bool has_desc = false;
 };
 
 struct BufferMeta {
@@ -50,6 +52,8 @@ struct BufferMeta {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void* mapped = nullptr;
+    uint8_t desc_bytes[24]{}; // D3D11_BUFFER_DESC
+    bool has_desc = false;
 };
 
 struct ManifestTier {
@@ -793,10 +797,14 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     tm.mip_levels = std::max(1u, std::min(mips, 16u));
     tm.dxgi_format = (int)fmt;
     tm.vk_format = dxgi_to_vk(fmt, g->tier.astc_block);
+    std::memcpy(tm.desc_bytes, desc_ptr, sizeof(tm.desc_bytes));
+    tm.has_desc = true;
 
     if (!g->initialized || !g->device) {
         // Headless/early object only; no GPU image yet.
-        return make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjTexture);
+        const uint64_t h0 = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjTexture);
+        if (h0) g->textures[h0] = tm;
+        return h0;
     }
 
     VkImageCreateInfo ici{};
@@ -900,6 +908,8 @@ uint64_t create_buffer(uint64_t desc_ptr, uint64_t initial_ptr) {
     BufferMeta bm{};
     bm.size = size;
     bm.bind_flags = usage;
+    std::memcpy(bm.desc_bytes, d, sizeof(bm.desc_bytes));
+    bm.has_desc = true;
 
     if (g->initialized && g->device) {
         VkBufferUsageFlags vu = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -1165,6 +1175,15 @@ HRESULT tramp_getbuffer(ac::CPUContext& c) {
         tm.vk_format = g->sc_format;
         tm.image = g->images[index];
         tm.swapchain_owned = true;
+        const uint32_t mips = 1, arr = 1, fmt_bgra = 87, samp = 1, bind_rt = 0x20;
+        std::memcpy(tm.desc_bytes + 0,  &tm.width, 4);
+        std::memcpy(tm.desc_bytes + 4,  &tm.height, 4);
+        std::memcpy(tm.desc_bytes + 8,  &mips, 4);
+        std::memcpy(tm.desc_bytes + 12, &arr, 4);
+        std::memcpy(tm.desc_bytes + 16, &fmt_bgra, 4);
+        std::memcpy(tm.desc_bytes + 20, &samp, 4);
+        std::memcpy(tm.desc_bytes + 32, &bind_rt, 4);
+        tm.has_desc = true;
         g->textures[o] = tm;
         g->swapchain_tex_obj[index] = o;
     }
@@ -1292,6 +1311,45 @@ HRESULT tramp_get_parent(ac::CPUContext& c) {
     return E_NOINTERFACE;
 }
 
+HRESULT tramp_res_get_type(ac::CPUContext& c) {
+    // ID3D11Resource::GetType(this, D3D11_RESOURCE_DIMENSION *pResourceDimension)
+    auto* out = reinterpret_cast<uint32_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (out) {
+        const uint64_t kind = obj_kind(c.rcx);
+        if (kind == kObjBuffer) *out = 1;       // D3D11_RESOURCE_DIMENSION_BUFFER
+        else if (kind == kObjTexture) *out = 3; // D3D11_RESOURCE_DIMENSION_TEXTURE2D
+        else *out = 0;                          // D3D11_RESOURCE_DIMENSION_UNKNOWN
+    }
+    c.rax = 0;
+    return S_OK;
+}
+HRESULT tramp_res_get_desc(ac::CPUContext& c) {
+    // ID3D11Texture2D::GetDesc (0x2C B) / ID3D11Buffer::GetDesc (0x18 B)
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto* dst = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (!dst) { c.rax = 0; return S_OK; }
+    const uint64_t kind = obj_kind(c.rcx);
+    if (kind == kObjTexture) {
+        std::memset(dst, 0, 44);
+        if (g) {
+            auto it = g->textures.find(c.rcx);
+            if (it != g->textures.end() && it->second.has_desc) {
+                std::memcpy(dst, it->second.desc_bytes, 44);
+            }
+        }
+    } else if (kind == kObjBuffer) {
+        std::memset(dst, 0, 24);
+        if (g) {
+            auto it = g->buffers.find(c.rcx);
+            if (it != g->buffers.end() && it->second.has_desc) {
+                std::memcpy(dst, it->second.desc_bytes, 24);
+            }
+        }
+    }
+    c.rax = 0;
+    return S_OK;
+}
+
 // ---------------------------------------------------------------------
 // Vtable construction
 uint64_t dev_vtbl[kDeviceSlots]{};
@@ -1395,6 +1453,8 @@ void build_vtables() {
         child_vtbl[2] = host_stub(tramp_release);
         child_vtbl[3] = host_stub(tramp_get_device);
         child_vtbl[4] = host_stub(tramp_get_private_data);
+        child_vtbl[7] = host_stub(tramp_res_get_type);
+        child_vtbl[10] = host_stub(tramp_res_get_desc);
     });
 }
 
