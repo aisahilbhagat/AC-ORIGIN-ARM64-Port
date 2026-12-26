@@ -12262,6 +12262,12 @@ static void override_02DE3320(CPUContext& c) {
     c.rsp += 8;
 }
 
+static void override_031DDABA(CPUContext& c) {
+    // Quarantined chained epilogue chunk starting at 0x031DDABA: `c3` (ret),
+    // followed by alignment `90` and an embedded switch jump table.
+    c.rsp += 8;
+}
+
 static void override_02D7B8F0(CPUContext& c) {
     // Frameless NO_PDATA Havok hkTransform::setMul(out=rcx, a=rdx, b=r8)
     // (leaf_step stops at 0x2D7B921 mulps). Copy inputs first to handle aliasing.
@@ -17835,6 +17841,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02E13570u, &override_02E13570},
     {0x02E0FD10u, &override_02E0FD10},
     {0x02DE3320u, &override_02DE3320},
+    {0x031DDABAu, &override_031DDABA},
     {0x02D7B8F0u, &override_02D7B8F0},
     {0x02F60E30u, &override_02F60E30},
     {0x010C6560u, &override_010C6560},
@@ -19822,6 +19829,7 @@ void sub_02D73810(CPUContext& c) { ac::override_02D73810(c); }
 void sub_02E13570(CPUContext& c) { ac::override_02E13570(c); }
 void sub_02E0FD10(CPUContext& c) { ac::override_02E0FD10(c); }
 void sub_02DE3320(CPUContext& c) { ac::override_02DE3320(c); }
+void sub_031DDABA(CPUContext& c) { ac::override_031DDABA(c); }
 void sub_010C6560(CPUContext& c) { ac::override_010C6560(c); }
 void sub_02E32A70(CPUContext& c) { ac::override_02E32A70(c); }
 void sub_0064A9F0(CPUContext& c) { ac::override_0064A9F0(c); }
