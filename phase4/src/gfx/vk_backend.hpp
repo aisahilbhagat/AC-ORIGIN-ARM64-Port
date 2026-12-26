@@ -70,7 +70,7 @@ static_assert(sizeof(AcGuid) == 16, "COM GUID must be 16 bytes");
 
 // ---------------------------------------------------------------------
 // Guest vtable slot counts (MSVC x64 layout)
-constexpr uint32_t kDeviceSlots      = 40;   // IUnknown + ID3D11Device
+constexpr uint32_t kDeviceSlots      = 43;   // IUnknown + ID3D11Device (0..42)
 constexpr uint32_t kContextSlots     = 134;  // IUnknown + ID3D11DeviceChild + context tail
 constexpr uint32_t kSwapChainSlots   = 36;   // IDXGISwapChain(+1) chain
 constexpr uint32_t kFactorySlots     = 14;   // IDXGIFactory1
@@ -94,7 +94,9 @@ enum DeviceSlot : uint32_t {
     kDevCheckFormatSupport = 29, kDevCheckMultisampleLevels = 30,
     kDevCheckCounterInfo = 31, kDevCheckCounter = 32, kDevCheckFeatureSupport = 33,
     kDevGetPrivateData = 34, kDevSetPrivateData = 35, kDevSetPrivateDataInterface = 36,
-    kDevGetDeviceRemovedReason = 37, kDevSetExceptionMode = 38, kDevGetExceptionMode = 39
+    kDevGetFeatureLevel = 37, kDevGetCreationFlags = 38,
+    kDevGetDeviceRemovedReason = 39, kDevGetImmediateContext = 40,
+    kDevSetExceptionMode = 41, kDevGetExceptionMode = 42
 };
 
 // ID3D11DeviceContext indices (0-based; 0..6 = IUnknown + DeviceChild)
