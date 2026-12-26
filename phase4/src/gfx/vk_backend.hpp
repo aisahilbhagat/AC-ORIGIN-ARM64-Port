@@ -163,7 +163,7 @@ struct GuestObject {
 };
 enum GuestKind : uint64_t {
     kObjDevice = 1, kObjContext, kObjFactory, kObjAdapter, kObjSwapChain,
-    kObjBuffer = 10, kObjTexture, kObjSRV, kObjRTV, kObjDSV,
+    kObjBuffer = 10, kObjTexture, kObjTexture1D, kObjTexture3D, kObjSRV, kObjRTV, kObjDSV,
     kObjVertexShader, kObjPixelShader, kObjComputeShader,
     kObjInputLayout, kObjSampler, kObjBlend, kObjRasterizer, kObjDepthStencil
 };
