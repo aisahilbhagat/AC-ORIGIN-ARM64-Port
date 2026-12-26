@@ -599,8 +599,8 @@ static uint64_t make_event(bool manual, bool initial) {
     HObj* o = new HObj(); o->kind = HK_EVENT; o->manual = manual; o->signaled = initial;
     return handle_new(o);
 }
-extern "C" uint64_t sh_CreateEventA(CPUContext&, uint64_t* a) { return make_event(a[2] != 0, a[3] != 0); }
-extern "C" uint64_t sh_CreateEventW(CPUContext&, uint64_t* a) { return make_event(a[2] != 0, a[3] != 0); }
+extern "C" uint64_t sh_CreateEventA(CPUContext&, uint64_t* a) { return make_event(a[1] != 0, a[2] != 0); }
+extern "C" uint64_t sh_CreateEventW(CPUContext&, uint64_t* a) { return make_event(a[1] != 0, a[2] != 0); }
 extern "C" uint64_t sh_SetEvent(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o) return 0;
@@ -615,6 +615,14 @@ extern "C" uint64_t sh_ResetEvent(CPUContext&, uint64_t* a) {
     return 1;
 }
 extern "C" uint64_t sh_WSAResetEvent(CPUContext& c, uint64_t* a) { return sh_ResetEvent(c, a); }
+static inline void consume_wait_obj_locked(HObj* o) {
+    if (o->kind == HK_SEMAPHORE) {
+        if (o->count > 0) o->count--;
+        o->signaled = (o->count > 0);
+    } else if (!o->manual) {
+        o->signaled = false;
+    }
+}
 extern "C" uint64_t sh_WaitForSingleObject(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o) { if (a[0] == ~0ull) return kWaitFailed; return kWaitFailed; }
@@ -630,7 +638,7 @@ extern "C" uint64_t sh_WaitForSingleObject(CPUContext&, uint64_t* a) {
     }
     std::unique_lock<std::mutex> lk(o->m);
     if (o->signaled) {
-        if (!o->manual) o->signaled = false;
+        consume_wait_obj_locked(o);
         return kWaitObject0;
     }
     if (ms == 0) return kWaitTimeout;
@@ -638,7 +646,7 @@ extern "C" uint64_t sh_WaitForSingleObject(CPUContext&, uint64_t* a) {
     if (ms == 0xffffffffu) { o->cv.wait(lk, [&]{ return o->signaled; }); ok = true; }
     else ok = o->cv.wait_for(lk, std::chrono::milliseconds(ms), [&]{ return o->signaled; });
     if (!ok) return kWaitTimeout;
-    if (!o->manual) o->signaled = false;
+    consume_wait_obj_locked(o);
     return kWaitObject0;
 }
 extern "C" uint64_t sh_WaitForSingleObjectEx(CPUContext& c, uint64_t* a) { return sh_WaitForSingleObject(c, a); }
@@ -665,7 +673,7 @@ extern "C" uint64_t sh_WaitForMultipleObjects(CPUContext&, uint64_t* a) {
                     HObj* o = handle_get(l64(arr + i * 8));
                     if (!o || o->kind == HK_THREAD) continue;
                     std::lock_guard<std::mutex> g(o->m);
-                    if (!o->manual) o->signaled = false;
+                    consume_wait_obj_locked(o);
                 }
                 return 0;
             }
@@ -676,7 +684,7 @@ extern "C" uint64_t sh_WaitForMultipleObjects(CPUContext&, uint64_t* a) {
                 if (!o) continue;
                 if (o->kind == HK_THREAD) { if (!o->th.joinable()) return i; continue; }
                 std::lock_guard<std::mutex> g(o->m);
-                if (o->signaled) { if (!o->manual) o->signaled = false; return i; }
+                if (o->signaled) { consume_wait_obj_locked(o); return i; }
             }
         }
         if (ms == 0) return kWaitTimeout;
@@ -698,10 +706,18 @@ extern "C" uint64_t sh_CreateSemaphoreA(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_CreateSemaphoreW(CPUContext& c, uint64_t* a) { return sh_CreateSemaphoreA(c, a); }
 extern "C" uint64_t sh_ReleaseSemaphore(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
-    if (!o) return 0;
-    { std::lock_guard<std::mutex> g(o->m); o->count++; o->signaled = true; }
-    o->cv.notify_one();
-    if (a[2]) *(uint32_t*)guest_buf(a[2]) = o->count;
+    uint32_t rel = a_u32(a, 1);
+    if (!o || o->kind != HK_SEMAPHORE || rel == 0) return 0;
+    uint32_t prev = 0;
+    {
+        std::lock_guard<std::mutex> g(o->m);
+        prev = o->count;
+        o->count += rel;
+        o->signaled = (o->count > 0);
+    }
+    if (rel == 1) o->cv.notify_one();
+    else o->cv.notify_all();
+    if (a[2]) *(uint32_t*)guest_buf(a[2]) = prev;
     return 1;
 }
 extern "C" uint64_t sh_CreateMutexA(CPUContext&, uint64_t* a) {
