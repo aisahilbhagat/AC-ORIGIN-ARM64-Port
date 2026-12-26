@@ -19115,7 +19115,139 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
                     double r = (op2 == 0x58) ? (a + b) : (op2 == 0x59) ? (a * b)
                              : (op2 == 0x5C) ? (a - b) : (op2 == 0x5D) ? (a < b ? a : b)
                              : (op2 == 0x5E) ? (a / b) : (a > b ? a : b);
+                    c.xmm[m.reg].u64[0] = 0;
                     std::memcpy(&c.xmm[m.reg].u64[0], &r, 8);
+                }
+            }
+            return fin(total, 0);
+        }
+        // SSE2 integer move/convert/unpack/shuffle/shift cluster (postlift24)
+        if (p66 && (op2 == 0x6E || op2 == 0x7E)) {
+            int mw = (rex & 8) ? 8 : 4;
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            if (op2 == 0x7E && m.is_reg && reject_rsp_wr(m.rm, mw)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                if (op2 == 0x6E) {
+                    uint64_t v = m.is_reg ? leaf_gpr_rd(c, m.rm, mw, has_rex)
+                                          : leaf_mem_rd(resolve_ea(m, i, total), mw);
+                    std::memset(&c.xmm[m.reg], 0, 16);
+                    if (mw == 4) c.xmm[m.reg].u32[0] = (uint32_t)v;
+                    else c.xmm[m.reg].u64[0] = v;
+                } else {
+                    uint64_t v = (mw == 4) ? (uint64_t)c.xmm[m.reg].u32[0] : c.xmm[m.reg].u64[0];
+                    if (m.is_reg) leaf_gpr_wr(c, m.rm, v, mw, has_rex);
+                    else leaf_mem_wr(resolve_ea(m, i, total), v, mw);
+                }
+            }
+            return fin(total, 0);
+        }
+        if (pf3 && op2 == 0x7E) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                uint64_t v = m.is_reg ? c.xmm[m.rm].u64[0] : l64(resolve_ea(m, i, total));
+                c.xmm[m.reg].u64[0] = v;
+                c.xmm[m.reg].u64[1] = 0;
+            }
+            return fin(total, 0);
+        }
+        if (!pf2 && op2 == 0x5B) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                for (int k = 0; k < 4; ++k) {
+                    if (!pf3 && !p66) {
+                        float f = (float)(int32_t)src.u32[k];
+                        std::memcpy(&c.xmm[m.reg].u32[k], &f, 4);
+                    } else {
+                        float f; std::memcpy(&f, &src.u32[k], 4);
+                        double dv = p66 ? std::nearbyint((double)f) : (double)f;
+                        uint32_t r = (std::isnan(dv) || dv >= 2147483648.0 || dv < -2147483648.0)
+                                   ? 0x80000000u : (uint32_t)(int32_t)dv;
+                        c.xmm[m.reg].u32[k] = r;
+                    }
+                }
+            }
+            return fin(total, 0);
+        }
+        if (p66 && (op2 == 0x60 || op2 == 0x61 || op2 == 0x62 ||
+                    op2 == 0x68 || op2 == 0x69 || op2 == 0x6A)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                AcXMM dst = c.xmm[m.reg];
+                bool hi = (op2 >= 0x68);
+                int esz = ((op2 & 3) == 0) ? 1 : ((op2 & 3) == 1) ? 2 : 4;
+                int base = hi ? 8 : 0;
+                uint8_t out[16]{};
+                const uint8_t* dp = reinterpret_cast<const uint8_t*>(&dst);
+                const uint8_t* sp = reinterpret_cast<const uint8_t*>(&src);
+                int lanes = 8 / esz;
+                for (int k = 0; k < lanes; ++k) {
+                    std::memcpy(out + k * 2 * esz,       dp + base + k * esz, (size_t)esz);
+                    std::memcpy(out + k * 2 * esz + esz, sp + base + k * esz, (size_t)esz);
+                }
+                std::memcpy(&c.xmm[m.reg], out, 16);
+            }
+            return fin(total, 0);
+        }
+        if (p66 && op2 == 0x70) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            if (avail - i - m.len < 1) return false;
+            uint32_t total = i + m.len + 1;
+            if (commit) {
+                uint8_t imm = p[i + m.len];
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                AcXMM out{};
+                for (int k = 0; k < 4; ++k) out.u32[k] = src.u32[(imm >> (k * 2)) & 3];
+                c.xmm[m.reg] = out;
+            }
+            return fin(total, 1);
+        }
+        if (p66 && op2 == 0x72) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || !m.is_reg) return false;
+            uint32_t sub = m.reg & 7;
+            if (sub != 2 && sub != 4 && sub != 6) return false;
+            if (avail - i - m.len < 1) return false;
+            uint32_t total = i + m.len + 1;
+            if (commit) {
+                uint8_t sh = p[i + m.len];
+                for (int k = 0; k < 4; ++k) {
+                    uint32_t v = c.xmm[m.rm].u32[k];
+                    if (sub == 6) c.xmm[m.rm].u32[k] = (sh >= 32) ? 0u : (v << sh);
+                    else if (sub == 2) c.xmm[m.rm].u32[k] = (sh >= 32) ? 0u : (v >> sh);
+                    else c.xmm[m.rm].u32[k] = (sh >= 32) ? (((int32_t)v < 0) ? 0xFFFFFFFFu : 0u)
+                                                         : (uint32_t)((int32_t)v >> sh);
+                }
+            }
+            return fin(total, 1);
+        }
+        if (p66 && (op2 == 0xD2 || op2 == 0xE2 || op2 == 0xF2)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                uint64_t sh = src.u64[0];
+                for (int k = 0; k < 4; ++k) {
+                    uint32_t v = c.xmm[m.reg].u32[k];
+                    if (op2 == 0xF2) c.xmm[m.reg].u32[k] = (sh >= 32) ? 0u : (v << sh);
+                    else if (op2 == 0xD2) c.xmm[m.reg].u32[k] = (sh >= 32) ? 0u : (v >> sh);
+                    else c.xmm[m.reg].u32[k] = (sh >= 32) ? (((int32_t)v < 0) ? 0xFFFFFFFFu : 0u)
+                                                         : (uint32_t)((int32_t)v >> sh);
                 }
             }
             return fin(total, 0);
