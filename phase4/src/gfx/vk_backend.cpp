@@ -950,11 +950,31 @@ HRESULT tramp_addref(ac::CPUContext& c) { c.rax = 2; return 2; }
 HRESULT tramp_release(ac::CPUContext& c) { c.rax = 1; return 1; }
 
 HRESULT tramp_get_device(ac::CPUContext& c) {
-    auto* pp = reinterpret_cast<uint64_t*>(c.rdx);
-    if (!pp) { c.rax = E_POINTER; return E_POINTER; }
+    auto* pp = reinterpret_cast<uint64_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (!pp) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
     *pp = g_device_obj;
-    c.rax = g_device_obj ? S_OK : E_FAIL;
+    c.rax = g_device_obj ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return g_device_obj ? S_OK : E_FAIL;
+}
+HRESULT tramp_get_feature_level(ac::CPUContext& c) {
+    c.rax = 0xB000u; // D3D_FEATURE_LEVEL_11_0
+    return (HRESULT)0xB000u;
+}
+HRESULT tramp_zero(ac::CPUContext& c) { c.rax = 0; return 0; }
+HRESULT tramp_get_immediate_context(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto* pp = reinterpret_cast<uint64_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (pp) *pp = g_context_obj;
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_create_deferred_context(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    *pp = make_obj(reinterpret_cast<uint64_t>(vk_context_vtbl()), kObjContext);
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return *pp ? S_OK : E_FAIL;
 }
 
 HRESULT tramp_get_private_data(ac::CPUContext& c) {
@@ -1293,13 +1313,19 @@ void build_vtables() {
         dev_vtbl[kDevCreateDepthStencilState] = host_stub(tramp_create_depthstencil);
         dev_vtbl[kDevCreateRasterizerState] = host_stub(tramp_create_rasterizer);
         dev_vtbl[kDevCreateSamplerState] = host_stub(tramp_create_sampler);
+        dev_vtbl[kDevCreateDeferredContext] = host_stub(tramp_create_deferred_context);
         dev_vtbl[kDevCheckFormatSupport] = host_stub(tramp_check_format_support);
         dev_vtbl[kDevCheckMultisampleLevels] = host_stub(tramp_check_msaa);
         dev_vtbl[kDevCheckFeatureSupport] = host_stub(tramp_check_feature);
         dev_vtbl[kDevCheckCounterInfo] = host_stub(tramp_ok);
         dev_vtbl[kDevCheckCounter] = host_stub(tramp_ok);
         dev_vtbl[kDevGetPrivateData] = host_stub(tramp_get_private_data);
+        dev_vtbl[kDevGetFeatureLevel] = host_stub(tramp_get_feature_level);
+        dev_vtbl[kDevGetCreationFlags] = host_stub(tramp_zero);
         dev_vtbl[kDevGetDeviceRemovedReason] = host_stub(tramp_ok);
+        dev_vtbl[kDevGetImmediateContext] = host_stub(tramp_get_immediate_context);
+        dev_vtbl[kDevSetExceptionMode] = host_stub(tramp_ok);
+        dev_vtbl[kDevGetExceptionMode] = host_stub(tramp_zero);
 
         for (auto& s : ctx_vtbl) s = host_stub(tramp_ok);
         ctx_vtbl[kCtxQueryInterface] = host_stub(tramp_qi);
