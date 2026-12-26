@@ -18875,6 +18875,48 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 1);
         }
+        if ((pf3 || pf2) && (op2 == 0x2A || op2 == 0x2C)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            int iw = (rex & 8) ? 8 : 4;
+            if (op2 == 0x2C && reject_rsp_wr(m.reg, iw)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                if (op2 == 0x2A) {
+                    uint64_t raw = m.is_reg ? leaf_gpr_rd(c, m.rm, iw, has_rex) : leaf_mem_rd(resolve_ea(m, i, total), iw);
+                    if (pf3) {
+                        float f = (iw == 8) ? (float)(int64_t)raw : (float)(int32_t)raw;
+                        std::memcpy(&c.xmm[m.reg].u32[0], &f, 4);
+                    } else {
+                        double d = (iw == 8) ? (double)(int64_t)raw : (double)(int32_t)raw;
+                        std::memcpy(&c.xmm[m.reg].u64[0], &d, 8);
+                    }
+                } else {
+                    double dv = 0.0;
+                    if (pf3) {
+                        uint32_t u = m.is_reg ? c.xmm[m.rm].u32[0] : l32(resolve_ea(m, i, total));
+                        float f; std::memcpy(&f, &u, 4); dv = (double)f;
+                    } else {
+                        uint64_t u = m.is_reg ? c.xmm[m.rm].u64[0] : l64(resolve_ea(m, i, total));
+                        std::memcpy(&dv, &u, 8);
+                    }
+                    uint64_t r = 0;
+                    if (iw == 8) {
+                        if (std::isnan(dv) || dv >= 9223372036854775808.0 || dv < -9223372036854775808.0)
+                            r = 0x8000000000000000ull;
+                        else
+                            r = (uint64_t)(int64_t)dv;
+                    } else {
+                        if (std::isnan(dv) || dv >= 2147483648.0 || dv < -2147483648.0)
+                            r = 0x80000000ull;
+                        else
+                            r = (uint32_t)(int32_t)dv;
+                    }
+                    leaf_gpr_wr(c, m.reg, r, iw, has_rex);
+                }
+            }
+            return fin(total, 0);
+        }
         if (pf3 && (op2 == 0x58 || op2 == 0x59 || op2 == 0x5C || op2 == 0x5E)) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
