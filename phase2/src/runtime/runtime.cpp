@@ -276,26 +276,6 @@ void unknown_target(CPUContext& c, uint64_t target) {
     log_info("unknown-target-rax", c.rax, c.rip);
     log_info("unknown-target-table-1160", l64(kImageBase + 0x3495680ull),
              l64(kImageBase + 0x3495678ull));
-    if (c.rip == 0x627bf0ull || target == 0ull) {
-        const uint64_t g47a = l64(0x047A94B0ull);
-        log_info("ut-47a94b0", g47a, g47a ? l64(g47a) : 0ull);
-        log_info("ut-47b0538", l64(0x047B0538ull), l64(0x047A94B0ull + 8ull));
-        if (c.rcx >= 0x10000ull && (c.rcx & 7ull) == 0ull) {
-            log_info("ut-rcx-00", l64(c.rcx + 0x00ull), l64(c.rcx + 0x08ull));
-            log_info("ut-rcx-10", l64(c.rcx + 0x10ull), l64(c.rcx + 0x18ull));
-            log_info("ut-rcx-48", l64(c.rcx + 0x48ull), l64(c.rcx + 0x50ull));
-            log_info("ut-rcx-b8", l64(c.rcx + 0xB8ull), l64(c.rcx + 0xC0ull));
-            log_info("ut-rcx-f0", l64(c.rcx + 0xF0ull), l64(c.rcx + 0xF8ull));
-        }
-        if (c.rax >= 0x10000ull && (c.rax & 7ull) == 0ull) {
-            log_info("ut-rax-00", l64(c.rax + 0x00ull), l64(c.rax + 0x08ull));
-            log_info("ut-rax-10", l64(c.rax + 0x10ull), l64(c.rax + 0x18ull));
-            log_info("ut-rax-180", l64(c.rax + 0x180ull), l64(c.rax + 0x188ull));
-        }
-        if (c.rdx >= 0x10000ull) {
-            log_info("ut-rdx-00", l64(c.rdx + 0x00ull), l64(c.rdx + 0x08ull));
-        }
-    }
     {
         uint32_t total = g_guest_trace_pos < kGuestTraceCount ? g_guest_trace_pos : kGuestTraceCount;
         uint32_t show = total < 20 ? total : 20;
@@ -17964,18 +17944,9 @@ static void override_008136C0(CPUContext& c) {
     const uint64_t key = c.rdx;
     const uint64_t out_idx = c.r8;
     const uint64_t out_pkg = c.r9;
-    {
-        static std::atomic<int> s_8136_once{0};
-        const uint64_t vt = mgr ? l64(mgr) : 0ull;
-        if (s_8136_once.exchange(1) == 0) {
-            log_info("8136-init", mgr, vt);
-        } else if (vt != 0x1434eeee0ull) {
-            static std::atomic<int> s_8136_bad{0};
-            if (s_8136_bad.fetch_add(1) < 4) log_info("8136-badvt", mgr, vt);
-        }
-    }
     const uint64_t arg5 = l64(orig_rsp + 0x28ull);
     const uint64_t arg6 = l64(orig_rsp + 0x30ull);
+    const uint64_t arg7 = l64(orig_rsp + 0x38ull);
     const uint64_t lock = mgr + 0xC8ull;
 
     c.rsp = orig_rsp - 0x48ull;
@@ -18005,17 +17976,17 @@ static void override_008136C0(CPUContext& c) {
         }
         if (ebx != 0xFFFFFFFFu) {
             const uint32_t node_id = l32(node + 8ull);
-            c.rcx = mgr;
+            c.rcx = arg7;
             c.rdx = node_id;
             push64(c, 0x00813810ull);
             ac_dispatch(c, 0x008049F0ull);
             if ((uint8_t)c.rax == 0) {
-                c.rcx = mgr;
+                c.rcx = arg7;
                 c.rdx = node_id;
                 c.r8 = 0;
                 push64(c, 0x00813822ull);
                 ac_dispatch(c, 0x007FE2F0ull);
-                s32(mgr + 0x2Cull, l32(mgr + 0x2Cull) + 1u);
+                s32(node + 0x2Cull, l32(node + 0x2Cull) + 1u);
             }
             s32(out_idx, node_id);
             s64(out_pkg, pkg);
