@@ -15,6 +15,8 @@
 #include <cctype>
 #include <android/log.h>
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <random>
 #include <string>
 #include <mutex>
@@ -172,9 +174,35 @@ extern "C" uint64_t sh_CreateFileW(CPUContext& c, uint64_t* a) { (void)c; return
 extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o || !o->fp) { set_last_error(kErrorInvalidHandle); return 0; }
-    size_t n = std::fread(guest_buf(a[1]), 1, (size_t)U32(a, 2), o->fp);
+    const uint32_t want = U32(a, 2);
+    const uint64_t ov = a[4];
+    if (ov != 0) {
+        const uint64_t off = (uint64_t)l32(ov + 0x10ull) | ((uint64_t)l32(ov + 0x14ull) << 32);
+        std::fseek(o->fp, (long)off, SEEK_SET);
+    }
+    size_t n = std::fread(guest_buf(a[1]), 1, (size_t)want, o->fp);
+    if (n == 0 && want > 0) {
+        static int s_rf_eof = 0;
+        if (s_rf_eof++ < 8) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "ReadFile 0/eof h=%llx want=%u pos=%ld ov=%llx err=%d",
+                                (unsigned long long)a[0], want, std::ftell(o->fp),
+                                (unsigned long long)ov, std::ferror(o->fp));
+        }
+    }
     if (a[3]) s32(a[3], (uint32_t)n);
-    if (a[4]) zero_guest(a[4], 32);
+    if (ov != 0) {
+        const uint64_t hev = l64(ov + 0x18ull);
+        s64(ov + 0x00ull, 0ull);
+        s64(ov + 0x08ull, (uint64_t)n);
+        if (hev != 0) {
+            if (HObj* eo = handle_get(hev)) {
+                { std::lock_guard<std::mutex> g(eo->m); eo->signaled = true; }
+                eo->cv.notify_all();
+            }
+        }
+    }
+    set_last_error(0);
     return 1;
 }
 extern "C" uint64_t sh_WriteFile(CPUContext&, uint64_t* a) {
@@ -314,7 +342,12 @@ extern "C" uint64_t sh_LockFileEx(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UnlockFile(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_CancelIo(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_CancelIoEx(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_GetOverlappedResult(CPUContext&, uint64_t* a) { if (a[2]) s32(a[2], 0); return 1; }
+extern "C" uint64_t sh_GetOverlappedResult(CPUContext&, uint64_t* a) {
+    const uint64_t ov = a[1];
+    if (a[2]) s32(a[2], ov ? (uint32_t)l64(ov + 0x08ull) : 0u);
+    set_last_error(0);
+    return 1;
+}
 extern "C" uint64_t sh_DeviceIoControl(CPUContext&, uint64_t* a) { if (a[6]) s32(a[6], 0); return 0; }
 extern "C" uint64_t sh_PeekNamedPipe(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_CreateNamedPipeA(CPUContext&, uint64_t*) { return kInvalidHandleValue; }
@@ -553,7 +586,10 @@ extern "C" uint64_t sh_SetForegroundWindow(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_GetWindowThreadProcessId(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], (uint32_t)getpid()); return 1; }
 extern "C" uint64_t sh_DefWindowProcA(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_CallWindowProcW(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_PeekMessageA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_PeekMessageA(CPUContext&, uint64_t*) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return 0;
+}
 extern "C" uint64_t sh_GetMessageA(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_TranslateMessage(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_DispatchMessageA(CPUContext&, uint64_t*) { return 0; }
