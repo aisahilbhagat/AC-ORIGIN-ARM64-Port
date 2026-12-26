@@ -17989,21 +17989,6 @@ static void override_008136C0(CPUContext& c) {
             }
             s32(out_idx, node_id);
             s64(out_pkg, pkg);
-            const uint64_t p328 = l64(pkg + 0x328ull);
-            if (p328 != 0 && (p328 >= 0x800000000000ull || p328 < 0x10000ull)) {
-                static int logged = 0;
-                if (logged++ < 4) {
-                    log_info("8136-bad", pkg, p328);
-                    log_info("8136-b2", l32(pkg + 0x330ull), l32(pkg + 0x318ull));
-                    log_info("8136-b3", l64(pkg + 0x310ull), l8(pkg + 0x38ull));
-                    log_info("8136-b4", key, ebx);
-                    log_info("8136-b5", l64(pkg + 0x40ull), l64(pkg + 0x280ull));
-                    log_info("8136-b6", l32(pkg + 0x320ull), l32(pkg + 0x334ull));
-                    __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                                        "8136-name='%s' node_id=%u i=%u/%u",
-                                        (const char*)xlate(pkg + 0x48ull), node_id, i, cnt);
-                }
-            }
             const uint64_t entry = l64(l64(pkg + 0x40ull) + 0x50ull) + (uint64_t)(ebx * 24u);
             s64(arg5, l64(entry));
             if (arg6 != 0) s32(arg6, l32(entry + 0x10ull));
@@ -18012,6 +17997,23 @@ static void override_008136C0(CPUContext& c) {
         }
     }
     if (!found) {
+        static int miss_logged = 0;
+        if (miss_logged++ < 4) {
+            log_info("8136-miss", key, cnt);
+            for (uint32_t i = 0; i < cnt && i < 8; ++i) {
+                const uint64_t node = l64(vec + (uint64_t)i * 8ull);
+                const uint64_t pkg = l64(node + 0x10ull);
+                const uint64_t info = l64(pkg + 0x40ull);
+                __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                    "8136-pkg[%u] name='%s' type=%u info=%llx root=%llx t328=%llx n330=%u",
+                                    i, (const char*)xlate(pkg + 0x48ull),
+                                    (unsigned)l8(pkg + 0x38ull),
+                                    (unsigned long long)info,
+                                    info ? (unsigned long long)l64(info + 0x60ull) : 0ull,
+                                    (unsigned long long)l64(pkg + 0x328ull),
+                                    (unsigned)l32(pkg + 0x330ull));
+            }
+        }
         s32(out_idx, 0xFFFFFFFFu);
         s64(out_pkg, 0);
         s64(arg5, ~0ull);
