@@ -850,9 +850,9 @@ extern "C" uint64_t sh_GetCurrentDirectoryW(CPUContext&, uint64_t* a) { return p
 extern "C" uint64_t sh_SetCurrentDirectoryW(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_GetTempPathA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::string("/data/local/tmp/")); }
 extern "C" uint64_t sh_GetTempPathW(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::u16string(u"/data/local/tmp/")); }
-extern "C" uint64_t sh_GetSystemDirectoryA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::string("C:\\Windows\\System32")); }
-extern "C" uint64_t sh_GetSystemDirectoryW(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::u16string(u"C:\\Windows\\System32")); }
-extern "C" uint64_t sh_GetWindowsDirectoryA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 0), a[1], std::string("C:\\Windows")); }
+extern "C" uint64_t sh_GetSystemDirectoryA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 1), a[0], std::string("C:\\Windows\\System32")); }
+extern "C" uint64_t sh_GetSystemDirectoryW(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 1), a[0], std::u16string(u"C:\\Windows\\System32")); }
+extern "C" uint64_t sh_GetWindowsDirectoryA(CPUContext&, uint64_t* a) { return path_out(a_u32(a, 1), a[0], std::string("C:\\Windows")); }
 extern "C" uint64_t sh_GetFullPathNameA(CPUContext&, uint64_t* a) { std::string s = read_ansi(a[0]); write_ansi(a[2], s, (size_t)(a[1] ? a[1] : s.size() + 1)); return (uint64_t)s.size(); }
 extern "C" uint64_t sh_GetFullPathNameW(CPUContext&, uint64_t* a) { std::u16string s = read_wide(a[0]); write_wide(a[2], s, (size_t)(a[1] ? a[1] : s.size() + 1)); return (uint64_t)s.size(); }
 extern "C" uint64_t sh_GetDriveTypeW(CPUContext&, uint64_t*) { return 3; }
