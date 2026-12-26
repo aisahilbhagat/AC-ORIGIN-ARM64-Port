@@ -877,7 +877,77 @@ extern "C" uint64_t sh_CreateDXGIFactory1(CPUContext&, uint64_t* a) {
     if (a[1]) s64(a[1], fac);
     return 0; // S_OK
 }
-extern "C" uint64_t sh_D3DCompile(CPUContext&, uint64_t*) { return 0x80004005u; }
+// Minimal ID3DBlob for sh_D3DCompile so input-layout synthesis gets a valid object.
+struct FakeD3DBlob {
+    uint64_t vtbl;
+    uint32_t refs;
+    uint64_t size;
+    uint8_t* data;
+};
+static void d3dblob_qi(ac::CPUContext& c) {
+    if (c.r8) s64(c.r8, 0);
+    c.rax = 0x80004002u; // E_NOINTERFACE
+}
+static void d3dblob_addref(ac::CPUContext& c) {
+    auto* b = reinterpret_cast<FakeD3DBlob*>(c.rcx);
+    c.rax = b ? ++b->refs : 0;
+}
+static void d3dblob_release(ac::CPUContext& c) {
+    auto* b = reinterpret_cast<FakeD3DBlob*>(c.rcx);
+    if (!b) { c.rax = 0; return; }
+    if (--b->refs == 0) {
+        std::free(b->data);
+        std::free(b);
+        c.rax = 0;
+        return;
+    }
+    c.rax = b->refs;
+}
+static void d3dblob_get_ptr(ac::CPUContext& c) {
+    auto* b = reinterpret_cast<FakeD3DBlob*>(c.rcx);
+    c.rax = b ? reinterpret_cast<uint64_t>(b->data) : 0;
+}
+static void d3dblob_get_size(ac::CPUContext& c) {
+    auto* b = reinterpret_cast<FakeD3DBlob*>(c.rcx);
+    c.rax = b ? b->size : 0;
+}
+static uint64_t d3dblob_vtbl() {
+    static uint64_t v[5]{};
+    static bool init = false;
+    if (!init) {
+        v[0] = ac_host_tramp_alloc(&d3dblob_qi);
+        v[1] = ac_host_tramp_alloc(&d3dblob_addref);
+        v[2] = ac_host_tramp_alloc(&d3dblob_release);
+        v[3] = ac_host_tramp_alloc(&d3dblob_get_ptr);
+        v[4] = ac_host_tramp_alloc(&d3dblob_get_size);
+        init = true;
+    }
+    return reinterpret_cast<uint64_t>(v);
+}
+extern "C" uint64_t sh_D3DCompile(CPUContext& c, uint64_t* a) {
+    // arg0=pSrcData, arg1=SrcDataSize, ..., arg9=ppCode ([rsp+0x50]), arg10=ppErrorMsgs ([rsp+0x58])
+    const uint64_t pp_code = l64(c.rsp + 0x50ull);
+    const uint64_t pp_err  = l64(c.rsp + 0x58ull);
+    if (pp_err) s64(pp_err, 0);
+    if (!pp_code) return 0x80070057u; // E_INVALIDARG
+    const uint64_t src_addr = a[0];
+    const uint64_t src_size = (a[1] && a[1] <= (1u << 20)) ? a[1] : 0;
+    const uint64_t alloc_sz = src_size ? src_size : 16;
+    auto* b = static_cast<FakeD3DBlob*>(std::calloc(1, sizeof(FakeD3DBlob)));
+    uint8_t* buf = static_cast<uint8_t*>(std::calloc(1, (size_t)alloc_sz));
+    if (!b || !buf) { std::free(b); std::free(buf); s64(pp_code, 0); return 0x8007000Eu; }
+    if (src_addr && src_size) {
+        std::memcpy(buf, reinterpret_cast<const void*>(xlate(src_addr)), (size_t)src_size);
+    } else {
+        std::memcpy(buf, "DXBC", 4);
+    }
+    b->vtbl = d3dblob_vtbl();
+    b->refs = 1;
+    b->size = alloc_sz;
+    b->data = buf;
+    s64(pp_code, reinterpret_cast<uint64_t>(b));
+    return 0; // S_OK
+}
 extern "C" uint64_t sh_GFSDK_Aftermath_DX11_Initialize(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GFSDK_Aftermath_DX11_CreateContextHandle(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GFSDK_Aftermath_GetData(CPUContext&, uint64_t*) { return 0; }
