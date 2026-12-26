@@ -1173,13 +1173,37 @@ HRESULT tramp_update_subresource(ac::CPUContext& c) {
     return S_OK;
 }
 
-HRESULT tramp_draw(ac::CPUContext& c) { (void)c; return S_OK; }
-HRESULT tramp_draw_indexed(ac::CPUContext& c) { (void)c; return S_OK; }
-HRESULT tramp_draw_indexed_instanced(ac::CPUContext& c) { (void)c; return S_OK; }
-HRESULT tramp_draw_instanced(ac::CPUContext& c) { (void)c; return S_OK; }
-HRESULT tramp_dispatch(ac::CPUContext& c) { (void)c; return S_OK; }
+HRESULT tramp_draw(ac::CPUContext& c) {
+    static uint64_t cnt = 0;
+    if (cnt++ == 0) VKLOG("first Draw(vtx=%u, start=%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8);
+    return S_OK;
+}
+HRESULT tramp_draw_indexed(ac::CPUContext& c) {
+    static uint64_t cnt = 0;
+    if (cnt++ == 0) VKLOG("first DrawIndexed(idx=%u, start=%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8);
+    return S_OK;
+}
+HRESULT tramp_draw_indexed_instanced(ac::CPUContext& c) {
+    static uint64_t cnt = 0;
+    if (cnt++ == 0) VKLOG("first DrawIndexedInstanced(idx=%u, inst=%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8);
+    return S_OK;
+}
+HRESULT tramp_draw_instanced(ac::CPUContext& c) {
+    static uint64_t cnt = 0;
+    if (cnt++ == 0) VKLOG("first DrawInstanced(vtx=%u, inst=%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8);
+    return S_OK;
+}
+HRESULT tramp_dispatch(ac::CPUContext& c) {
+    static uint64_t cnt = 0;
+    if (cnt++ == 0) VKLOG("first Dispatch(%u,%u,%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8, (uint32_t)c.r9);
+    return S_OK;
+}
 
-HRESULT tramp_clear_rtv(ac::CPUContext& c) { (void)c; return S_OK; }
+HRESULT tramp_clear_rtv(ac::CPUContext& c) {
+    static uint64_t cnt = 0;
+    if (cnt++ == 0) VKLOG("first ClearRenderTargetView [STUB]");
+    return S_OK;
+}
 HRESULT tramp_clear_dsv(ac::CPUContext& c) { (void)c; return S_OK; }
 HRESULT tramp_om_set_rt(ac::CPUContext& c) { (void)c; return S_OK; }
 HRESULT tramp_rs_set_viewports(ac::CPUContext& c) { (void)c; return S_OK; }
@@ -1187,6 +1211,11 @@ HRESULT tramp_rs_set_viewports(ac::CPUContext& c) { (void)c; return S_OK; }
 // Swapchain trampolines
 HRESULT tramp_present(ac::CPUContext& c) {
     (void)c;
+    static uint64_t frame = 0;
+    if (frame == 0 || (frame % 60) == 0) {
+        VKLOG("Present(frame=%llu) [REAL swapchain]", (unsigned long long)frame);
+    }
+    ++frame;
     vk_backend_present();
     return S_OK;
 }
