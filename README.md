@@ -4,7 +4,7 @@ What happens when you try to statically AOT-recompile a stripped, 273,567-functi
 
 You run straight into every undocumented corner of **MSVC x64 code generation**, the **Windows UCRT & PE loader contract**, **Direct3D 11 / COM ABI assumptions**, **Clang/AArch64 optimizer behavior**, **Android seccomp & GPU driver fragmentation**, and **real-world AAA engine architecture**.
 
-This document is a **public technical reference of what we discovered** across Phases 1–4 of the port (through bring-up checkpoint `split210`). It is written for reverse engineers, static-recompiler authors, compatibility-layer developers, and anyone curious about how modern Windows C++ binaries and AnvilNext 2.0 / Scimitar actually work under the hood.
+This document is a **public technical reference of what we discovered** across Phases 1–4 of the port (through bring-up checkpoint `postlift29` / `d325649` and the first live `DataPC.forge` sneak-peek test). It is written for reverse engineers, static-recompiler authors, compatibility-layer developers, and anyone curious about how modern Windows C++ binaries and AnvilNext 2.0 / Scimitar actually work under the hood.
 
 > **Clean-Room & Copyright Notice:** This repository contains **no game binaries, no proprietary assets, no ripped shaders/media, no cracked loaders, and no generated lifted C++ shards**. All structural layouts, statistics, and ABI findings below are original engineering notes obtained from static analysis and runtime diagnostics.
 
@@ -54,15 +54,15 @@ flowchart LR
     PE["x86-64 PE Image<br/>(273,579 .pdata records)"] --> P1["Phase 1: Static Analysis<br/>IAT, Unwind/EH, RTTI,<br/>CFG/ISA, Switch Recovery,<br/>SCC Topological Batching"]
     P1 --> P2["Phase 2 / 2.5: AOT Lifter<br/>11.25M insns → 143 C++20 shards<br/>sse2neon + SSE4.2 helpers<br/>5-export lock + 16 KB align"]
     P2 --> P3["Phase 3: Android Backends<br/>io_uring (+ pread64 fallback)<br/>Oodle bridge, XAudio2→AAudio,<br/>Bink→MediaCodec, ASTC/SPAK"]
-    P3 --> P4["Phase 4: Vulkan 1.3 & Bring-Up<br/>Host-trampoline COM vtables,<br/>D3D11/DXGI bridge, thin APK,<br/>383 overrides + 43 shims"]
+    P3 --> P4["Phase 4: Vulkan & Bring-Up<br/>Host-trampoline COM vtables,<br/>D3D11/DXGI bridge, thin APK,<br/>411 overrides + 42 shims"]
 ```
 
 | Stage | Status | Concrete Engineering Outcome |
 |---|---|---|
 | **Phase 1** ([report](phase1/PHASE1_EVIDENCE_REPORT.md)) | Complete | 273,567 / 273,567 unwind-valid functions decomposed into 7 SCC-ordered batches; 857 switch tables recovered; 839 RTTI classes decoded; 1,658 import rows classified across 11 PE images; structural Ghidra 12.2 cross-check verified. |
-| **Phase 2 / 2.5** ([report](phase2/PHASE2_EVIDENCE_REPORT.md)) | Complete | 11,245,513 instructions lowered across 450 mnemonics into 143 shards; SSE4.2 `pcmpistri`/`movshdup` lowered; 364 quarantine RVAs trapped loudly; stripped `.so` shrunk from **3.9 GB → 388.7 MB** with exactly **5 exported symbols** and **0 undefined user symbols**. |
-| **Phase 3** ([report](phase3/PHASE3_EVIDENCE_REPORT.md)) | Complete | `io_uring` async reader (+ `pread64` fallback), clean-room Oodle decompression bridge, XAudio2 → AAudio COM bridge, Bink → MediaCodec H.265 bridge, tier-scoped ASTC/SPAK asset transcoder and modding overlay. |
-| **Phase 4 (`split210`)** ([report](phase4/PHASE4_EVIDENCE_REPORT.md)) | Live bring-up | Thin non-Gradle APK initializes Vulkan swapchain plumbing on real hardware (Snapdragon 8+ Gen 1 / Adreno 730, Android 15), runs past PE mapping, static TLS, security cookies, UCRT startup, worker thread spawning, RTTI/type-schema registration, JudyL/`sparsehash`/pool subsystems, the `0x528BEC0` global singleton lazy-init registry, and `0x2E10410` type-registry finalization (currently paused inside `sub_02DAD570+2292`). **No rendered game frame has been captured yet** — D3D11 `Draw*`/`Dispatch` calls remain deferred no-ops. |
+| **Phase 2 / 2.5** ([report](phase2/PHASE2_EVIDENCE_REPORT.md)) | Complete (re-lifted) | 11,245,513 instructions lowered across 450 mnemonics; SSE4.2 `pcmpistri`/`movshdup` lowered; 364 quarantine RVAs trapped loudly; Phase 2.5 stripped `.so` shrunk from **3.9 GB → 388.7 MB** with exactly **5 exported symbols** and **0 undefined user symbols**. Later re-lifted into **142 shards** with `UNW_FLAG_CHAININFO` `.pdata`-split merging (current unstripped-symbols-free dev build: `~860 MB`). |
+| **Phase 3** ([report](phase3/PHASE3_EVIDENCE_REPORT.md)) | Complete | `io_uring` async reader (+ `pread64` fallback), clean-room Oodle decompression bridge, XAudio2 → AAudio COM bridge, Bink → MediaCodec H.265 bridge, tier-scoped ASTC/SPAK asset transcoder and modding overlay (note: `.forge` transcoding in `transcode_assets.py` is still a skeleton; raw PC `.forge` files are read directly). |
+| **Phase 4 (`postlift29`, `d325649`)** ([report](phase4/PHASE4_EVIDENCE_REPORT.md)) | Live bring-up | Thin non-Gradle APK initializes real Vulkan on hardware (**Adreno (TM) 730, API `1.1.128`, swapchain `2560x1079`, 6 images, `fmt=37`**), clears all of `sub_02BF16F0` / `sub_0159C1E0` (Havok, Wwise, JSON, OpenSSL, libcurl), completes DXGI/D3D11 device + render-category registry init, dispatches **2,598** `vk_get_shader_module` calls (builtin SPIR-V fallback), and **opens + parses real `DataPC.forge` (260.4 MB)** on Android (currently paused at `sub_008118D0+752`, `SEGV 0xfffffff0`). **No rendered game frame has been captured yet** — D3D11 `Draw*`/`Dispatch` calls remain deferred no-ops. |
 
 ---
 
@@ -70,30 +70,37 @@ flowchart LR
 
 ### What Already Works (Verified on Real ARM64 Hardware)
 
-- **Static decomposition & lifting (Phases 1–2.5):** All 273,567 unwind-valid functions decomposed, lifted to C++20 across 143 shards, compiled with NDK r27c (`armv8-a+crypto`, 16 KB page alignment), and locked to exactly 5 exported symbols (`388.7 MB` stripped; `0` undefined user symbols).
-- **Android host & native backends (Phase 3):** Thin non-Gradle APK passes the hardware gate, initializes JNI via `RegisterNatives`, creates a Vulkan surface/swapchain, detects Android `seccomp` blocking `io_uring` and drops cleanly to `pread64`, and links the Oodle, XAudio2 → AAudio, and Bink → MediaCodec bridges.
-- **Live engine boot milestones reached (Phase 4, `split1`–`split210`):** With **383** `kRvaOverrides` and **43** `kRvaShims`, lifted guest execution now clears:
+- **Static decomposition & lifting (Phases 1–2.5 + `.pdata`-split re-lift):** All 273,567 unwind-valid functions decomposed, lifted to C++20 across **142** shards with `UNW_FLAG_CHAININFO` merging and force-included SSE `xlate()` wrapping, compiled with NDK r27c (`armv8-a+crypto`, 16 KB page alignment), and locked to exactly 5 exported symbols (`388.7 MB` stripped Phase 2.5 baseline; `0` undefined user symbols).
+- **Android host & native backends (Phase 3):** Thin non-Gradle APK passes the hardware gate, initializes JNI via `RegisterNatives`, brings up a real Vulkan swapchain (`Adreno (TM) 730`, `API 1.1.128`, `2560x1079`, 6 images, `fmt=37`, device-keyed pipeline cache written to disk), detects Android `seccomp` blocking `io_uring` and drops cleanly to `pread64`, and links the Oodle, XAudio2 → AAudio, and Bink → MediaCodec bridges.
+- **Live engine boot milestones reached (Phase 4, `split1`–`split213` → `postlift4`–`postlift29` + `DataPC.forge` peek):** With **411** `kRvaOverrides` and **42** `kRvaShims`, lifted guest execution now clears:
   - PE image mapping, section protections, DOS/NT header validation, and static TLS (`gs:[0x58]`)
-  - Security cookie / pointer-guard setup and UCRT startup (including delay-loaded `kernel32` API lookups)
+  - Security cookie / pointer-guard setup, UCRT startup (incl. `atof` / `parse_fp_double`), and delay-loaded `kernel32` API lookups
   - Worker thread creation and synchronization primitives
   - Custom two-level 64 KB page-table allocator, freelist pools, ring buffers, and RB-tree / recursive-spinlock paths
   - Engine RTTI / type-schema registration, JudyL radix trees, and Google `sparsehash` / `dense_hash_map` tables
-  - CPU topology / `GetLogicalProcessorInformation` / TSC calibration, `NO_PDATA` `rdtsc` leaf thunks (`0F 31`), the `0x528BEC0` global singleton lazy-init registry (all split wrappers scanned across the binary — 15 total — and `0x2D7xxxx`–`0x2F8xxxx` singletons patched), and `0x2E10410` / `0x2D781E0` type-registry finalization
+  - CPU topology / `GetLogicalProcessorInformation` / TSC calibration, `NO_PDATA` `rdtsc` leaf thunks, the `0x528BEC0` global singleton lazy-init registry, and `0x2E10410` / `0x2D781E0` type-registry finalization
+  - **All of `sub_0159C1E0` middleware init:** Havok physics/math (`0x2F60E30`, `0x2D7B8F0`, `0x2D7A980`), Wwise sample-rate & vec3 init (`0x2C5D340`, `0x2C78B90`, `0x2CA0580`), JSON string escaping (`0x317F2CF`), OpenSSL `lh_strhash` (`0x33CE1E0`), and `libcurl` `dprintf_formatf` (`0x33824F0`)
+  - **Full DXGI / D3D11 device init:** `IDXGIFactory1::EnumAdapters`/`1`, `IDXGIAdapter1` (Adreno 730), 43-slot `ID3D11Device` (`GetImmediateContext`, `CreateDeferredContext`, `CreateTexture1D/2D/3D`, `UAV`, `GS`/`HS`/`DS`, `Query`/`Predicate`/`Counter`/`ClassLinkage`), 11-slot `vk_child_vtbl` (`GetType`/`GetDesc`), and minimal refcounted `ID3DBlob` from `D3DCompile`
+  - **Render-category registry (`0x49AF780`) & shader-module loop:** Cleared `sub_00B3F070`/`sub_00B3F530`/`sub_00B38A30` and drove **2,598** `vk_get_shader_module` calls against the real Vulkan device (empty-device run without `.forge` files)
+  - **First real `.forge` archive open & parse on Android:** Staging raw `DataPC.forge` (260.4 MB) under `<asset_root>/forge/` passed `CreateFile(OPEN_EXISTING)`, header parsing (`sub_00810ED0`/`sub_00810BF0`), and package struct init (`sub_00811070`)
 
 ### What We Are Currently Stuck On
 
-1. **Immediate boot crash (`split210`):** Execution currently hits `SIGSEGV` (`SEGV_MAPERR`, fault `0x007374616d726f56` / `x0=0x2e7374616d726f56`, ASCII `"Vormats."`) inside `leaf_mem_rd` ← `leaf_dispatch(0x02D783E0)` (atomic refcount release) called from **`sub_02DAD570+2292`**, immediately after clearing `0x02E447C0`, `0x02E1B390` (`rdtsc`), `0x02E11EF0`, `0x02E109F0`, `0x02DCE7D0`, `0x02DCC890`, and `0x02E108F0` (`vt+0x40`) with zero remaining `rsp` leaks on the `0x528BEC0` list.
-   - **Call chain at stop point:** `leaf_mem_rd` ← `0x02D783E0` ← `sub_02DAD570+2292` ← `ac_singleton_lazy_init` ← `sub_02D829D0` ← `override_02D82A90` ← `sub_02D829D0` ← `sub_02D826F0` ← `sub_00F17690` ← `sub_00F669A0` ← `sub_0159C1E0` ← `sub_02BF16F0` ← `sub_02BF1ED0` ← `sub_02BF3DF0` ← `sub_03244C90`.
-   - **Next diagnostic lead:** Inspect `sub_02DAD570+2292` and the `.pdata` chains of the trace callees (`0x02DE5414`, `0x02DE5A00`, `0x02D7E8C0`, `0x02D7F4F0`, `0x02D7F500`, `0x02D84F40`, `0x02E44BE0`); keep `0x2F58990` (a 5-chunk `.pdata`-split invoked by `0xF18B80` shortly after `0xF17690` returns) on the radar.
-2. **Systemic bring-up bottleneck (the `.pdata` split tail):** Because the Phase 2 lifter emitted each `.pdata` `RUNTIME_FUNCTION` record separately, entering any new engine subsystem keeps surfacing more unlabeled cross-chunk fall-throughs (105,710 chained records exist across the binary!). Each missing fall-through leaks stack frames or corrupts nonvolatile registers, occasionally compounded by Clang `-fhalf-no-semantic-interposition` inlining small broken stubs into same-TU callers. Overcoming this cleanly at scale means either continuing targeted overrides through engine init or re-lifting with full `UNW_FLAG_CHAININFO` fragment merging.
-3. **No rendered game frame yet (graphics backend deferred):**
-   - `Draw`, `DrawIndexed`, `DrawInstanced`, `DrawIndexedInstanced`, and `Dispatch` are still recorded no-ops; `VkPipeline` and descriptor-set translation are not yet implemented.
-   - The current backend requests **Vulkan 1.3** (`dynamicRendering`, `synchronization2`), while the Android 15 test tablet's Adreno 730 driver reports **Vulkan `1.1.128`**. Reaching real rendering on that hardware requires either a Vulkan 1.1 renderpass fallback or a Vulkan 1.3-capable driver/device.
-4. **Remaining secondary gaps:**
-   - **Reactive `NO_PDATA` / mid-function dispatch:** `43,881` raw `ac_dispatch` literals target RVAs absent from the lifted function table and are handled reactively as boot reaches them.
-   - **Oodle decompression:** Still a clean-room simplified approximation rather than a bit-exact Kraken/Mermaid/Selkie/Leviathan decoder.
-   - **Audio / Video / Surface lifecycle:** XAudio2 voice state and Bink → MediaCodec presentation are simplified; `surfaceDestroyed` rebinds the window pointer without rebuilding the Vulkan swapchain yet.
-   - **Pre-window init remaining:** Boot has not yet reached `CreateWindowEx`, `D3D11CreateDevice`, `.forge` archive loading, or `Present()`.
+1. **Immediate boot crash with `DataPC.forge` staged (`pre_option2_peek`):** Worker thread `tid 7119` hits `SIGSEGV` (`SEGV_MAPERR`, fault `0xfffffff0`) inside **`sub_008118D0+752`** ← `sub_00811340+1452` ← `sub_0080EF40+7344` ← `sub_0080F4D0+16868` ← `sub_0087D3F0+732` (uptime `10s`, BuildId `9763b8b1`).
+   - **Root cause pinned:** `sub_00811340` looks up key **`0x91`** in `DataPC.forge`'s JudyL index (`0x770B10`), gets `NULL`, loads fallback `edx = [0x3C0B628] = -1`, and passes `-1` into `sub_008118D0`, which indexes `rax + (uint32_t)(-1 * 24) + 8 = 0xFFFFFFF0` with no `-1` guard. (Without `DataPC.forge` on disk, `sub_0080F4D0` ignores `sub_0080EF40 == false`, leaving `[pkg+0x40] == 0`, so `sub_008136C0` reads `xlate(0)+0x60` = `"t be run"` from the PE DOS stub as a `JudyLGet` root.)
+   - **Next diagnostic lead:** Determine whether key `0x91` is missing because of `DataPC.forge` index decoding in `sub_00810ED0`/`sub_00811070`, a `.pdata` split in `sub_00811340`/`sub_008118D0`, or because key `0x91` resides in another archive (`DataPC_dx11.forge` / `DataPC_TitleScreen.forge` / `DataPC_assets.forge`).
+2. **Two systemic lifter/header bugs discovered (queued for the next consolidated rebuild):**
+   - **`crc32v(w * 8)` bits-vs-bytes bug ([emitter.py](phase2/scripts/lifter/emitter.py#L1057)):** Emits `w * 8` (bits) while [ac_runtime.hpp](phase2/include/ac_runtime.hpp#L396) loops `int bytes = w;` (bytes) — silently corrupts all **305** lifted `crc32` instructions across `.text` (`NO_PDATA` functions like `0x00818260` work correctly via `leaf_crc32`). Four `.CRT$XCU` category constructors (`0x0006EBA0`, `0x0006EC70`, `0x0006EE00`, `0x0006F950`) are already overridden in `runtime.cpp`; the remaining sites (incl. `0x00B3F169`/`0x00B3F28B`/`0x00B3F382` and `0x0087CC32..0x0087CC70`) wait for the next full rebuild.
+   - **16/32-bit `bsrv()` bug ([ac_runtime.hpp](phase2/include/ac_runtime.hpp#L385)):** Computes `bits - 1 - __builtin_clzll(v)` instead of `63 - __builtin_clzll(v)` — returns wrapped negative indices for 16-bit and 32-bit `bsr` (fixed in `leaf_step` and bypassed in `atof`/`parse_fp_double` overrides).
+3. **Asset staging & path resolution gaps:**
+   - `resolve_asset_path()` in [host_win32.cpp](phase2/src/shim/host_win32.cpp) prefixes bare `.forge` filenames with `<asset_root>/forge/`, **but does not yet prefix bare `localization.lang` or `ShaderDataDX11.bin`** (`errno=2`).
+   - Only the 3 minimal boot files (`DataPC.forge` 260.4 MB, `ShaderDataDX11.bin` 30.2 MB, `localization.lang` 23 B) are staged on device so far; `transcode_assets.py`'s `.forge` converter is still a skeleton, and `shaders.pack` is absent (2,598 shader calls fall back to builtin SPIR-V).
+4. **No rendered game frame yet (graphics backend deferred):**
+   - `Draw`, `DrawIndexed`, `DrawInstanced`, `DrawIndexedInstanced`, and `Dispatch` are still recorded no-ops; `VkPipeline` and descriptor-set translation are not yet implemented, and `CreateInputLayout` / `CreateTexture1D`/`3D` remain stubs.
+   - Confirmed live: the Android 15 test tablet's Adreno 730 reports **Vulkan `1.1.128`** (not 1.3), though swapchain creation (`2560x1079`, 6 images, `fmt=37`) and shader-module creation already succeed.
+5. **Remaining secondary gaps:**
+   - **Residual `.pdata` overlaps & `NO_PDATA` stubs:** 37 `.pdata` overlap entries and 2 `0xC3` stubs (`0x11C2FE9`, `0x1BF7F82`) remain queued alongside the `crc32v`/`bsrv` consolidated rebuild.
+   - **Oodle / Audio / Video / Surface lifecycle:** Oodle decompression is still a clean-room simplified approximation; XAudio2 voice state and Bink → MediaCodec presentation are simplified; `surfaceDestroyed` rebinds the window pointer without rebuilding the Vulkan swapchain yet.
 
 ---
 
@@ -289,6 +296,10 @@ Every item below caused an actual runtime failure or subtle miscompilation durin
 | **Unchecked delay-load SDK context dereference** | Delay-loaded platform SDK callers can dereference `[rax + 0x68]` → vtable slot `[0]`/`[2]` on a `ContextInit` return value *before* checking whether `Init()` returned success. Returning `NULL` immediately faults against page 0 (DOS header). | Return a fake host-allocated context/interface object backed by no-op guest-dispatchable trampolines ([steam_fake_iface.patch.md](phase4/patches/steam_fake_iface.patch.md)). |
 | **Win32 crypto/TLS/topology** | `CryptAcquireContextA/W` must write a non-zero dummy `HCRYPTPROV` when `phProv != NULL` and return `1`. `GetSystemInfo` + `GetLogicalProcessorInformation` feed worker-thread and spin-count sizing (`dwNumberOfProcessors` at struct offset `32`, clamped to `32` by the engine). | Populate valid structs and clamp CPU count to host online cores; keep `TlsAlloc`/`FlsAlloc` thread-safe and preserve `Win32` logical suspend flags on thread creation. |
 | **Win64 `va_list` & `vsnprintf`** | Win64 passes `va_list` as a flat `char*` over spilled register/stack 8-byte slots — completely incompatible with AAPCS64's struct-based `va_list`. | Walk guest memory in 8-byte slots directly when overriding guest vararg routines. |
+| **`GetSystemDirectory{A,W}` / `GetWindowsDirectoryA` arg order** | Reversing `(lpBuffer, uSize)` writes length/string into the wrong register, crashing right at `sub_00008650`. | Follow exact Win32 ABI: `lpBuffer` = `a[0]`, `uSize` = `a[1]`. |
+| **Optional compute/vendor DLLs (`OpenCL.dll`)** | Returning a dummy handle for `LoadLibrary("OpenCL.dll")` lets callers resolve non-NULL bogus pointers and call `0` later. | Return `NULL` with `ERROR_MOD_NOT_FOUND` for absent optional DLLs so the engine takes its clean fallback path. |
+| **0-arg SDK string getters (`UPLAY_USER_Get*Utf8`)** | Treating 0-arg `const char*` getters as out-param writers writes a host pointer to junk `a[0]` and returns `NULL`, firing `strncpy_s` invalid-parameter → `CrashHandler::TriggerCrash` (`mov dword [2], 2`). | Return the `const char*` pointer directly in `rax`. |
+| **Relative asset paths in `CreateFile`** | Bare `.forge` filenames map to `<asset_root>/forge/<name>.forge`, whereas bare `localization.lang` and `ShaderDataDX11.bin` currently pass through unprefixed (`errno=2`). | Convert `\` → `/` and resolve known asset extensions against `asset_root()` (with missing-asset `CreateFile miss` warnings enabled in `host_win32.cpp`). |
 
 ---
 
@@ -327,11 +338,18 @@ Implemented in [phase4/src/gfx/vk_backend.hpp](phase4/src/gfx/vk_backend.hpp):
 
 | Interface | Total Slots | Notable Indices (0-based) |
 |---|---:|---|
-| `ID3D11DeviceChild` | 7 | `IUnknown` (`0..2`), `GetDevice` (`3`), private data (`4..6`) |
-| `ID3D11Device` | 40 | `CreateBuffer` (`3`), `CreateTexture2D` (`5`), `CreateSRV`/`UAV`/`RTV`/`DSV` (`7..10`), shaders (`12..18`), states (`20..23`), `CheckFormatSupport` (`29`), `CheckFeatureSupport` (`33`), `GetDeviceRemovedReason` (`37`) |
+| `ID3D11DeviceChild` (`vk_child_vtbl`) | 11 | `IUnknown` (`0..2`), `GetDevice` (`3`), private data (`4..6`), `ID3D11Resource::GetType` (`7`), `Texture`/`Buffer::GetDesc` (`10`) |
+| `ID3D11Device` | 43 | `CreateBuffer` (`3`), `CreateTexture1D/2D/3D` (`4..6`), `CreateSRV`/`UAV`/`RTV`/`DSV` (`7..10`), shaders (`12..18`), states (`20..23`), `CreateDeferredContext` (`27`), `CheckFormatSupport` (`29`), `CheckMultisampleQualityLevels` (`30`), `CheckFeatureSupport` (`33`), `GetFeatureLevel` (`37`), `GetCreationFlags` (`38`), `GetDeviceRemovedReason` (`39`), `GetImmediateContext` (`40`), `SetExceptionMode` (`41`), `GetExceptionMode` (`42`) |
 | `ID3D11DeviceContext` | 134 | `VSSetConstantBuffers` (`7`), `PSSetShaderResources` (`8`), `PSSetShader` (`9`), `VSSetShader` (`11`), `DrawIndexed` (`12`), `Draw` (`13`), `Map`/`Unmap` (`14..15`), `DrawIndexedInstanced` (`20`), `OMSetRenderTargets` (`33`), `Dispatch` (`41`), `RSSetViewports` (`44`), `CopySubresourceRegion` (`46`), `UpdateSubresource` (`48`), clears (`50..53`) |
 | `IDXGISwapChain(+1)` | 36 | `GetDevice` (`6`), `Present` (`7`), `GetBuffer` (`8`), `ResizeBuffers` (`12`), `GetDesc1` (`17`), `Present1` (`21`) |
 | `IDXGIFactory1` | 14 | `EnumAdapters` (`7`), `CreateSwapChain` (`10`), `EnumAdapters1` (`12`), `IsCurrent` (`13`) |
+| `IDXGIAdapter1` | 11 | `GetParent` (`6`), `EnumOutputs` (`7`), `GetDesc` (`8`), `CheckInterfaceSupport` (`9`), `GetDesc1` (`10`) — reports Qualcomm Adreno 730 |
+
+**Easy-to-miss MS x64 COM parameter traps (all caught live in `postlift19`–`postlift23`):**
+- `CheckMultisampleQualityLevels` writes `*pNumQualityLevels` via **`r9`** (not `r8`, which holds `SampleCount` by value — dereferencing `r8` faults at `0x1`!).
+- `GetPrivateData`, `CheckFormatSupport`, and `GetParent` write output pointers via **`r8`**; `CreateInputLayout` reads `ppInputLayout` from **stack arg 5**.
+- `IDXGIFactory1::IsCurrent` is 0-arg returning `1`; `SetFullscreenState` and `ResizeBuffers` must explicitly write `S_OK` to `c.rax`.
+- `D3DCompile` cannot just return `E_FAIL` during boot: input-layout synthesis expects a valid refcounted `ID3DBlob` (even a minimal placeholder returning `"DXBC"` / source bytes lets boot proceed cleanly).
 
 ### 5.3 `D3D11CreateDevice` 10-Argument MS x64 Stack ABI
 
@@ -352,7 +370,7 @@ r9        = Flags               (arg 3)
 
 ### 5.4 Vulkan 1.3 vs. Real Mobile GPU Drivers
 
-**Lesson:** Android OS version does **not** guarantee Vulkan 1.3 driver support. In our live test environment (Snapdragon 8+ Gen 1 / Adreno 730 on Android 15), the GPU driver reports **Vulkan `1.1.128`**. Because the backend requests Vulkan `1.3` features (`dynamicRendering`, `synchronization2`), drivers lacking 1.3 must fail gracefully and disable the GPU path cleanly rather than aborting — or else provide a Vulkan 1.1 renderpass fallback.
+**Lesson:** Android OS version does **not** guarantee Vulkan 1.3 driver support. In our live test environment (Snapdragon 8+ Gen 1 / Adreno 730 on Android 15), `ACOrigins-VK` logs `GPU: Adreno (TM) 730 (API 1.1.128)`, `swapchain: 2560x1079, 6 images, fmt=37`, and `Vulkan backend ready (Adreno)` — real device, swapchain, pipeline cache, and 2,598 `vk_get_shader_module` calls all succeed on `1.1.128`. Still, any future shader/pipeline path relying on Vulkan `1.3` features (`dynamicRendering`, `synchronization2`) must either check driver support or provide a Vulkan 1.1 renderpass fallback.
 
 ### 5.5 Device-Keyed Pipeline Caches & `SPAK` Shader Index
 
@@ -451,6 +469,8 @@ During boot, AnvilNext performs several distinct self-assembly passes:
 1. **Engine RTTI / type-schema finalization:** Builds a type descriptor graph, executes an Euler-tour DFS, propagates base-class flags downward, hashes enum values, computes schema hashes, and runs MSVC `std::sort` passes over descriptors.
 2. **Global intrusive singleton lazy-init registry:** Engine subsystems link static descriptor nodes into an intrusive singly linked list (`0x528BEC0` list head). Initialization iterates the list, checks `*slot == 0`, reads the **thread-local allocator** from `[TlsGetValue(tls_slot) + 0x58]` (falling back to a global allocator struct when TLS is null), constructs the singleton, and installs it with an atomic refcounted release (`lock cmpxchg` decrementing the packed upper 16-bit refcount by `0x10000`). Multiple singletons share the exact same 3-chunk `.pdata`-split lazy-init template; a binary-wide byte-signature scan for the 23-byte `push rbx; sub rsp, 0x20; mov rbx, rcx; call split_target; mov rax, rbx; add rsp, 0x20; pop rbx; ret` wrapper finds **15** split targets total across the entire executable.
 3. **List filter/reordering callbacks:** Before finalizing, the registry runs a recursive two-pass filter callback that separates deferred nodes (`callback(node) == 1`) into a temporary vector, grows it via a shared 3-chunk vector-grow helper, and re-appends nodes as their dependencies clear.
+4. **Render-category registry (`0x49AF780`):** Static `.CRT$XCU` constructors register 4 top-level categories (`Default` `0x27189258`, `Forward` `0x3BEE72CC`, `UI` `0x55527F8C`, `Deferred` `0x639A1776` — CRC32C hashes, sorted by insertion sort) plus 16 subcategories (`DepthOnly`, `Outline`, `Shadows`, `GBuffer`, `GBufferWithZPrepass`, `Layer`, `SkyDome`, `Transparent`, `WaterClipMask`, etc.). Crucially, `Default`'s category binder (`0x0006F950`) **inlines `crc32`** instead of calling `0x00818260`, which exposed our `crc32v(w * 8)` lifter bug by inserting `Default`'s object (`0x410BEE8`) under a bogus hash and crashing `sub_00B3F070` on `[entry+0] == 0`.
+5. **`.forge` package mount & lookup chain (`0x47A94B0`):** `sub_0080F4D0` calls `sub_0080EF40` → `sub_0080F380` (`CreateFile(..., OPEN_EXISTING)`) to open each `.forge` file, read its header (`sub_00810ED0`/`sub_00810BF0`), and allocate its package descriptor `[pkg+0x40]` (`sub_00811070`, containing the JudyL asset index at `+0x60`). Notably, `sub_0080F4D0` **ignores** `sub_0080EF40` returning `false` — when `DataPC.forge` is absent, `sub_008136C0` dereferences `[0x140000000 + 0x60]` (the PE DOS-stub ASCII `"t be run"`) directly as a `JudyLGet` root!
 
 ### 6.6 CPU Topology, TSC Calibration, `MXCSR` & Crypto Stack
 
@@ -481,13 +501,17 @@ During boot, AnvilNext performs several distinct self-assembly passes:
 9. **128-bit atomics on AArch64:** Emulated `lock cmpxchg16b` triggers `-Watomic-alignment` when guest addresses are only 8-byte aligned (16-byte alignment expected on AArch64).
 10. **Android `seccomp` blocks `io_uring`:** Android app seccomp profiles can kill or reject `io_uring_setup` / `io_uring_enter` with `SIGSYS` or `ENOSYS`. Both init-time and runtime `errno` fallback to `pread64` are mandatory ([forge_io_uring.cpp](phase3/src/io/forge_io_uring.cpp)).
 11. **Binary size, page size & export locking:** `-ffunction-sections -fdata-sections -Wl,--gc-sections`, a 5-symbol version script (`exports.map`), and `llvm-strip --strip-unneeded` cut `libacorigins.so` from **3.9 GB → 388.7 MB** while keeping **16 KB ELF page alignment** (`-Wl,-z,max-page-size=16384`) for modern Android devices.
-12. **12 GB RAM build tuning:** Compiling generated shards with `-O1 -g0`, linking with `-Wl,--threads=1`, and preserving `CMakeFiles/acorigins.rsp` (`ninja -d keeprsp`) turns single-TU runtime fixes + symbolized relinks into fast incremental cycles instead of multi-hour full rebuilds.
+12. **12 GB RAM build tuning:** Compiling generated shards with `-O1 -g0`, linking with `-Wl,--threads=2`, verifying exports once per build, and preserving `CMakeFiles/acorigins.rsp` (`ninja -d keeprsp`) turns single-TU runtime fixes + relinks into fast incremental cycles instead of multi-hour full rebuilds.
+13. **`crc32v(w * 8)` bits-vs-bytes lifter mismatch:** `emitter.py:1057` passes `w * 8` (bit width) to `crc32v()`, while `ac_runtime.hpp:396` loops `int bytes = w;` (byte count). Every lifted `crc32` instruction (**305** in `.text`) hashes 8× too many bytes with UB shifts `>= 64`, whereas `NO_PDATA` functions routed through `leaf_crc32` hash correctly — creating subtle split-brain mismatches in the same hash table.
+14. **`bsrv()` 64-bit `__builtin_clzll` bug on 16/32-bit `bsr`:** `ac_runtime.hpp:385` computes `bits - 1 - __builtin_clzll(v)` instead of `63 - __builtin_clzll(v)`, returning `-32 + bit` for 32-bit `bsr` and `-48 + bit` for 16-bit `bsr`. Only 64-bit `bsr` succeeds until fixed (bypassed inside `leaf_step` and CRT `atof`/`parse_fp_double` overrides).
+15. **Expanded `leaf_step` frameless-leaf ISA coverage:** Bring-up through middleware init required extending the two-pass `NO_PDATA` leaf interpreter with SSE1 packed float (`add/sub/mul/div/min/max/andn/or/cmp/movmsk/comiss`), SSE2 int-move/convert/unpack/shuffle/shift (`movd`/`cvtdq2ps`/`punpck*`/`pshufd`/`psll*`/`psrl*`), `pextrw`, `cvtsi2ss/sd` + `cvttss2si/sd2si`, `sqrt`/`rsqrt`/`rcp`, scalar `sd` ops, `rol`/`ror`, `0F AE` (`ldmxcsr`/`stmxcsr`/fences), and segment-hinted 11-byte MSVC NOPs (`66 66 2E 0F 1F ...`, raising the prefix scan cap to 10).
+16. **`logcat -c` placement hides `surfaceCreated` init logs:** Calling `logcat -c` after `am start` (right before tapping Launch) wipes early `ACOrigins-VK` initialization output (`GPU`, `API`, `swapchain`, `manifest tier`). Running `logcat -G 8M` and `logcat -c` *before* `am start` captures the entire startup sequence cleanly.
 
 ---
 
 ## 8. Bring-Up Diagnostic Playbook
 
-Techniques that consistently turned opaque crashes into 1-cycle root-cause fixes across 210 bring-up checkpoints:
+Techniques that consistently turned opaque crashes into 1-cycle root-cause fixes across 240+ bring-up checkpoints:
 
 1. **Exact `.pdata` chain walk first:** Before patching any crashing function, mask `UnwindData & ~0x1` and walk `UNW_FLAG_CHAININFO` recursively (with cycle guard) across its entire call subtree to override all broken fragments together.
 2. **Always check Clang inlining with `llvm-objdump`:** Before assuming a small override takes effect, verify same-TU callers emit `bl` rather than inlining the broken stub.
@@ -504,7 +528,7 @@ Techniques that consistently turned opaque crashes into 1-cycle root-cause fixes
 | [phase1/](phase1/) | Static PE/IAT/unwind/RTTI/CFG analyzers, evidence report, and offline/vendor C++20 stubs |
 | [phase2/scripts/](phase2/scripts/) | x86-64 → C++20 lifter (`emitter.py`, `lift_to_cpp20.py`), SSE repair patchers, symbol & import-shim generators |
 | [phase2/include/](phase2/include/) | Runtime/host ABI headers and force-included `sse_xlate_wrap.hpp` |
-| [phase2/src/runtime/](phase2/src/runtime/) | PE image loader, static TLS setup, thunk/leaf interpreter, host-trampoline registry, 383 `kRvaOverrides` + 43 `kRvaShims` (`runtime.cpp`), SSE4.2 helpers |
+| [phase2/src/runtime/](phase2/src/runtime/) | PE image loader, static TLS setup, thunk/leaf interpreter, host-trampoline registry, 411 `kRvaOverrides` + 42 `kRvaShims` (`runtime.cpp`), SSE4.2 helpers |
 | [phase2/src/shim/](phase2/src/shim/) | Win32, UCRT, memory (64 KB `VirtualAlloc`), thread/sync, crypto, and COM compatibility layer |
 | [phase3/](phase3/) | `io_uring` (+ `pread64` fallback), clean-room Oodle bridge, XAudio2 → AAudio, Bink → MediaCodec, ASTC/SPAK asset transcoder |
 | [phase4/](phase4/) | Static D3D11 → Vulkan 1.3 backend, asset modding map, thin bootstrap APK tooling, and device bring-up notes |
