@@ -12262,6 +12262,53 @@ static void override_02DE3320(CPUContext& c) {
     c.rsp += 8;
 }
 
+static void override_03268100(CPUContext& c) {
+    // PE 0x03268100 (ucrtbase atof): avoids broken 32-bit bsrv() in ac_runtime.hpp:385
+    // inside sub_032639D8's big_integer float parser.
+    double val = 0.0;
+    if (c.rcx) {
+        const char* s = reinterpret_cast<const char*>(xlate(c.rcx));
+        char* end = nullptr;
+        errno = 0;
+        val = std::strtod(s, &end);
+    }
+    std::memset(&c.xmm[0], 0, 16);
+    std::memcpy(&c.xmm[0].u64[0], &val, 8);
+    c.rsp += 8;
+}
+
+static void override_03268218(CPUContext& c) {
+    // PE 0x03268218 (ucrtbase parse_floating_point<c_string_character_source<char>, double>).
+    // rcx=locale, rdx=source ({ptr, endptr_out}), r8=double* out. Returns SLD_STATUS.
+    uint64_t src_obj = c.rdx;
+    uint64_t out_ptr = c.r8;
+    if (!src_obj || !out_ptr) {
+        if (src_obj) {
+            uint64_t ep = l64(src_obj + 8ull);
+            if (ep) s64(ep, l64(src_obj));
+        }
+        c.rax = 1u; // SLD_NODIGITS
+        c.rsp += 8;
+        return;
+    }
+    uint64_t cur_guest = l64(src_obj);
+    const char* s = cur_guest ? reinterpret_cast<const char*>(xlate(cur_guest)) : "";
+    char* end = const_cast<char*>(s);
+    errno = 0;
+    double val = std::strtod(s, &end);
+    uint64_t new_guest = cur_guest + (uint64_t)(end - s);
+    s64(src_obj, new_guest);
+    uint64_t ep = l64(src_obj + 8ull);
+    if (ep) s64(ep, new_guest);
+    uint64_t bits = 0;
+    std::memcpy(&bits, &val, 8);
+    s64(out_ptr, bits);
+    if (end == s) c.rax = 1u; // SLD_NODIGITS
+    else if (errno == ERANGE) c.rax = (std::fabs(val) == HUGE_VAL) ? 3u : 2u; // OVERFLOW / UNDERFLOW
+    else c.rax = 0u; // SLD_OK
+    c.rsp += 8;
+}
+
 static void override_033824F0(CPUContext& c) {
     // libcurl dprintf_formatf(data=rcx, stream=rdx, fmt=r8, va_list=r9).
     // Bypasses quarantined sub_03381DA0 (dprintf_Pass1) and sub_03381CC0.
@@ -17950,6 +17997,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02E13570u, &override_02E13570},
     {0x02E0FD10u, &override_02E0FD10},
     {0x02DE3320u, &override_02DE3320},
+    {0x03268100u, &override_03268100},
+    {0x03268218u, &override_03268218},
     {0x033824F0u, &override_033824F0},
     {0x0317F2CFu, &override_0317F2CF},
     {0x031DDABAu, &override_031DDABA},
@@ -18793,7 +18842,10 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             uint32_t total = i + m.len;
             if (commit) {
                 uint64_t v = m.is_reg ? leaf_gpr_rd(c, m.rm, w, has_rex) : leaf_mem_rd(resolve_ea(m, i, total), w);
-                leaf_gpr_wr(c, m.reg, bsrv(c, v, w), w, has_rex);
+                uint64_t vm = v & mask_for(w);
+                c.flags.zf = (vm == 0);
+                uint64_t res = vm ? (uint64_t)(63 - __builtin_clzll(vm)) : 0ull;
+                leaf_gpr_wr(c, m.reg, res, w, has_rex);
             }
             return fin(total, 0);
         }
@@ -20090,6 +20142,8 @@ void sub_02D73810(CPUContext& c) { ac::override_02D73810(c); }
 void sub_02E13570(CPUContext& c) { ac::override_02E13570(c); }
 void sub_02E0FD10(CPUContext& c) { ac::override_02E0FD10(c); }
 void sub_02DE3320(CPUContext& c) { ac::override_02DE3320(c); }
+void sub_03268100(CPUContext& c) { ac::override_03268100(c); }
+void sub_03268218(CPUContext& c) { ac::override_03268218(c); }
 void sub_033824F0(CPUContext& c) { ac::override_033824F0(c); }
 void sub_031DDABA(CPUContext& c) { ac::override_031DDABA(c); }
 void sub_010C6560(CPUContext& c) { ac::override_010C6560(c); }
