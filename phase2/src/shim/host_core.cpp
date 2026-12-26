@@ -625,14 +625,7 @@ static inline void consume_wait_obj_locked(HObj* o) {
 }
 extern "C" uint64_t sh_WaitForSingleObject(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
-    if (!o) {
-        static int s_wfso_bad = 0;
-        if (s_wfso_bad++ < 8) {
-            __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "WFSO bad handle=%llx ms=%u",
-                                (unsigned long long)a[0], a_u32(a, 1));
-        }
-        return kWaitFailed;
-    }
+    if (!o) return kWaitFailed;
     uint32_t ms = a_u32(a, 1);
     if (o->kind == HK_THREAD) {
         if (ms == 0xffffffffu) { if (o->th.joinable()) o->th.join(); return kWaitObject0; }

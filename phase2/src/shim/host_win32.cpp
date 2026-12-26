@@ -173,8 +173,7 @@ uint64_t create_file(uint64_t* a, bool wide) {
     if (!f && want_write && (disp == 4 || disp == 3)) f = std::fopen(path.c_str(), "w+b");
     if (!f) {
         int err = errno;
-        static int s_cf_miss_all = 0;
-        if (s_cf_miss_all++ < 16 || is_asset_log_path(raw) || is_asset_log_path(path)) {
+        if (is_asset_log_path(raw) || is_asset_log_path(path)) {
             __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
                                 "CreateFile miss wide=%d raw='%s' resolved='%s' errno=%d",
                                 (int)wide, raw.c_str(), path.c_str(), err);
@@ -183,46 +182,22 @@ uint64_t create_file(uint64_t* a, bool wide) {
         return kInvalidHandleValue;
     }
     HObj* o = new HObj(); o->kind = HK_FILE; o->fp = f;
-    uint64_t h = handle_new(o);
-    if (is_asset_log_path(raw)) {
-        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "CreateFile OK h=%llx raw='%s'",
-                            (unsigned long long)h, raw.c_str());
-    }
-    return h;
+    return handle_new(o);
 }
 extern "C" uint64_t sh_CreateFileW(CPUContext& c, uint64_t* a) { (void)c; return create_file(a, true); }
 extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o || !o->fp) {
-        static std::atomic<uint64_t> s_rf_bad{0};
-        uint64_t bc = s_rf_bad.fetch_add(1, std::memory_order_relaxed);
-        if (bc < 4) {
-            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                                "rf-badh #%llu h=%llx o=%p fp=%p want=%u ov=%llx",
-                                (unsigned long long)bc, (unsigned long long)a[0],
-                                (void*)o, o ? (void*)o->fp : nullptr, U32(a, 2),
-                                (unsigned long long)a[4]);
-        }
         set_last_error(kErrorInvalidHandle);
         return 0;
     }
     const uint32_t want = U32(a, 2);
     const uint64_t ov = a[4];
-    uint64_t ov_off = 0;
     if (ov != 0) {
-        ov_off = (uint64_t)l32(ov + 0x10ull) | ((uint64_t)l32(ov + 0x14ull) << 32);
+        const uint64_t ov_off = (uint64_t)l32(ov + 0x10ull) | ((uint64_t)l32(ov + 0x14ull) << 32);
         std::fseek(o->fp, (long)ov_off, SEEK_SET);
     }
     size_t n = std::fread(guest_buf(a[1]), 1, (size_t)want, o->fp);
-    static std::atomic<uint64_t> s_rf_cnt{0};
-    const uint64_t rfc = s_rf_cnt.fetch_add(1, std::memory_order_relaxed);
-    if ((rfc >= 200 && rfc < 204) || (rfc >= 10000 && rfc < 10004) || (rfc % 200000 == 0 && rfc > 0)) {
-        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                            "rf-stat #%llu h=%llx off=%llx want=%u n=%zu pos=%ld ov=%llx",
-                            (unsigned long long)rfc, (unsigned long long)a[0],
-                            (unsigned long long)ov_off, want, n, std::ftell(o->fp),
-                            (unsigned long long)ov);
-    }
     if (n == 0 && want > 0) {
         static int s_rf_eof = 0;
         if (s_rf_eof++ < 8) {
@@ -250,15 +225,6 @@ extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_WriteFile(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o || !o->fp) {
-        static std::atomic<uint64_t> s_rf_bad{0};
-        uint64_t bc = s_rf_bad.fetch_add(1, std::memory_order_relaxed);
-        if (bc < 4) {
-            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                                "rf-badh #%llu h=%llx o=%p fp=%p want=%u ov=%llx",
-                                (unsigned long long)bc, (unsigned long long)a[0],
-                                (void*)o, o ? (void*)o->fp : nullptr, U32(a, 2),
-                                (unsigned long long)a[4]);
-        }
         set_last_error(kErrorInvalidHandle);
         return 0;
     }
@@ -289,15 +255,6 @@ extern "C" uint64_t sh_SetFilePointer(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_SetFilePointerEx(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o || !o->fp) {
-        static std::atomic<uint64_t> s_rf_bad{0};
-        uint64_t bc = s_rf_bad.fetch_add(1, std::memory_order_relaxed);
-        if (bc < 4) {
-            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                                "rf-badh #%llu h=%llx o=%p fp=%p want=%u ov=%llx",
-                                (unsigned long long)bc, (unsigned long long)a[0],
-                                (void*)o, o ? (void*)o->fp : nullptr, U32(a, 2),
-                                (unsigned long long)a[4]);
-        }
         set_last_error(kErrorInvalidHandle);
         return 0;
     }

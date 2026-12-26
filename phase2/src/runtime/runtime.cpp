@@ -118,13 +118,6 @@ static thread_local AcGuestTrace g_guest_trace[kGuestTraceCount];
 static thread_local uint32_t g_guest_trace_pos = 0;
 static std::atomic<uint64_t> g_disp_seq{0};
 static std::atomic<uint64_t> g_disp_rva{0};
-static std::atomic<uint32_t> g_snap_epoch{0};
-static std::atomic<uint32_t> g_8136_cnt{0};
-static std::atomic<uint64_t> g_8136_last_key{0};
-static std::atomic<uint32_t> g_8136_last_found{0};
-static std::atomic<uint32_t> g_615370_cnt{0};
-static std::atomic<uint32_t> g_7ffa60_cnt{0};
-static thread_local uint32_t t_snap_epoch = 0;
 static inline void guest_trace(uint64_t rva, uint32_t kind) {
     g_disp_seq.fetch_add(1, std::memory_order_relaxed);
     g_disp_rva.store(rva, std::memory_order_relaxed);
@@ -132,19 +125,6 @@ static inline void guest_trace(uint64_t rva, uint32_t kind) {
     g_guest_trace[p].rva  = rva;
     g_guest_trace[p].ret  = (uint64_t)__builtin_return_address(0);
     g_guest_trace[p].kind = kind;
-    const uint32_t ep = g_snap_epoch.load(std::memory_order_relaxed);
-    if (__builtin_expect(ep != t_snap_epoch, 0)) {
-        t_snap_epoch = ep;
-        char buf[256];
-        int off = snprintf(buf, sizeof(buf), "thr-snap tid=%d rva=%llx prev:", (int)gettid(), (unsigned long long)rva);
-        uint32_t total = g_guest_trace_pos < kGuestTraceCount ? g_guest_trace_pos : kGuestTraceCount;
-        uint32_t show = total < 8 ? total : 8;
-        for (uint32_t i = 0; i < show && off < (int)sizeof(buf) - 16; ++i) {
-            uint32_t idx = (g_guest_trace_pos - show + i) & (kGuestTraceCount - 1u);
-            off += snprintf(buf + off, sizeof(buf) - (size_t)off, " %x", (unsigned)g_guest_trace[idx].rva);
-        }
-        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "%s", buf);
-    }
 }
 
 extern thread_local CPUContext* ac_current_ctx;
@@ -598,35 +578,6 @@ uint64_t ac_run(uint32_t rva) {
             uint32_t ipos = g_import_trace_pos.load(std::memory_order_relaxed);
             uint32_t last_imp = g_import_trace[(ipos + 11) % 12].idx;
             log_info("hb-ctx", c->rip, ((uint64_t)ipos << 32) | last_imp);
-            if (c->rip == 0x88e750ull && (i == 4 || i == 8)) {
-                const uint64_t q = l64(0x047B0540ull);
-                const uint64_t fs = l64(0x047A94B0ull);
-                log_info("hb-fs", fs, fs ? l64(fs) : 0ull);
-                log_info("hb-io", ((uint64_t)g_8136_cnt.load() << 32) | g_615370_cnt.load(),
-                         ((uint64_t)g_7ffa60_cnt.load() << 32) | g_8136_last_found.load());
-                log_info("hb-io-k", g_8136_last_key.load(), 0ull);
-                if (q >= 0x10000ull) {
-                    const uint64_t act = l64(q + 0x380ull);
-                    log_info("hb-q", act, l32(q + 0x348ull));
-                    log_info("hb-ev", l64(q + 0x3C8ull), l32(q + 0x3D8ull));
-                    if (act >= 0x10000ull) {
-                        log_info("hb-act0", l64(act), ((uint64_t)l32(act + 0x3Cull) << 32) | l32(act + 0x38ull));
-                    }
-                    for (uint32_t k = 0; k < 18; ++k) {
-                        const uint64_t sub = q + 0x100ull + (uint64_t)k * 0x20ull;
-                        const uint32_t n = l32(sub + 8ull);
-                        if (n != 0) {
-                            const uint64_t arr = l64(sub);
-                            const uint32_t hd = l32(sub + 0x10ull);
-                            const uint32_t cap = l32(sub + 0x14ull);
-                            const uint64_t it = (arr >= 0x10000ull && cap) ? l64(arr + (uint64_t)(hd % cap) * 8ull) : 0ull;
-                            log_info("hb-slot", ((uint64_t)k << 32) | n, it);
-                            break;
-                        }
-                    }
-                }
-                g_snap_epoch.fetch_add(1, std::memory_order_relaxed);
-            }
             if (cur_seq == prev_seq) {
                 if (++stalled >= 2) {
                     log_info("hb-stall-trap", cur_seq, cur_rva);
@@ -715,31 +666,6 @@ static void dispatch_direct(CPUContext& c, uint64_t target) {
     if (target >= kImageBase && (uint64_t)rva >= kSizeOfImage) { unknown_target(c, target); return; }
     guest_trace(rva, 1);
     if (try_rva_override(c, rva)) return;
-    if (rva == 0x615370u) {
-        uint32_t n = g_615370_cnt.fetch_add(1, std::memory_order_relaxed);
-        if (n < 4) log_info("615370-hit", c.r9, l32(c.rsp + 0x30ull));
-    } else if (rva == 0x7FFA60u) {
-        uint32_t n = g_7ffa60_cnt.fetch_add(1, std::memory_order_relaxed);
-        if (n < 4 || (n >= 10000 && n < 10004)) {
-            uint64_t st_p = c.rdx ? l64(c.rdx + 8ull) : 0ull;
-            log_info("7ffa60-hit", c.rcx, st_p ? l32(st_p + 0x48ull) : 0xdeadbeefull);
-            log_info("7ffa60-ret", c.rsp ? l64(c.rsp) : 0ull, c.rdx);
-            if (c.rdx) log_info("7ffa60-rdx", l64(c.rdx), st_p);
-            if (st_p) log_info("7ffa60-st", l64(st_p + 0x20ull), ((uint64_t)l32(st_p + 0x48ull) << 32) | l8(st_p + 0x4Cull));
-        }
-    } else if (rva == 0x636DB0u) {
-        static std::atomic<uint32_t> s_wf_snap{0};
-        uint32_t ep = g_snap_epoch.load(std::memory_order_relaxed);
-        if (ep > s_wf_snap.load(std::memory_order_relaxed) && s_wf_snap.exchange(ep) < ep) {
-            log_info("wfso-636", c.rcx, c.rcx ? l64(c.rcx) : 0ull);
-        }
-    } else if (rva == 0x635E20u) {
-        static std::atomic<uint32_t> s_se_snap{0};
-        uint32_t ep = g_snap_epoch.load(std::memory_order_relaxed);
-        if (ep > s_se_snap.load(std::memory_order_relaxed) && s_se_snap.exchange(ep) < ep) {
-            log_info("sete-635", c.rcx, c.rcx ? l64(c.rcx) : 0ull);
-        }
-    }
     uint32_t lo = 0, hi = kFuncCount;
     while (lo < hi) {
         uint32_t mid = (lo + hi) >> 1;
@@ -18017,8 +17943,6 @@ static void override_008136C0(CPUContext& c) {
 
     const uint64_t mgr = c.rcx;
     const uint64_t key = c.rdx;
-    g_8136_cnt.fetch_add(1, std::memory_order_relaxed);
-    g_8136_last_key.store(key, std::memory_order_relaxed);
     const uint64_t out_idx = c.r8;
     const uint64_t out_pkg = c.r9;
     const uint64_t arg5 = l64(orig_rsp + 0x28ull);
@@ -18071,12 +17995,10 @@ static void override_008136C0(CPUContext& c) {
             s64(arg5, l64(entry));
             if (arg6 != 0) s32(arg6, l32(entry + 0x10ull));
             found = true;
-            g_8136_last_found.store(1u, std::memory_order_relaxed);
             break;
         }
     }
     if (!found) {
-        g_8136_last_found.store(0u, std::memory_order_relaxed);
         s32(out_idx, 0xFFFFFFFFu);
         s64(out_pkg, 0);
         s64(arg5, ~0ull);
@@ -20066,6 +19988,37 @@ void ac_dispatch(CPUContext& c, uint64_t target) {
             }
         }
     } abi_watch(c, rva);
+    if (rva == 0x8a0f70u) {
+        static std::atomic<uint32_t> s_a0f70_n{0};
+        const uint32_t n = s_a0f70_n.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t s = c.rcx;
+        const uint32_t nchunks = s >= 0x10000ull ? l32(s + 0x40ull) : 0u;
+        const uint32_t idx = s >= 0x10000ull ? l32(s + 0x48ull) : 0u;
+        const uint32_t skip = (uint32_t)c.rdx;
+        const bool bad = (skip > 0x100000u) || (idx != 0xffffffffu && idx >= nchunks);
+        if (n < 8u || bad) {
+            const uint64_t tbl = s >= 0x10000ull ? l64(s + 0x38ull) : 0ull;
+            const uint32_t f58 = s >= 0x10000ull ? l32(s + 0x58ull) : 0u;
+            const uint32_t f68 = s >= 0x10000ull ? l32(s + 0x68ull) : 0u;
+            const uint32_t f88 = s >= 0x10000ull ? l32(s + 0x88ull) : 0u;
+            const uint32_t f9x = s >= 0x10000ull ? l16(s + 0x90ull) : 0u;
+            const uint64_t inner = s >= 0x10000ull ? l64(s + 0x30ull) : 0ull;
+            log_info("a0f70-in", s, ((uint64_t)n << 32) | skip);
+            log_info("a0f70-sz", ((uint64_t)nchunks << 32) | idx, ((uint64_t)f58 << 32) | f68);
+            log_info("a0f70-fl", ((uint64_t)f88 << 32) | f9x, tbl);
+            if (tbl >= 0x10000ull && nchunks > 0) {
+                log_info("a0f70-t0", l64(tbl), nchunks > 1 ? l64(tbl + 8ull) : 0ull);
+            }
+            log_info("a0f70-ret", c.rsp ? l64(c.rsp) : 0ull, inner);
+        }
+    } else if (rva == 0x8a0ef0u) {
+        static std::atomic<uint32_t> s_a0ef0_n{0};
+        const uint32_t n = s_a0ef0_n.fetch_add(1, std::memory_order_relaxed);
+        const uint32_t d = (uint32_t)c.rdx;
+        if (n < 4u || d == 0u || d > 0x100000u) {
+            log_info("a0ef0-in", ((uint64_t)n << 32) | d, c.rcx);
+        }
+    }
     if (rva < kSizeOfImage && try_rva_override(c, (uint32_t)rva)) return;
     uint32_t lo = 0, hi = kFuncCount;
     while (lo < hi) {
