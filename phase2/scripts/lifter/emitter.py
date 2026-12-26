@@ -1054,7 +1054,7 @@ class Emitter:
         if base == "crc32":
             w = self.op_size(ops[1])
             out.append(self.write_gpr(ops[0].reg, "crc32v((uint32_t)%s, %s, %d)" %
-                                      (self.read_gpr(ops[0].reg), self.read_op(insn, ops[1], "i", w), w * 8)))
+                                      (self.read_gpr(ops[0].reg), self.read_op(insn, ops[1], "i", w), w)))
             return
 
         if base.startswith("aes"):
@@ -1199,7 +1199,7 @@ class Emitter:
             base_op = {"fiadd": "+", "fisub": "-", "fisubr": "-", "fimul": "*",
                        "fidiv": "/", "fidivr": "/"}[mn]
             rev = mn in ("fisubr", "fidivr")
-            lhs, rhs = ("%s, %s" % (other, st(0))) if rev else ("%s, %s" % (st(0), other))
+            lhs, rhs = (other, st(0)) if rev else (st(0), other)
             out.append("%s = (AcQuad)(%s %s %s);" % (st(0), lhs, base_op, rhs))
             return
         if mn in ("ficom", "ficomp"):

@@ -382,7 +382,7 @@ static inline uint64_t bsfv(CPUContext& c, uint64_t v, int w) {
 static inline uint64_t bsrv(CPUContext& c, uint64_t v, int w) {
     v &= mask_for(w); c.flags.zf = v == 0;
     if (!v) return 0;
-    unsigned bits = w * 8; return (uint64_t)(bits - 1 - __builtin_clzll(v));
+    return (uint64_t)(63 - __builtin_clzll(v));
 }
 static inline uint64_t bswapv(uint64_t v, int w) {
     return w == 8 ? __builtin_bswap64(v) : w == 4 ? __builtin_bswap32((uint32_t)v) : __builtin_bswap16((uint16_t)v);
