@@ -18844,6 +18844,20 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
+        if (p66 && op2 == 0xC5) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || !m.is_reg) return false;
+            if (avail - i - m.len < 1) return false;
+            if (reject_rsp_wr(m.reg, (rex & 8) ? 8 : 4)) return false;
+            uint32_t total = i + m.len + 1;
+            if (commit) {
+                uint8_t lane = p[i + m.len] & 7u;
+                uint16_t val = 0u;
+                std::memcpy(&val, ((const uint8_t*)&c.xmm[m.rm]) + lane * 2, 2);
+                leaf_gpr_wr(c, m.reg, val, (rex & 8) ? 8 : 4, has_rex);
+            }
+            return fin(total, 1);
+        }
         if (op2 == 0xC6) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
