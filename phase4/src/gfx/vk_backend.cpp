@@ -137,6 +137,8 @@ const AcGuid* primary_iid(uint64_t kind) {
         case kObjSwapChain:    return &IID_IDXGISwapChain_;
         case kObjBuffer:       return &IID_ID3D11Buffer_;
         case kObjTexture:      return &IID_ID3D11Texture2D_;
+        case kObjTexture1D:
+        case kObjTexture3D:    return nullptr;
         case kObjSRV:          return &IID_ID3D11ShaderResourceView_;
         case kObjRTV:          return &IID_ID3D11RenderTargetView_;
         case kObjDSV:          return &IID_ID3D11DepthStencilView_;
@@ -1028,6 +1030,23 @@ HRESULT tramp_create_buffer(ac::CPUContext& c) {
     return *pp ? S_OK : E_FAIL;
 }
 
+HRESULT tramp_create_texture_nd(ac::CPUContext& c, uint64_t kind, size_t desc_sz) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kind);
+    if (h && g && c.rdx) {
+        TextureMeta tm{};
+        std::memcpy(tm.desc_bytes, reinterpret_cast<const void*>(xlate(c.rdx)), desc_sz);
+        tm.has_desc = true;
+        g->textures[h] = tm;
+    }
+    *pp = h;
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return h ? S_OK : E_FAIL;
+}
+HRESULT tramp_create_texture1d(ac::CPUContext& c) { return tramp_create_texture_nd(c, kObjTexture1D, 32); }
+HRESULT tramp_create_texture3d(ac::CPUContext& c) { return tramp_create_texture_nd(c, kObjTexture3D, 36); }
 HRESULT tramp_create_texture2d(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
@@ -1044,6 +1063,7 @@ HRESULT tramp_create_srv(ac::CPUContext& c) {
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjSRV);
     c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
 }
+HRESULT tramp_create_uav(ac::CPUContext& c) { return tramp_create_srv(c); }
 HRESULT tramp_create_rtv(ac::CPUContext& c) {
     auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
     if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
@@ -1083,6 +1103,20 @@ HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind) {
 HRESULT tramp_create_vs(ac::CPUContext& c) { return tramp_create_shader(c, kObjVertexShader); }
 HRESULT tramp_create_ps(ac::CPUContext& c) { return tramp_create_shader(c, kObjPixelShader); }
 HRESULT tramp_create_cs(ac::CPUContext& c) { return tramp_create_shader(c, kObjComputeShader); }
+HRESULT tramp_create_gs(ac::CPUContext& c) { return tramp_create_shader(c, kObjVertexShader); }
+HRESULT tramp_create_gs_so(ac::CPUContext& c) {
+    uint64_t arg9 = host_arg(c, 9);
+    auto* pp = reinterpret_cast<uint64_t*>(arg9 ? xlate(arg9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjVertexShader);
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
+}
+HRESULT tramp_create_class_linkage(ac::CPUContext& c) {
+    auto* pp = reinterpret_cast<uint64_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjSampler);
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
+}
 
 HRESULT tramp_create_state(ac::CPUContext& c) {
     auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
@@ -1316,9 +1350,11 @@ HRESULT tramp_res_get_type(ac::CPUContext& c) {
     auto* out = reinterpret_cast<uint32_t*>(c.rdx ? xlate(c.rdx) : 0);
     if (out) {
         const uint64_t kind = obj_kind(c.rcx);
-        if (kind == kObjBuffer) *out = 1;       // D3D11_RESOURCE_DIMENSION_BUFFER
-        else if (kind == kObjTexture) *out = 3; // D3D11_RESOURCE_DIMENSION_TEXTURE2D
-        else *out = 0;                          // D3D11_RESOURCE_DIMENSION_UNKNOWN
+        if (kind == kObjBuffer) *out = 1;         // D3D11_RESOURCE_DIMENSION_BUFFER
+        else if (kind == kObjTexture1D) *out = 2; // D3D11_RESOURCE_DIMENSION_TEXTURE1D
+        else if (kind == kObjTexture) *out = 3;   // D3D11_RESOURCE_DIMENSION_TEXTURE2D
+        else if (kind == kObjTexture3D) *out = 4; // D3D11_RESOURCE_DIMENSION_TEXTURE3D
+        else *out = 0;                            // D3D11_RESOURCE_DIMENSION_UNKNOWN
     }
     c.rax = 0;
     return S_OK;
@@ -1329,12 +1365,13 @@ HRESULT tramp_res_get_desc(ac::CPUContext& c) {
     auto* dst = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
     if (!dst) { c.rax = 0; return S_OK; }
     const uint64_t kind = obj_kind(c.rcx);
-    if (kind == kObjTexture) {
-        std::memset(dst, 0, 44);
+    if (kind == kObjTexture || kind == kObjTexture1D || kind == kObjTexture3D) {
+        const size_t n = (kind == kObjTexture) ? 44 : (kind == kObjTexture3D ? 36 : 32);
+        std::memset(dst, 0, n);
         if (g) {
             auto it = g->textures.find(c.rcx);
             if (it != g->textures.end() && it->second.has_desc) {
-                std::memcpy(dst, it->second.desc_bytes, 44);
+                std::memcpy(dst, it->second.desc_bytes, n);
             }
         }
     } else if (kind == kObjBuffer) {
@@ -1367,18 +1404,29 @@ void build_vtables() {
         dev_vtbl[kDevAddRef] = host_stub(tramp_addref);
         dev_vtbl[kDevRelease] = host_stub(tramp_release);
         dev_vtbl[kDevCreateBuffer] = host_stub(tramp_create_buffer);
+        dev_vtbl[kDevCreateTexture1D] = host_stub(tramp_create_texture1d);
         dev_vtbl[kDevCreateTexture2D] = host_stub(tramp_create_texture2d);
+        dev_vtbl[kDevCreateTexture3D] = host_stub(tramp_create_texture3d);
         dev_vtbl[kDevCreateSRV] = host_stub(tramp_create_srv);
+        dev_vtbl[kDevCreateUAV] = host_stub(tramp_create_uav);
         dev_vtbl[kDevCreateRTV] = host_stub(tramp_create_rtv);
         dev_vtbl[kDevCreateDSV] = host_stub(tramp_create_dsv);
         dev_vtbl[kDevCreateInputLayout] = host_stub(tramp_create_input_layout);
         dev_vtbl[kDevCreateVertexShader] = host_stub(tramp_create_vs);
+        dev_vtbl[kDevCreateGeometryShader] = host_stub(tramp_create_gs);
+        dev_vtbl[kDevCreateGeometryShaderSO] = host_stub(tramp_create_gs_so);
         dev_vtbl[kDevCreatePixelShader] = host_stub(tramp_create_ps);
+        dev_vtbl[kDevCreateHullShader] = host_stub(tramp_create_gs);
+        dev_vtbl[kDevCreateDomainShader] = host_stub(tramp_create_gs);
         dev_vtbl[kDevCreateComputeShader] = host_stub(tramp_create_cs);
+        dev_vtbl[kDevCreateClassLinkage] = host_stub(tramp_create_class_linkage);
         dev_vtbl[kDevCreateBlendState] = host_stub(tramp_create_blend);
         dev_vtbl[kDevCreateDepthStencilState] = host_stub(tramp_create_depthstencil);
         dev_vtbl[kDevCreateRasterizerState] = host_stub(tramp_create_rasterizer);
         dev_vtbl[kDevCreateSamplerState] = host_stub(tramp_create_sampler);
+        dev_vtbl[kDevCreateQuery] = host_stub(tramp_create_state);
+        dev_vtbl[kDevCreatePredicate] = host_stub(tramp_create_state);
+        dev_vtbl[kDevCreateCounter] = host_stub(tramp_create_state);
         dev_vtbl[kDevCreateDeferredContext] = host_stub(tramp_create_deferred_context);
         dev_vtbl[kDevCheckFormatSupport] = host_stub(tramp_check_format_support);
         dev_vtbl[kDevCheckMultisampleLevels] = host_stub(tramp_check_msaa);
