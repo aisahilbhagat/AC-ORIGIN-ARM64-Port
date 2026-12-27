@@ -20173,32 +20173,56 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
-        if (!pf3 && !pf2 && !p66 && op2 == 0xC2) {
+        if (op2 == 0xC2) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
             if (avail - i - m.len < 1) return false;
             uint8_t pred = p[i + m.len] & 7u;
             uint32_t total = i + m.len + 1;
             if (commit) {
-                AcXMM src{};
-                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
-                for (int k = 0; k < 4; ++k) {
-                    float a, b;
-                    std::memcpy(&a, &c.xmm[m.reg].u32[k], 4);
-                    std::memcpy(&b, &src.u32[k], 4);
+                auto eval_cmp = [&](double a, double b) -> bool {
                     bool u = std::isnan(a) || std::isnan(b);
-                    bool res = false;
                     switch (pred) {
-                        case 0: res = !u && (a == b); break;
-                        case 1: res = !u && (a < b); break;
-                        case 2: res = !u && (a <= b); break;
-                        case 3: res = u; break;
-                        case 4: res = u || (a != b); break;
-                        case 5: res = u || !(a < b); break;
-                        case 6: res = u || !(a <= b); break;
-                        case 7: res = !u; break;
+                        case 0: return !u && (a == b);
+                        case 1: return !u && (a < b);
+                        case 2: return !u && (a <= b);
+                        case 3: return u;
+                        case 4: return u || (a != b);
+                        case 5: return u || !(a < b);
+                        case 6: return u || !(a <= b);
+                        default: return !u;
                     }
-                    c.xmm[m.reg].u32[k] = res ? 0xFFFFFFFFu : 0u;
+                };
+                if (pf3) {
+                    uint32_t bu = m.is_reg ? c.xmm[m.rm].u32[0] : (uint32_t)leaf_mem_rd(resolve_ea(m, i, total), 4);
+                    float a, b;
+                    std::memcpy(&a, &c.xmm[m.reg].u32[0], 4);
+                    std::memcpy(&b, &bu, 4);
+                    c.xmm[m.reg].u32[0] = eval_cmp((double)a, (double)b) ? 0xFFFFFFFFu : 0u;
+                } else if (pf2) {
+                    uint64_t bu = m.is_reg ? c.xmm[m.rm].u64[0] : leaf_mem_rd(resolve_ea(m, i, total), 8);
+                    double a, b;
+                    std::memcpy(&a, &c.xmm[m.reg].u64[0], 8);
+                    std::memcpy(&b, &bu, 8);
+                    c.xmm[m.reg].u64[0] = eval_cmp(a, b) ? 0xFFFFFFFFFFFFFFFFull : 0ull;
+                } else if (p66) {
+                    AcXMM src{};
+                    if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                    for (int k = 0; k < 2; ++k) {
+                        double a, b;
+                        std::memcpy(&a, &c.xmm[m.reg].u64[k], 8);
+                        std::memcpy(&b, &src.u64[k], 8);
+                        c.xmm[m.reg].u64[k] = eval_cmp(a, b) ? 0xFFFFFFFFFFFFFFFFull : 0ull;
+                    }
+                } else {
+                    AcXMM src{};
+                    if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                    for (int k = 0; k < 4; ++k) {
+                        float a, b;
+                        std::memcpy(&a, &c.xmm[m.reg].u32[k], 4);
+                        std::memcpy(&b, &src.u32[k], 4);
+                        c.xmm[m.reg].u32[k] = eval_cmp((double)a, (double)b) ? 0xFFFFFFFFu : 0u;
+                    }
                 }
             }
             return fin(total, 1);
