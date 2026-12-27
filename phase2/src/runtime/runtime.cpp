@@ -19837,7 +19837,7 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
-        if (op2 == 0xBD) {
+        if (op2 == 0xBC || op2 == 0xBD) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
             if (reject_rsp_wr(m.reg, w)) return false;
@@ -19846,7 +19846,9 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
                 uint64_t v = m.is_reg ? leaf_gpr_rd(c, m.rm, w, has_rex) : leaf_mem_rd(resolve_ea(m, i, total), w);
                 uint64_t vm = v & mask_for(w);
                 c.flags.zf = (vm == 0);
-                uint64_t res = vm ? (uint64_t)(63 - __builtin_clzll(vm)) : 0ull;
+                uint64_t res = vm ? ((op2 == 0xBC) ? (uint64_t)__builtin_ctzll(vm)
+                                                   : (uint64_t)(63 - __builtin_clzll(vm)))
+                                  : 0ull;
                 leaf_gpr_wr(c, m.reg, res, w, has_rex);
             }
             return fin(total, 0);
