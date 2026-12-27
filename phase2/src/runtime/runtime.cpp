@@ -18922,6 +18922,38 @@ static void epilogue_0065A9F8(CPUContext& c) {
 
 // postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
 // and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+// postlift81: quarantined epilogues in PE 0x00E10000..0x00E75000
+// (each sits immediately before an embedded switch table).
+static void override_00E1B0C5(CPUContext& c) {
+    c.rsp += 0xE0ull;
+    c.rbx = pop64(c);
+    c.rsp += 8ull;
+}
+
+static void override_00E32EF7(CPUContext& c) {
+    const uint32_t v = l32(c.rdi + 8ull);
+    c.rax = (c.rax & ~0xFFull) | (uint64_t)(v >= 0x20000u ? 1u : 0u);
+    c.rsp += 0x50ull;
+    c.r15 = pop64(c);
+    c.rdi = pop64(c);
+    c.rsi = pop64(c);
+    c.rbp = pop64(c);
+    c.rbx = pop64(c);
+    c.rsp += 8ull;
+}
+
+static void override_00E45E83(CPUContext& c) {
+    c.rsp += 0xE0ull;
+    c.r15 = pop64(c);
+    c.r14 = pop64(c);
+    c.r12 = pop64(c);
+    c.rdi = pop64(c);
+    c.rsi = pop64(c);
+    c.rbx = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift80: the only 3 quarantined epilogues in PE 0x00D40000..0x00D70000
 // (each sits immediately before an embedded switch table).
 static void override_00D55E9A(CPUContext& c) {
@@ -19548,6 +19580,9 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00D55E9Au, &override_00D55E9A},
     {0x00D567BEu, &override_00D567BE},
     {0x00D56E6Cu, &override_00D56E6C},
+    {0x00E1B0C5u, &override_00E1B0C5},
+    {0x00E32EF7u, &override_00E32EF7},
+    {0x00E45E83u, &override_00E45E83},
     {0x02D715F0u, &override_02D715F0},
     {0x02F31F00u, &override_02F31F00},
     {0x02F50890u, &override_02F50890},
@@ -22420,3 +22455,6 @@ void sub_006FFB96(CPUContext& c) { ac::override_006FFB96(c); }
 void sub_00D55E9A(CPUContext& c) { ac::override_00D55E9A(c); }
 void sub_00D567BE(CPUContext& c) { ac::override_00D567BE(c); }
 void sub_00D56E6C(CPUContext& c) { ac::override_00D56E6C(c); }
+void sub_00E1B0C5(CPUContext& c) { ac::override_00E1B0C5(c); }
+void sub_00E32EF7(CPUContext& c) { ac::override_00E32EF7(c); }
+void sub_00E45E83(CPUContext& c) { ac::override_00E45E83(c); }
