@@ -18851,7 +18851,196 @@ static void override_02F31F00(CPUContext& c) {
     hk_finish_array_helper(c, 0x80ull, 0x02F32320ull, 0x02F31F2Full);
 }
 
+// postlift73: chained switch-table targets of PE 0x0065A550 (table at 0x0065AA28,
+// byte map at 0x0065AA44, shared epilogue at 0x0065A9F8..0x0065AA25).
+static uint64_t resolve_0065A550_ptr(uint64_t rdi) {
+    if (l8(rdi + 9ull) == 0u) return 0ull;
+    return ((l8(rdi + 0xAull) & 0x10u) != 0u) ? rdi : l64(rdi);
+}
+
+static void epilogue_0065A9F8(CPUContext& c) {
+    c.r14 = l64(c.rsp + 0xD8ull);
+    c.rbx = l64(c.rsp + 0x108ull);
+    c.r15 = l64(c.rsp + 0xD0ull);
+    c.rsi = l64(c.rsp + 0x110ull);
+    c.rax = (c.rax & ~0xFFull) | 1ull;
+    c.rsp += 0xE0ull;
+    c.r12 = pop64(c);
+    c.rdi = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
+static void exec_0065A550_case(CPUContext& c, int which) {
+    switch (which) {
+    case 0: { // 0x0065A9A8: clear [ptr+8]
+        const uint64_t p = resolve_0065A550_ptr(c.rdi);
+        if (p) s64(p + 8ull, 0ull);
+        break;
+    }
+    case 1: { // 0x0065A9C0: clear [ptr]
+        const uint64_t p = resolve_0065A550_ptr(c.rdi);
+        if (p) s64(p, 0ull);
+        break;
+    }
+    case 2: { // 0x0065A9DB: clear [ptr] and [ptr+8]
+        const uint64_t p = resolve_0065A550_ptr(c.rdi);
+        if (p) { s64(p, 0ull); s64(p + 8ull, 0ull); }
+        break;
+    }
+    case 3: { // 0x0065A6E7
+        const uint64_t rdi = c.rdi;
+        const uint64_t rbp = c.rbp;
+        const uint64_t r12_in = c.r12;
+        const uint32_t dx16 = (uint32_t)(c.rdx & 0xFFFFull);
+        s64(rbp - 0x51ull, c.rdx);
+        s32(rbp - 0x51ull, dx16);
+        c.rcx = rbp - 0x51ull;
+        push64(c, 0x0065A6FAull);
+        ac_dispatch(c, 0x00660AE0ull);
+        const uint64_t r15 = c.rax;
+        const uint64_t r14 = resolve_0065A550_ptr(rdi);
+        const uint32_t ebx = l32(r15 + 0x80ull);
+        s64(rbp - 9ull, 0ull);
+        s64(rbp - 1ull, 0ull);
+        s64(rbp + 0x17ull, 0ull);
+        s64(rbp + 0x1Full, 0ull);
+        uint64_t found_rdx = 0ull;
+        if (ebx != 0u) {
+            push64(c, 0x0065A73Eull);
+            ac_dispatch(c, 0x005D2D70ull);
+            const uint32_t tid = (uint32_t)(c.rax & 0xFFFFFFFFull);
+            auto* rwlock = reinterpret_cast<uint32_t*>(xlate(0x03BF1D30ull));
+            if (l32(0x03BF1D34ull) == tid) {
+                __atomic_fetch_add(rwlock, 1u, __ATOMIC_SEQ_CST);
+            } else {
+                for (;;) {
+                    const uint32_t cur = __atomic_load_n(rwlock, __ATOMIC_ACQUIRE);
+                    if ((cur & 0x7FF00000u) == 0u) {
+                        const uint32_t old = __atomic_fetch_add(rwlock, 1u, __ATOMIC_SEQ_CST);
+                        if (((old + 1u) & 0x7FF00000u) == 0u) break;
+                        __atomic_fetch_sub(rwlock, 1u, __ATOMIC_SEQ_CST);
+                    }
+                    __asm__ volatile("yield");
+                }
+            }
+            c.r8 = rbp - 0x21ull;
+            c.rdx = ebx;
+            c.rcx = kImageBase + 0x03BF1BE8ull;
+            push64(c, 0x0065A763ull);
+            ac_dispatch(c, 0x0066F7B0ull);
+            if ((c.rax & 0xFFull) == 0ull) {
+                c.r8 = rbp - 0x21ull;
+                c.rdx = ebx;
+                c.rcx = kImageBase + 0x03BF1B80ull;
+                push64(c, 0x0065A779ull);
+                ac_dispatch(c, 0x0066F7B0ull);
+            }
+            __atomic_fetch_sub(rwlock, 1u, __ATOMIC_SEQ_CST);
+            found_rdx = l64(rbp - 0x21ull);
+        }
+        s32(c.rsp + 0x20ull, (uint32_t)(r12_in & 1ull));
+        c.rcx = kImageBase + 0x03BF11D0ull;
+        c.rdx = found_rdx;
+        c.r8 = rbp + 0x17ull;
+        c.r9 = r14;
+        push64(c, 0x0065A7A0ull);
+        ac_dispatch(c, 0x0065D4C0ull);
+        if (c.rax == 0ull) {
+            c.rcx = resolve_0065A550_ptr(rdi);
+            c.rdx = 0ull;
+            c.r8 = l32(r15 + 0x8Cull);
+            push64(c, 0x0065A7CCull);
+            ac_dispatch(c, 0x03248C00ull);
+        }
+        break;
+    }
+    case 4: { // 0x0065A803: unconditional clear [ptr]
+        const uint64_t p = resolve_0065A550_ptr(c.rdi);
+        s64(p, 0ull);
+        break;
+    }
+    case 5: { // 0x0065A826
+        const uint64_t rdi = c.rdi;
+        const uint64_t rbp = c.rbp;
+        uint32_t r12d = (uint32_t)(c.r12 & 0xFFFFFFFFull);
+        uint64_t rbx = 0ull;
+        if ((r12d & 2u) != 0u) {
+            const uint32_t tag = l32(c.r8);
+            uint64_t arg_rdx = 0ull;
+            if (tag != 0u) {
+                s32(rbp - 0x69ull, tag);
+                arg_rdx = rbp - 0x69ull;
+            } else {
+                s32(rbp - 0x65ull, (uint32_t)(c.rdx >> 32));
+                arg_rdx = rbp - 0x65ull;
+            }
+            s64(rbp + 0x07ull, 0ull);
+            s64(rbp + 0x0Full, 0ull);
+            s64(rbp - 0x19ull, 0ull);
+            s64(rbp - 0x11ull, 0ull);
+            c.rcx = kImageBase + 0x03BF1B80ull;
+            c.rdx = arg_rdx;
+            push64(c, 0x0065A86Cull);
+            ac_dispatch(c, 0x00660BA0ull);
+            r12d &= 1u;
+            const uint64_t r14 = c.rax;
+            if (r14 != 0ull) {
+                const uint32_t fl = l32(r14 + 0x88ull);
+                if ((fl & 0x8800u) != 0u) {
+                    s64(rbp - 0x19ull, 0ull);
+                    s64(rbp - 0x11ull, 0ull);
+                    r12d = 1u;
+                }
+                if (l32(r14 + 0x90ull) != 0u && ((fl >> 2) & 1u) == 0u) {
+                    const uint64_t v0 = l64(l64(r14));
+                    if (((fl >> 9) & 1u) != 0u) {
+                        c.rcx = r14;
+                        c.rdx = rbp - 0x19ull;
+                        c.r8 = 0ull;
+                        c.r9 = r12d;
+                        push64(c, 0x0065A96Full);
+                    } else {
+                        c.rcx = rbp - 0x19ull;
+                        c.rdx = 0ull;
+                        c.r8 = r12d;
+                        push64(c, 0x0065A97Full);
+                    }
+                    ac_dispatch(c, v0);
+                    rbx = c.rax;
+                }
+            }
+        }
+        const uint64_t p = resolve_0065A550_ptr(rdi);
+        if (p) {
+            s64(p, 0ull);
+            if (rbx) s64(p, rbx);
+        }
+        break;
+    }
+    case 6: // 0x0065A9F8: epilogue only
+    default:
+        break;
+    }
+    epilogue_0065A9F8(c);
+}
+
+static void override_0065A9A8(CPUContext& c) { exec_0065A550_case(c, 0); }
+static void override_0065A9C0(CPUContext& c) { exec_0065A550_case(c, 1); }
+static void override_0065A9DB(CPUContext& c) { exec_0065A550_case(c, 2); }
+static void override_0065A6E7(CPUContext& c) { exec_0065A550_case(c, 3); }
+static void override_0065A803(CPUContext& c) { exec_0065A550_case(c, 4); }
+static void override_0065A826(CPUContext& c) { exec_0065A550_case(c, 5); }
+static void override_0065A9F8(CPUContext& c) { exec_0065A550_case(c, 6); }
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x0065A6E7u, &override_0065A6E7},
+    {0x0065A803u, &override_0065A803},
+    {0x0065A826u, &override_0065A826},
+    {0x0065A9A8u, &override_0065A9A8},
+    {0x0065A9C0u, &override_0065A9C0},
+    {0x0065A9DBu, &override_0065A9DB},
+    {0x0065A9F8u, &override_0065A9F8},
     {0x02D715F0u, &override_02D715F0},
     {0x02F31F00u, &override_02F31F00},
     {0x02F50890u, &override_02F50890},
