@@ -944,7 +944,42 @@ extern "C" uint64_t sh_XInputGetCapabilities(CPUContext&, uint64_t* a) {
     if (a[2]) { zero_guest(a[2], 20); s32(a[2], 4); s32(a[2] + 4, 0xF3FF); }
     return 0;
 }
-extern "C" uint64_t sh_DirectInput8Create(CPUContext&, uint64_t* a) { if (a[3]) s64(a[3], 0); return 0x80004005u; }
+// postlift101: [STUB:headless-dinput8] minimal IDirectInput8W so sub_00824E50 allocates
+// [[0x047AA780]+0x78]+8 (preventing NULL vtable call at 0x008358D8). Enumerates 0 devices.
+namespace {
+struct GuestDi8Obj { uint64_t vtbl; };
+uint64_t g_di8_vtbl[11]{};
+GuestDi8Obj g_di8_obj{};
+std::once_flag g_di8_once;
+void di8_qi(CPUContext& c) { if (c.r8) s64(c.r8, 0); c.rax = 0x80004002u; }
+void di8_addref(CPUContext& c) { c.rax = 2u; }
+void di8_release(CPUContext& c) { c.rax = 1u; }
+void di8_create_device(CPUContext& c) { if (c.r8) s64(c.r8, 0); c.rax = 0x80040154u; } // DIERR_DEVICENOTREG
+void di8_ok(CPUContext& c) { c.rax = 0u; } // DI_OK (EnumDevices reports 0 devices)
+void di8_get_status(CPUContext& c) { c.rax = 0x80070015u; } // DIERR_NOTINITIALIZED
+void di8_find_device(CPUContext& c) { c.rax = 0x80040154u; }
+} // namespace
+extern "C" uint64_t sh_DirectInput8Create(CPUContext&, uint64_t* a) {
+    if (!a[3]) return E_POINTER;
+    std::call_once(g_di8_once, [] {
+        g_di8_vtbl[0] = acshim::host_stub(di8_qi);
+        g_di8_vtbl[1] = acshim::host_stub(di8_addref);
+        g_di8_vtbl[2] = acshim::host_stub(di8_release);
+        g_di8_vtbl[3] = acshim::host_stub(di8_create_device);
+        g_di8_vtbl[4] = acshim::host_stub(di8_ok);
+        g_di8_vtbl[5] = acshim::host_stub(di8_get_status);
+        g_di8_vtbl[6] = acshim::host_stub(di8_ok);
+        g_di8_vtbl[7] = acshim::host_stub(di8_ok);
+        g_di8_vtbl[8] = acshim::host_stub(di8_find_device);
+        g_di8_vtbl[9] = acshim::host_stub(di8_ok);
+        g_di8_vtbl[10] = acshim::host_stub(di8_ok);
+        g_di8_obj.vtbl = reinterpret_cast<uint64_t>(g_di8_vtbl);
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "[STUB:headless-dinput8] DirectInput8Create -> empty IDirectInput8W");
+    });
+    s64(a[3], reinterpret_cast<uint64_t>(&g_di8_obj));
+    return S_OK;
+}
 
 // ------------------------------------------------------------- audio / video
 extern "C" uint64_t sh_timeGetDevCaps(CPUContext&, uint64_t* a) { if (a[0]) { s32(a[0], 1); s32(a[0] + 4, 1000); } return 0; }

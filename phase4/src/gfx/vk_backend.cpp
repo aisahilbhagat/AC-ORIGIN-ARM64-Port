@@ -1241,17 +1241,31 @@ HRESULT tramp_unmap(ac::CPUContext&) { return S_OK; }
 HRESULT tramp_update_subresource(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     const uint64_t dst = c.rdx;
+    const uint64_t dst_box_va = c.r9;
     uint64_t arg4 = host_arg(c, 4);
     const void* src = reinterpret_cast<const void*>(arg4 ? xlate(arg4) : 0);
     if (!g || !src) { c.rax = E_INVALIDARG; return E_INVALIDARG; }
     auto it = g->buffers.find(dst);
     if (it != g->buffers.end() && it->second.mapped) {
-        const uint64_t pitch = host_arg(c, 5);
-        const uint64_t depth_pitch = host_arg(c, 6);
+        const uint32_t pitch = (uint32_t)host_arg(c, 5);
+        const uint32_t depth_pitch = (uint32_t)host_arg(c, 6);
+        uint64_t dst_off = 0;
         uint64_t n = it->second.size;
-        if (depth_pitch) n = std::min<uint64_t>(n, depth_pitch);
-        else if (pitch) n = std::min<uint64_t>(n, pitch);
-        std::memcpy(it->second.mapped, src, (size_t)n);
+        if (dst_box_va) {
+            const auto* box = reinterpret_cast<const uint32_t*>(xlate(dst_box_va));
+            if (box[3] <= box[0] || box[0] >= it->second.size) { c.rax = S_OK; return S_OK; }
+            dst_off = (uint64_t)box[0];
+            n = std::min<uint64_t>(it->second.size - dst_off, (uint64_t)(box[3] - box[0]));
+            static std::atomic<bool> logged_box{false};
+            if (!logged_box.exchange(true)) {
+                VKLOG("first UpdateSubresource pDstBox=[%u..%u) of buf %llu B [REAL]",
+                      box[0], box[3], (unsigned long long)it->second.size);
+            }
+        } else {
+            if (depth_pitch) n = std::min<uint64_t>(n, (uint64_t)depth_pitch);
+            else if (pitch) n = std::min<uint64_t>(n, (uint64_t)pitch);
+        }
+        std::memcpy(static_cast<uint8_t*>(it->second.mapped) + dst_off, src, (size_t)n);
     }
     c.rax = S_OK;
     return S_OK;
