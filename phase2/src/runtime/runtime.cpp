@@ -18922,6 +18922,20 @@ static void epilogue_0065A9F8(CPUContext& c) {
 
 // postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
 // and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+// postlift83: the 4 identical 13-byte NO_PDATA shrink-wrapped listener guards
+// (test edx, 0xFFFFFFFD; je rel32; ret) sitting outside .pdata before valid targets.
+static void guard_edx_mask_tail(CPUContext& c, uint32_t mask, uint64_t target) {
+    if (((uint32_t)(c.rdx & 0xFFFFFFFFull) & mask) == 0u) {
+        ac_dispatch(c, target);
+        return;
+    }
+    c.rsp += 8ull;
+}
+static void override_00DB88E0(CPUContext& c) { guard_edx_mask_tail(c, 0xFFFFFFFDu, 0x00DBD750ull); }
+static void override_00DD0F90(CPUContext& c) { guard_edx_mask_tail(c, 0xFFFFFFFDu, 0x00DD25B0ull); }
+static void override_013BF6B0(CPUContext& c) { guard_edx_mask_tail(c, 0xFFFFFFFDu, 0x013C89B0ull); }
+static void override_020BF000(CPUContext& c) { guard_edx_mask_tail(c, 0xFFFFFFFDu, 0x020C2F60ull); }
+
 // postlift82: the 3 identical 9-byte NO_PDATA shrink-wrapped guards
 // (test edx, edx; je rel32; ret) sitting outside .pdata before valid targets.
 static void guard_edx_zero_tail(CPUContext& c, uint64_t target) {
@@ -19594,6 +19608,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00D55E9Au, &override_00D55E9A},
     {0x00D567BEu, &override_00D567BE},
     {0x00D56E6Cu, &override_00D56E6C},
+    {0x00DB88E0u, &override_00DB88E0},
+    {0x00DD0F90u, &override_00DD0F90},
     {0x00E1B0C5u, &override_00E1B0C5},
     {0x00E32EF7u, &override_00E32EF7},
     {0x00E45E83u, &override_00E45E83},
@@ -19608,6 +19624,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x01036DD0u, &override_01036DD0},
     {0x01025720u, &override_01025720},
     {0x0111EDD0u, &override_0111EDD0},
+    {0x013BF6B0u, &override_013BF6B0},
+    {0x020BF000u, &override_020BF000},
     {0x025002F0u, &override_025002F0},
     {0x00AC60B2u, &override_00AC60B2},
     {0x00AC615Fu, &override_00AC615F},
