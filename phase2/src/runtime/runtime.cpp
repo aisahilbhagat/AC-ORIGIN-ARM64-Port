@@ -19043,6 +19043,59 @@ static void override_005D1052(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift87: PE 0x014EFAA0..0x014EFB1C (SoundSystem startup bank load).
+// When Init.bnk is missing, original tears down Wwise ([0x05283240]=0, [0x04279980]=0)
+// while leaving static [0x04278FF0]=1, causing 0x014F1FC0->0x014ECDD0->0x02CA6800(NULL).
+// Clear [0x04278FF0]=0 strictly on the Init.bnk-failed teardown path so staged audio
+// continues working untouched when sounddata/PC is present.
+static void override_014EFAA0(CPUContext& c) {
+    const uint64_t mgr = c.rcx;
+    if (l8(mgr + 0x17Full) == 0u) {
+        c.rsp += 8ull;
+        return;
+    }
+    const uint64_t saved_rdi = c.rdi;
+    const uint64_t saved_rbx = c.rbx;
+    c.rdi = mgr;
+    push64(c, saved_rdi);
+    c.rsp -= 0x20ull;
+    c.rcx = c.rdi;
+    push64(c, 0x014EFABCull);
+    ac_dispatch(c, 0x014DDB00ull);
+    for (uint32_t i = 0; i < 2u; ++i) {
+        c.rcx = c.rdi;
+        c.rdx = (uint64_t)i;
+        push64(c, 0x014EFACAull);
+        ac_dispatch(c, 0x014F0FC0ull);
+    }
+    c.rbx = saved_rbx;
+    if (l8(c.rdi + 0x30ull) == 0u) {
+        c.rcx = c.rdi;
+        c.rdx = kImageBase + 0x035EB610ull; // L"Init.bnk"
+        push64(c, 0x014EFAEBull);
+        ac_dispatch(c, 0x014F0800ull);
+        if ((uint8_t)c.rax == 0u) {
+            c.rcx = c.rdi;
+            push64(c, 0x014EFB10ull);
+            ac_dispatch(c, 0x014FA680ull);
+            s8(kImageBase + 0x04279980ull, 0u);
+            s8(kImageBase + 0x04278FF0ull, 0u);
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "[STUB:headless-audio] Init.bnk missing -> [0x04278FF0]=0");
+            c.rsp += 0x20ull;
+            c.rdi = pop64(c);
+            c.rsp += 8ull;
+            return;
+        }
+        s8(c.rdi + 0x30ull, 1u);
+    }
+    c.rcx = c.rdi;
+    c.rdx = 1ull;
+    c.rsp += 0x20ull;
+    c.rdi = pop64(c);
+    ac_dispatch(c, 0x014F09E0ull);
+}
+
 // postlift80: the only 3 quarantined epilogues in PE 0x00D40000..0x00D70000
 // (each sits immediately before an embedded switch table).
 static void override_00D55E9A(CPUContext& c) {
@@ -20140,6 +20193,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x009F5660u, &override_009F5660},
     {0x009F5A00u, &override_009F5A00},
     {0x0159CD10u, &override_0159CD10},
+    {0x014EFAA0u, &override_014EFAA0},
     {0x0159CE70u, &override_0159CE70},
     {0x0006EBA0u, &override_0006EBA0},
     {0x0006EC70u, &override_0006EC70},
@@ -22484,6 +22538,7 @@ void sub_009F4470(CPUContext& c) { ac::override_009F4470(c); }
 void sub_009F5660(CPUContext& c) { ac::override_009F5660(c); }
 void sub_009F5A00(CPUContext& c) { ac::override_009F5A00(c); }
 void sub_0159CD10(CPUContext& c) { ac::override_0159CD10(c); }
+void sub_014EFAA0(CPUContext& c) { ac::override_014EFAA0(c); }
 void sub_0159CE70(CPUContext& c) { ac::override_0159CE70(c); }
 void sub_03242BB4(CPUContext& c) { ac::override_03242BB4(c); }
 void sub_03248460(CPUContext& c) { ac::override_03248460(c); }

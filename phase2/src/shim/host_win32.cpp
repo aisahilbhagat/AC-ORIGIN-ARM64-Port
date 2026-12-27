@@ -123,7 +123,8 @@ static std::string resolve_asset_path(const std::string& path) {
     // Check for known game asset prefixes
     static const char* prefixes[] = {
         "data/", "Data/", "forge/", "Forge/", "videos/", "Videos/",
-        "textures/", "Textures/", "audio/", "Audio/", "sound/", "Sound/"
+        "textures/", "Textures/", "audio/", "Audio/", "sound/", "Sound/",
+        "sounddata/", "Sounddata/"
     };
     for (const char* p : prefixes) {
         if (norm.rfind(p, 0) == 0) {
