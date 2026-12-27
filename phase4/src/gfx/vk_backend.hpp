@@ -128,16 +128,16 @@ enum ContextSlot : uint32_t {
     kCtxGenerateMips = 54, kCtxResolveSubresource = 55
 };
 
-// IDXGISwapChain indices
+// IDXGISwapChain indices (0..2 IUnknown, 3..5 IDXGIObject, 6 GetParent, 7 GetDevice, 8 Present...)
 enum SwapChainSlot : uint32_t {
     kScQueryInterface = 0, kScAddRef = 1, kScRelease = 2,
-    kScSetPrivateData = 3, kScSetPrivateDataInterface = 4, kScGetParent = 5,
-    kScGetDevice = 6, kScPresent = 7, kScGetBuffer = 8,
-    kScSetFullscreenState = 9, kScGetFullscreenState = 10, kScGetDesc = 11,
-    kScResizeBuffers = 12, kScResizeTarget = 13, kScGetContainingOutput = 14,
-    kScGetFrameStatistics = 15, kScGetLastPresentCount = 16,
-    kScGetDesc1 = 17, kScGetFullscreenDesc = 18, kScGetHwnd = 19,
-    kScGetCoreWindow = 20, kScPresent1 = 21
+    kScSetPrivateData = 3, kScSetPrivateDataInterface = 4, kScGetPrivateData = 5,
+    kScGetParent = 6, kScGetDevice = 7, kScPresent = 8, kScGetBuffer = 9,
+    kScSetFullscreenState = 10, kScGetFullscreenState = 11, kScGetDesc = 12,
+    kScResizeBuffers = 13, kScResizeTarget = 14, kScGetContainingOutput = 15,
+    kScGetFrameStatistics = 16, kScGetLastPresentCount = 17,
+    kScGetDesc1 = 18, kScGetFullscreenDesc = 19, kScGetHwnd = 20,
+    kScGetCoreWindow = 21, kScPresent1 = 22
 };
 
 // IDXGIFactory1 indices
@@ -193,7 +193,7 @@ static const AcGuid IID_IDXGIAdapter1_ =
 static const AcGuid IID_ID3D11Buffer_ =
     {0x4852EBF9, 0x60B2, 0x428E, {0x9D,0x2A,0x9F,0xAE,0x8D,0x1C,0x2C,0x0C}};
 static const AcGuid IID_ID3D11Texture2D_ =
-    {0x6F15AAF2, 0xD208, 0x4E89, {0x9A,0xB4,0x48,0x95,0xDF,0xDD,0xFD,0x6D}};
+    {0x6F15AAF2, 0xD208, 0x4E89, {0x9A,0xB4,0x48,0x95,0x35,0xD3,0x4F,0x9C}};
 static const AcGuid IID_ID3D11ShaderResourceView_ =
     {0xB0E06FE0, 0x8192, 0x4E1A, {0xB1,0xCA,0x36,0xD7,0x41,0x47,0x10,0xB2}};
 static const AcGuid IID_ID3D11RenderTargetView_ =
