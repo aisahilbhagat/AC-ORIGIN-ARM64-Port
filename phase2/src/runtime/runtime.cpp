@@ -18877,6 +18877,64 @@ static void epilogue_0065A9F8(CPUContext& c) {
 
 // postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
 // and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+// postlift75: quarantined reflection property-setter dispatcher PE 0x0066CCF0..0x0066D004
+// (embedded jump table 0x0066CF84 + byte map 0x0066CFC0).
+static void override_0066CCF0(CPUContext& c) {
+    const uint64_t prop = c.rcx;
+    const uint64_t obj = c.rdx;
+    const uint64_t fn = c.r8;
+    const uint64_t meta = l64(prop + 8ull);
+    c.rsp -= 0x28ull;
+    s64(c.rsp + 0x30ull, meta);
+    const uint8_t tag = (uint8_t)((meta >> 8) & 0xFFu);
+    const uint64_t ptr = (l8(prop + 9ull) == 0u)
+                             ? 0ull
+                             : (((l8(prop + 0xAull) & 0x10u) != 0u) ? prop : l64(prop));
+    bool do_call = true;
+    uint64_t ret_rva = 0x0066CD47ull;
+    switch (tag) {
+    case 0x01: case 0x02: case 0x03: case 0x04:
+        c.rdx = l8(ptr);
+        break;
+    case 0x05: case 0x06:
+        c.rdx = l16(ptr);
+        break;
+    case 0x07: case 0x08: case 0x0B:
+        c.rdx = l32(ptr);
+        break;
+    case 0x09: case 0x0A: case 0x41: case 0x42:
+        c.rdx = l64(ptr);
+        break;
+    case 0x10:
+        c.xmm[1].u64[0] = 0ull;
+        c.xmm[1].u64[1] = 0ull;
+        c.xmm[1].u32[0] = l32(ptr);
+        ret_rva = 0x0066CEDDull;
+        break;
+    case 0x20:
+        c.xmm[1].u64[0] = l64(ptr);
+        c.xmm[1].u64[1] = 0ull;
+        ret_rva = 0x0066CF0Cull;
+        break;
+    case 0x11: case 0x1E:
+    case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
+    case 0x19: case 0x1F: case 0x40: case 0x43: case 0x44:
+        c.rdx = ptr;
+        ret_rva = 0x0066CF7Cull;
+        break;
+    default:
+        do_call = false;
+        break;
+    }
+    if (do_call) {
+        c.rcx = obj;
+        push64(c, ret_rva);
+        ac_dispatch(c, fn);
+    }
+    c.rsp += 0x28ull;
+    c.rsp += 8ull;
+}
+
 static void override_0065AA10(CPUContext& c) {
     c.rsi = l64(c.rsp + 0x110ull);
     tail_0065AA18(c);
@@ -19057,6 +19115,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0065A9F8u, &override_0065A9F8},
     {0x0065AA10u, &override_0065AA10},
     {0x0065AA18u, &override_0065AA18},
+    {0x0066CCF0u, &override_0066CCF0},
     {0x02D715F0u, &override_02D715F0},
     {0x02F31F00u, &override_02F31F00},
     {0x02F50890u, &override_02F50890},
@@ -21919,3 +21978,4 @@ void sub_00B75F30(CPUContext& c) { ac::override_00B75F30(c); }
 void sub_0327E710(CPUContext& c) { ac::override_0327E710(c); }
 void sub_0065AA10(CPUContext& c) { ac::override_0065AA10(c); }
 void sub_0065AA18(CPUContext& c) { ac::override_0065AA18(c); }
+void sub_0066CCF0(CPUContext& c) { ac::override_0066CCF0(c); }
