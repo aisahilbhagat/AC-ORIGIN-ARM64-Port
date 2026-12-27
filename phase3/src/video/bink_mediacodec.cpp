@@ -16,6 +16,7 @@
 #include <queue>
 #include <string>
 #include <vector>
+#include <cctype>
 #include <cstring>
 #include <cstdint>
 #include <cstddef>
@@ -48,6 +49,9 @@ struct BinkHandle {
     bool eof = false;
     bool error = false;
     bool thread_running = false;
+    bool eof_logged = false;
+    std::string video_mime;
+    int64_t duration_us = 0;
 
     // Fallback blank frame
     std::vector<uint8_t> blank_frame;
@@ -83,14 +87,17 @@ static void generate_blank_frame(BinkHandle* bink) {
 static void bink_decoder_loop(BinkHandle* bink) {
     bink->thread_running = true;
 
-    // Configure MediaCodec for H.265
+    const char* mime = bink->video_mime.empty() ? "video/hevc" : bink->video_mime.c_str();
     AMediaFormat* format = AMediaFormat_new();
-    AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, "video/hevc");
+    AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, mime);
     AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, bink->width);
     AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, bink->height);
 
-    bink->codec = AMediaCodec_createDecoderByType("video/hevc");
+    bink->codec = AMediaCodec_createDecoderByType(mime);
     if (!bink->codec) {
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkDecode: no decoder for mime=%s", mime);
+#endif
         bink->error = true;
         AMediaFormat_delete(format);
         bink->thread_running = false;
@@ -146,6 +153,13 @@ static void bink_decoder_loop(BinkHandle* bink) {
         if (output_index >= 0) {
             if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
                 bink->eof = true;
+                if (!bink->eof_logged) {
+                    bink->eof_logged = true;
+#if defined(__ANDROID__)
+                    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                        "BinkDecode: EOS after %u frames", bink->current_frame);
+#endif
+                }
             } else if (info.size > 0) {
                 // Frame ready - in real implementation, this would be rendered to surface
                 // For Phase 3 bring-up, we just signal frame readiness
@@ -175,22 +189,51 @@ static void bink_decoder_loop(BinkHandle* bink) {
 
 extern "C" {
 
-// BinkOpen: Open a Bink file (we map to .mp4 in asset_root/videos/ with mods/ override)
-AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
-    if (!filename) return 0;
+static std::string to_lower_copy(const std::string& s) {
+    std::string out = s;
+    for (char& ch : out) ch = (char)std::tolower((unsigned char)ch);
+    return out;
+}
 
-    // Use resolve_asset_path for mods/ override support
-    std::string rel_path = "videos/";
-    rel_path += filename;
-    
-    // Convert .bik/.bk2 to .mp4 if needed
-    if (rel_path.size() >= 4) {
-        std::string ext = rel_path.substr(rel_path.size() - 4);
-        if (ext == ".bik" || ext == ".bk2") {
-            rel_path = rel_path.substr(0, rel_path.size() - 4) + ".mp4";
+static std::string normalize_bink_rel_path(const char* filename) {
+    std::string s = filename ? filename : "";
+    for (char& ch : s) if (ch == '\\') ch = '/';
+    while (s.rfind("./", 0) == 0) s.erase(0, 2);
+
+    std::string lo = to_lower_copy(s);
+    // Strip drive prefix (e.g. "C:/videos/en/Epilepsy.bk2") or absolute path through "/videos/".
+    if (s.size() >= 3 && std::isalpha((unsigned char)s[0]) && s[1] == ':' && s[2] == '/') {
+        s.erase(0, 3);
+        while (!s.empty() && s[0] == '/') s.erase(0, 1);
+        lo = to_lower_copy(s);
+    } else if (!s.empty() && s[0] == '/') {
+        size_t pos = lo.rfind("/videos/");
+        if (pos != std::string::npos) {
+            s.erase(0, pos + 8);
+            lo = to_lower_copy(s);
         }
     }
-    
+    while (lo.rfind("videos/", 0) == 0) {
+        s.erase(0, 7);
+        lo = to_lower_copy(s);
+    }
+    while (!s.empty() && s[0] == '/') s.erase(0, 1);
+
+    if (s.size() >= 4) {
+        std::string ext = to_lower_copy(s.substr(s.size() - 4));
+        if (ext == ".bik" || ext == ".bk2") {
+            s = s.substr(0, s.size() - 4) + ".mp4";
+        }
+    }
+    return "videos/" + s;
+}
+
+// BinkOpen: Open a Bink file (we map to .mp4 in asset_root/videos/ with mods/ override)
+AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
+    (void)flags;
+    if (!filename) return 0;
+
+    std::string rel_path = normalize_bink_rel_path(filename);
     std::string path = resolve_asset_path(rel_path);
     if (path.empty()) return 0;
 
@@ -220,41 +263,60 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
         __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkOpen: file not found, using blank frames: %s", path.c_str());
 #endif
     } else {
-        // Get video track
+        // Get video track (and count audio tracks for honest status logging)
         bool found_video = false;
-        for (size_t i = 0; i < AMediaExtractor_getTrackCount(bink->extractor); ++i) {
+        uint32_t audio_tracks = 0;
+        const size_t track_count = AMediaExtractor_getTrackCount(bink->extractor);
+        for (size_t i = 0; i < track_count; ++i) {
             AMediaFormat* fmt = AMediaExtractor_getTrackFormat(bink->extractor, i);
-            if (fmt) {
-                const char* mime = nullptr;
-                if (AMediaFormat_getString(fmt, AMEDIAFORMAT_KEY_MIME, &mime) && mime &&
-                    strncmp(mime, "video/", 6) == 0) {
+            if (!fmt) continue;
+            const char* mime = nullptr;
+            if (AMediaFormat_getString(fmt, AMEDIAFORMAT_KEY_MIME, &mime) && mime) {
+                if (strncmp(mime, "audio/", 6) == 0) {
+                    ++audio_tracks;
+                } else if (!found_video && strncmp(mime, "video/", 6) == 0) {
                     AMediaExtractor_selectTrack(bink->extractor, i);
-                    int32_t w, h;
+                    bink->video_mime = mime;
+                    int32_t w = 0, h = 0;
                     if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &w) &&
                         AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &h)) {
-                        bink->width = w;
-                        bink->height = h;
+                        bink->width = (uint32_t)w;
+                        bink->height = (uint32_t)h;
                     }
-                    int32_t fps;
-                    if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fps)) {
-                        bink->fps_num = fps;
+                    int32_t fps = 0;
+                    if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fps) && fps > 0) {
+                        bink->fps_num = (uint32_t)fps;
                         bink->fps_den = 1;
                     }
+                    int64_t dur_us = 0;
+                    if (AMediaFormat_getInt64(fmt, AMEDIAFORMAT_KEY_DURATION, &dur_us) && dur_us > 0) {
+                        bink->duration_us = dur_us;
+                        bink->frame_count = (uint32_t)((dur_us * (int64_t)bink->fps_num) / (1000000LL * (int64_t)bink->fps_den));
+                    }
                     found_video = true;
-                    AMediaFormat_delete(fmt);
-                    break;
                 }
-                AMediaFormat_delete(fmt);
             }
+            AMediaFormat_delete(fmt);
         }
 
         if (!found_video) {
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "BinkOpen: no video track in %s (audio_tracks=%u), using blank frames",
+                                path.c_str(), audio_tracks);
+#endif
             AMediaExtractor_delete(bink->extractor);
             bink->extractor = nullptr;
             bink->width = 1920;
             bink->height = 1080;
+            generate_blank_frame(bink.get());
         } else {
-            // Start decoder thread
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "BinkOpen: opened %s (%ux%u @ %u/%u fps, mime=%s, est_frames=%u, audio_tracks=%u [STUB:no-audio]) [REAL:video-open]",
+                                path.c_str(), bink->width, bink->height, bink->fps_num, bink->fps_den,
+                                bink->video_mime.c_str(), bink->frame_count, audio_tracks);
+#endif
             bink->decoder_thread = std::thread(bink_decoder_loop, bink.get());
         }
     }
