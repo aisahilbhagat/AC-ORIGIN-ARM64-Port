@@ -19630,6 +19630,70 @@ static void override_0201F6F2(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift126: PE 0x014D96D0..0x014D980E (CAkDefaultIOHookBlocking::Close, NO_PDATA).
+// Sibling of override_014E82F0 in vtbl 0x35EB720; closes underlying file via 0x610CD0
+// and swap-removes from self+0x835 array under lock self+0x848.
+static void override_014D96D0(CPUContext& c) {
+    const uint64_t self = c.rcx;
+    const uint64_t fdesc = c.rdx;
+    if (l32(fdesc + 0xCull) > 0u) {
+        c.rax = 1ull;
+        c.rsp += 8ull;
+        return;
+    }
+    const uint64_t saved_rbx = c.rbx, saved_rbp = c.rbp, saved_rsi = c.rsi, saved_rdi = c.rdi;
+    const uint64_t saved_rsp = c.rsp;
+    const uint64_t lock = self + 0x848ull;
+    c.rsp = saved_rsp - 0x28ull;
+    c.rcx = lock;
+    push64(c, 0x014D971Aull);
+    ac_dispatch(c, 0x005D45B0ull);
+    c.rsp = saved_rsp - 0x28ull;
+
+    const uint32_t meta = l32(self + 0x83Dull);
+    const uint32_t cnt = meta >> 17;
+    const uint64_t arr = l64(self + 0x835ull);
+    const uint64_t hfile = l64(fdesc + 0x18ull);
+    uint32_t found = cnt;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        if (l64(arr + (uint64_t)i * 16ull) == hfile) {
+            found = i;
+            break;
+        }
+    }
+    uint32_t res = 2u;
+    if (found < cnt) {
+        const uint64_t fobj = l64(arr + (uint64_t)found * 16ull + 8ull);
+        c.rcx = l64(kImageBase + 0x0479FB58ull);
+        c.rdx = fobj;
+        push64(c, 0x014D9799ull);
+        ac_dispatch(c, 0x00610CD0ull);
+        c.rsp = saved_rsp - 0x28ull;
+        const uint64_t arr2 = l64(self + 0x835ull);
+        const uint32_t meta2 = l32(self + 0x83Dull);
+        const uint32_t cnt2 = meta2 >> 17;
+        if (found + 1u != cnt2 && cnt2 > 0u) {
+            const uint64_t src_e = arr2 + (uint64_t)(cnt2 - 1u) * 16ull;
+            const uint64_t dst_e = arr2 + (uint64_t)found * 16ull;
+            s64(dst_e, l64(src_e));
+            s64(dst_e + 8ull, l64(src_e + 8ull));
+        }
+        const uint32_t new_cnt = cnt2 - 1u;
+        s32(self + 0x83Dull, (meta2 & 0x1FFFFu) | (new_cnt << 17));
+        res = 1u;
+    }
+    c.rcx = lock;
+    push64(c, res == 1u ? 0x014D9805ull : 0x014D976Full);
+    ac_dispatch(c, 0x005D7E80ull);
+    c.rsp = saved_rsp;
+    c.rbx = saved_rbx;
+    c.rbp = saved_rbp;
+    c.rsi = saved_rsi;
+    c.rdi = saved_rdi;
+    c.rax = res;
+    c.rsp += 8ull;
+}
+
 // postlift121: PE 0x014E82F0..0x014E8404 (CAkDefaultIOHookBlocking::GetBlockSize, NO_PDATA).
 static void override_014E82F0(CPUContext& c) {
     const uint64_t self = c.rcx;
@@ -21061,6 +21125,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00DB05A9u, &override_00DB05A9},
     {0x00DB0625u, &override_00DB0625},
     {0x00DB0655u, &override_00DB0655},
+    {0x014D96D0u, &override_014D96D0},
     {0x014E82F0u, &override_014E82F0},
     {0x014E8C40u, &override_014E8C40},
     {0x014EFAA0u, &override_014EFAA0},
@@ -23463,6 +23528,7 @@ void sub_00DB0570(CPUContext& c) { ac::override_00DB0570(c); }
 void sub_00DB05A9(CPUContext& c) { ac::override_00DB05A9(c); }
 void sub_00DB0625(CPUContext& c) { ac::override_00DB0625(c); }
 void sub_00DB0655(CPUContext& c) { ac::override_00DB0655(c); }
+void sub_014D96D0(CPUContext& c) { ac::override_014D96D0(c); }
 void sub_014E82F0(CPUContext& c) { ac::override_014E82F0(c); }
 void sub_014E8C40(CPUContext& c) { ac::override_014E8C40(c); }
 void sub_014EFAA0(CPUContext& c) { ac::override_014EFAA0(c); }
