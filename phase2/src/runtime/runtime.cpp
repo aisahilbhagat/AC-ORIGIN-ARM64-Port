@@ -20811,7 +20811,7 @@ static bool thunk_dispatch(CPUContext& c, uint32_t rva) {
     if (!g_image || rva + 16 > kSizeOfImage) return false;
 
     static thread_local int depth = 0;
-    if (depth >= 8) { log_info("thunk-depth", rva, (uint64_t)depth); return false; }
+    if (depth >= 64) { log_info("thunk-depth", rva, (uint64_t)depth); return false; }
 
     const uint8_t* p = g_image + rva;
     // Argument-setup prologue in front of a tail-jump thunk (no .pdata entry).
