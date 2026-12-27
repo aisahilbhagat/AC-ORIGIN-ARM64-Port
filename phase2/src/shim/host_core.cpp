@@ -420,15 +420,49 @@ extern "C" uint64_t sh_VirtualAlloc(CPUContext&, uint64_t* a) {
     return (uint64_t)aligned;
 }
 extern "C" uint64_t sh_VirtualFree(CPUContext&, uint64_t* a) {
-    uint64_t addr = a[0], size = 0;
-    { std::lock_guard<std::mutex> g(g_vm_mutex);
-      for (auto it = g_vm.begin(); it != g_vm.end(); ++it)
-          if (it->first == addr) { size = it->second; g_vm.erase(it); break; } }
-    if (!size) size = a[1] ? a[1] : 4096;
-    // GUARD: never unmap the guest image (0x140000000..0x145761000)
+    uint64_t addr = a[0];
+    uint64_t req_size = a[1];
+    uint64_t free_type = a[2]; // MEM_DECOMMIT=0x4000, MEM_RELEASE=0x8000
+    if (!addr) return 0;
+    // GUARD: never unmap or wipe the guest image (0x140000000..0x145761000)
     if (addr >= 0x140000000ull && addr < 0x145761000ull) {
-        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "VirtualFree blocked on guest image: addr=%llx size=%llx", (unsigned long long)addr, (unsigned long long)size);
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                            "VirtualFree blocked on guest image: addr=%llx size=%llx type=%llx",
+                            (unsigned long long)addr, (unsigned long long)req_size, (unsigned long long)free_type);
         return 1;
+    }
+    if ((free_type & 0x4000ull) != 0 && (free_type & 0x8000ull) == 0) {
+        // MEM_DECOMMIT: keep mapping reserved (MADV_DONTNEED drops backing pages and zeroes on reuse)
+        // so VirtualFree never punches an unmapped hole inside a live g_vm reservation.
+        if (addr + req_size < addr) return 0;
+        uint64_t page_addr = addr & ~0xFFFull;
+        uint64_t page_end = (addr + req_size + 0xFFFull) & ~0xFFFull;
+        if (page_end == page_addr) page_end = page_addr + 4096;
+        std::lock_guard<std::mutex> g(g_vm_mutex);
+        for (const auto& r : g_vm) {
+            if (page_addr >= r.first && page_end <= r.first + r.second) {
+                madvise((void*)page_addr, (size_t)(page_end - page_addr), MADV_DONTNEED);
+                return 1;
+            }
+        }
+        return 0;
+    }
+    uint64_t size = 0;
+    {
+        std::lock_guard<std::mutex> g(g_vm_mutex);
+        for (auto it = g_vm.begin(); it != g_vm.end(); ++it) {
+            if (it->first == addr) { size = it->second; g_vm.erase(it); break; }
+        }
+    }
+    if (!size) {
+        static std::atomic<int> unk_cnt{0};
+        int n = unk_cnt.fetch_add(1, std::memory_order_relaxed);
+        if (n < 4) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "VirtualFree(MEM_RELEASE) unknown base: addr=%llx size=%llx type=%llx",
+                                (unsigned long long)addr, (unsigned long long)req_size, (unsigned long long)free_type);
+        }
+        return 0;
     }
     munmap((void*)addr, (size_t)size);
     return 1;
@@ -438,13 +472,29 @@ extern "C" uint64_t sh_VirtualQuery(CPUContext&, uint64_t* a) {
     if (!a[1] || a[2] < 48) return 0;
     uint8_t* p = (uint8_t*)guest_buf(a[1]);
     std::memset(p, 0, 48);
-    *(uint64_t*)(p + 0) = a[0];
-    *(uint64_t*)(p + 8) = a[0];
-    *(uint64_t*)(p + 16) = 0x04;
-    *(uint64_t*)(p + 24) = 0x1000;
-    *(uint32_t*)(p + 32) = 0x1000;
-    *(uint32_t*)(p + 36) = 0x04;
-    *(uint32_t*)(p + 40) = 0x20000;
+    uint64_t q = a[0] & ~0xFFFull;
+    {
+        std::lock_guard<std::mutex> g(g_vm_mutex);
+        for (const auto& r : g_vm) {
+            if (q >= r.first && q < r.first + r.second) {
+                *(uint64_t*)(p + 0) = q;
+                *(uint64_t*)(p + 8) = r.first;
+                *(uint32_t*)(p + 16) = 0x04;              // AllocationProtect = PAGE_READWRITE
+                *(uint64_t*)(p + 24) = (r.first + r.second) - q;
+                *(uint32_t*)(p + 32) = 0x1000;            // State = MEM_COMMIT
+                *(uint32_t*)(p + 36) = 0x04;              // Protect = PAGE_READWRITE
+                *(uint32_t*)(p + 40) = 0x20000;           // Type = MEM_PRIVATE
+                return 48;
+            }
+        }
+    }
+    *(uint64_t*)(p + 0) = q;
+    *(uint64_t*)(p + 8) = q;
+    *(uint32_t*)(p + 16) = 0x04;
+    *(uint64_t*)(p + 24) = 0x10000; // MEM_FREE 64KB chunk
+    *(uint32_t*)(p + 32) = 0x10000; // State = MEM_FREE
+    *(uint32_t*)(p + 36) = 0x01;    // PAGE_NOACCESS
+    *(uint32_t*)(p + 40) = 0;
     return 48;
 }
 extern "C" uint64_t sh_GetSystemInfo(CPUContext&, uint64_t* a) {
