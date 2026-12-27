@@ -18920,6 +18920,22 @@ static void epilogue_0065A9F8(CPUContext& c) {
 
 // postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
 // and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+// postlift78: NO_PDATA conditional tail-jump thunk PE 0x0111EDD0..0x0111EDF5
+// -> 0x01125E50 or 0x01126B50 (or ret if [rcx+0x148] == 0).
+static void override_0111EDD0(CPUContext& c) {
+    const uint64_t rdx = l64(c.rcx + 0x148ull);
+    c.rdx = rdx;
+    if (rdx == 0ull) {
+        c.rsp += 8ull;
+        return;
+    }
+    const uint32_t eax = l32(rdx + 8ull) >> 28;
+    c.rax = eax;
+    const uint64_t target =
+        (((eax & 1u) != 0u) && l8(rdx + 0x2Aull) != 0u) ? 0x01125E50ull : 0x01126B50ull;
+    ac_dispatch(c, target);
+}
+
 // postlift77: quarantined epilogues PE 0x00663739 (tail of 0x00663280) and
 // PE 0x00660A0B (both immediately precede embedded switch tables).
 static void override_00663739(CPUContext& c) {
@@ -19484,6 +19500,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00639810u, &override_00639810},
     {0x00763329u, &override_00763329},
     {0x01036DD0u, &override_01036DD0},
+    {0x0111EDD0u, &override_0111EDD0},
     {0x00AC60B2u, &override_00AC60B2},
     {0x00AC615Fu, &override_00AC615F},
     {0x00AC61AEu, &override_00AC61AE},
