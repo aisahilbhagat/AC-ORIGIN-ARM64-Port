@@ -11,14 +11,17 @@
 
 #include <android/log.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 #include <sys/stat.h>
@@ -42,9 +45,56 @@ struct TextureMeta {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     bool swapchain_owned = false;
     uint64_t bytes = 0;
+    uint32_t bind_flags = 0;
+    VkImageUsageFlags usage = 0;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageView srv_view = VK_NULL_HANDLE;
+    VkImageView rtv_view = VK_NULL_HANDLE;
+    VkImageView dsv_view = VK_NULL_HANDLE;
     uint8_t desc_bytes[44]{}; // D3D11_TEXTURE2D_DESC
     bool has_desc = false;
     std::unordered_map<uint32_t, std::vector<uint8_t>> cpu_staging;
+};
+
+struct InputElementMeta {
+    std::string semantic_name;
+    uint32_t semantic_index = 0;
+    uint32_t dxgi_format = 0;
+    uint32_t input_slot = 0;
+    uint32_t aligned_byte_offset = 0;
+    uint32_t input_slot_class = 0;
+    uint32_t instance_step_rate = 0;
+    int32_t location = -1; // matched from ISGN signature
+};
+
+struct InputLayoutMeta {
+    std::vector<InputElementMeta> elements;
+};
+
+struct ReflectedBinding {
+    uint32_t set = 0;
+    uint32_t binding = 0;
+    VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    uint32_t dim = 0;     // OpTypeImage Dim (5 = Buffer)
+    bool arrayed = false;
+};
+
+struct ReflectedInput {
+    uint32_t location = 0;
+    uint32_t component_type = 0; // 0=float, 1=sint, 2=uint
+    uint32_t components = 4;
+};
+
+struct ShaderReflection {
+    std::vector<ReflectedBinding> bindings;
+    std::vector<ReflectedInput> inputs;
+};
+
+struct ShaderMeta {
+    VkShaderModule module = VK_NULL_HANDLE;
+    uint32_t stage = 0;
+    bool is_real = false;
+    ShaderReflection refl;
 };
 
 struct BufferMeta {
@@ -75,17 +125,32 @@ struct DsvMeta {
 struct SrvMeta {
     uint64_t resource = 0;
     uint32_t dxgi_format = 0;
+    uint32_t view_dim = 0;
+};
+struct UavMeta {
+    uint64_t resource = 0;
+    uint32_t dxgi_format = 0;
+    uint32_t view_dim = 0;
 };
 
 struct D3D11Viewport {
     float x = 0, y = 0, w = 0, h = 0, min_z = 0, max_z = 1;
 };
 
+struct D3D11Rect {
+    int32_t left = 0, top = 0, right = 0, bottom = 0;
+};
+
 enum CmdOpKind : uint32_t {
     kCmdClearRTV = 1,
     kCmdClearDSV,
     kCmdOMSetRT,
+    kCmdOMSetRTSlot,
+    kCmdOMSetBlend,
+    kCmdOMSetDepthStencil,
+    kCmdRSSetState,
     kCmdRSSetViewports,
+    kCmdRSSetScissors,
     kCmdVSSetShader,
     kCmdPSSetShader,
     kCmdCSSetShader,
@@ -95,7 +160,14 @@ enum CmdOpKind : uint32_t {
     kCmdIASetVertexBuffer,
     kCmdVSSetCB,
     kCmdPSSetCB,
+    kCmdCSSetCB,
+    kCmdVSSetSRV,
     kCmdPSSetSRV,
+    kCmdCSSetSRV,
+    kCmdVSSetSampler,
+    kCmdPSSetSampler,
+    kCmdCSSetSampler,
+    kCmdCSSetUAV,
     kCmdDraw,
     kCmdDrawIndexed,
     kCmdDrawInstanced,
@@ -116,8 +188,14 @@ struct ContextState {
     uint64_t bound_rtvs[8]{};
     uint32_t num_rtvs = 0;
     uint64_t bound_dsv = 0;
+    uint64_t blend_state = 0;
+    uint64_t ds_state = 0;
+    uint32_t stencil_ref = 0;
+    uint64_t rs_state = 0;
     D3D11Viewport viewports[8]{};
     uint32_t num_viewports = 0;
+    D3D11Rect scissors[8]{};
+    uint32_t num_scissors = 0;
     uint64_t vs = 0, ps = 0, cs = 0;
     uint64_t input_layout = 0;
     uint32_t topology = 0;
@@ -125,7 +203,10 @@ struct ContextState {
     uint32_t index_fmt = 0, index_off = 0;
     uint64_t vertex_bufs[8]{};
     uint32_t vb_strides[8]{}, vb_offsets[8]{};
-    uint64_t vs_cb[8]{}, ps_cb[8]{}, ps_srv[16]{};
+    uint64_t vs_cb[16]{}, ps_cb[16]{}, cs_cb[16]{};
+    uint64_t vs_srv[64]{}, ps_srv[64]{}, cs_srv[64]{};
+    uint64_t vs_samp[16]{}, ps_samp[16]{}, cs_samp[16]{};
+    uint64_t cs_uav[16]{};
     std::vector<CmdOp> recorded;
 };
 
@@ -133,14 +214,37 @@ struct ShaderStats {
     uint64_t total = 0, dxbc = 0, non_dxbc = 0;
     uint64_t vs = 0, ps = 0, cs = 0, gs = 0, hs = 0, ds = 0, unk = 0;
     uint64_t total_bytes = 0;
+    uint64_t pack_ok = 0, pack_fail = 0, pack_fallback = 0;
 };
 
 struct RenderCounters {
     uint64_t draws = 0, draw_indexed = 0, draw_inst = 0, draw_idx_inst = 0;
     uint64_t dispatches = 0, clears = 0, clear_sc = 0, clear_offscreen = 0;
+    uint64_t om_set_rt = 0;
     uint64_t cmdlists_finished = 0, cmdlists_exec = 0, cmdlist_ops = 0;
     uint64_t bcn_hw_uploads = 0, bcn_fallback_skips = 0;
 };
+
+// SPAK on-disk structures (defined early for VkState)
+#pragma pack(push, 1)
+struct SpakHeader {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t count;
+    uint64_t index_off;
+    uint64_t data_off;
+};
+struct SpakEntry {
+    uint64_t dxbc_hash;
+    uint64_t spirv_hash;
+    uint32_t offset;
+    uint32_t length;
+    uint16_t stage;
+    uint16_t flags;
+};
+#pragma pack(pop)
+static_assert(sizeof(SpakHeader) == 32, "SPAK header layout");
+static_assert(sizeof(SpakEntry) == 28, "SPAK entry layout");
 
 struct VkState {
     ANativeWindow* window = nullptr;
@@ -197,14 +301,33 @@ struct VkState {
     std::unordered_map<uint64_t, RtvMeta> rtvs;
     std::unordered_map<uint64_t, DsvMeta> dsvs;
     std::unordered_map<uint64_t, SrvMeta> srvs;
+    std::unordered_map<uint64_t, UavMeta> uavs;
+    std::unordered_map<uint64_t, InputLayoutMeta> input_layouts;
     std::unordered_map<uint64_t, ContextState> ctx_states;
     std::unordered_map<uint64_t, std::vector<CmdOp>> cmd_lists;
     std::vector<std::vector<CmdOp>> cmd_op_pool;
-    std::unordered_map<uint64_t, VkShaderModule> shader_modules;
+    std::unordered_map<uint64_t, ShaderMeta> shaders;
+    bool spak_init_done = false;
+    int spak_fd = -1;
+    uint64_t spak_data_off = 0;
+    std::unordered_map<uint64_t, SpakEntry> spak_entries;
+    uint64_t pipelines_created = 0;
+    uint64_t pipelines_since_flush = 0;
     ShaderStats shader_stats;
     RenderCounters counters;
     uint64_t swapchain_tex_obj[8]{};
 };
+
+// Local D3D11 context slots beyond vk_backend.hpp's enum (avoids header churn).
+constexpr uint32_t kCtxCSSetShaderResourcesLocal = 67;
+constexpr uint32_t kCtxCSSetUAVsLocal            = 68;
+constexpr uint32_t kCtxCSSetShaderLocal          = 69;
+constexpr uint32_t kCtxCSSetSamplersLocal        = 70;
+constexpr uint32_t kCtxCSSetConstantBuffersLocal = 71;
+constexpr uint64_t kObjUAVLocal                  = 26;
+constexpr uint64_t kObjGeometryShaderLocal       = 27;
+constexpr uint64_t kObjHullShaderLocal           = 28;
+constexpr uint64_t kObjDomainShaderLocal         = 29;
 
 VkState* g = nullptr;
 std::recursive_mutex g_mtx;
@@ -522,49 +645,234 @@ VkShaderModule create_module(const uint32_t* words, size_t word_count) {
 }
 
 // ---------------------------------------------------------------------
-// shaders.pack (SPAK): header 32 bytes, entries 28 bytes, then blobs
-#pragma pack(push, 1)
-struct SpakHeader {
-    uint32_t magic;
-    uint32_t version;
-    uint64_t count;
-    uint64_t index_off;
-    uint64_t data_off;
-};
-struct SpakEntry {
-    uint64_t dxbc_hash;
-    uint64_t spirv_hash;
-    uint32_t offset;
-    uint32_t length;
-    uint16_t stage;
-    uint16_t flags;
-};
-#pragma pack(pop)
-static_assert(sizeof(SpakHeader) == 32, "SPAK header layout");
-static_assert(sizeof(SpakEntry) == 28, "SPAK entry layout");
-
-bool load_spirv_from_pack(uint64_t dxbc_hash, uint32_t stage, std::vector<uint32_t>& out) {
+// shaders.pack (SPAK) O(1) indexed loader + SPIR-V reflection
+void ensure_spak_index_locked() {
+    if (!g || g->spak_init_done) return;
+    g->spak_init_done = true;
     const std::string path = std::string(asset_root()) + "shaders.pack";
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    SpakHeader h{};
-    f.read(reinterpret_cast<char*>(&h), sizeof(h));
-    if (!f || h.magic != 0x4B415053u || h.count == 0 || h.count > 100000) return false;
-    for (uint64_t i = 0; i < h.count; ++i) {
-        SpakEntry e{};
-        f.seekg((std::streamoff)(h.index_off + i * sizeof(SpakEntry)));
-        f.read(reinterpret_cast<char*>(&e), sizeof(e));
-        if (!f) return false;
-        if (e.dxbc_hash != dxbc_hash) continue;
-        // stage is advisory; the caller's stage wins when pack entry is generic
-        if (stage != 0 && e.stage <= 5 && e.stage != stage) { /* accept packed entry */ }
-        if (e.length < 20 || e.length > (64u << 20)) return false;
-        out.resize((e.length + 3) / 4);
-        f.seekg((std::streamoff)(h.data_off + e.offset));
-        f.read(reinterpret_cast<char*>(out.data()), e.length);
-        return static_cast<bool>(f);
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        VKWARN("shaders.pack missing at %s (will use builtin fallback)", path.c_str());
+        return;
     }
-    return false;
+    SpakHeader h{};
+    if (::pread(fd, &h, sizeof(h), 0) != (ssize_t)sizeof(h) ||
+        h.magic != 0x4B415053u || h.count == 0 || h.count > 200000u) {
+        VKWARN("shaders.pack invalid header at %s", path.c_str());
+        ::close(fd);
+        return;
+    }
+    std::vector<SpakEntry> ents((size_t)h.count);
+    const size_t idx_bytes = (size_t)h.count * sizeof(SpakEntry);
+    const ssize_t rd = ::pread(fd, ents.data(), idx_bytes, (off_t)h.index_off);
+    if (rd != (ssize_t)idx_bytes) {
+        VKWARN("shaders.pack short index read (%zd/%zu)", rd, idx_bytes);
+        ::close(fd);
+        return;
+    }
+    g->spak_entries.reserve((size_t)h.count);
+    for (const auto& e : ents) {
+        if (e.length >= 20u && e.length <= (64u << 20)) g->spak_entries[e.dxbc_hash] = e;
+    }
+    g->spak_fd = fd;
+    g->spak_data_off = h.data_off;
+    VKLOG("shaders.pack loaded: %zu entries (data_off=%llu) [REAL]",
+          g->spak_entries.size(), (unsigned long long)g->spak_data_off);
+}
+
+bool load_spirv_from_pack(uint64_t dxbc_hash, uint32_t stage, std::vector<uint32_t>& out, uint16_t* out_stage = nullptr) {
+    (void)stage;
+    if (!g) return false;
+    ensure_spak_index_locked();
+    if (g->spak_fd < 0) return false;
+    auto it = g->spak_entries.find(dxbc_hash);
+    if (it == g->spak_entries.end()) return false;
+    const SpakEntry& e = it->second;
+    out.resize((e.length + 3u) / 4u);
+    const off_t off = (off_t)(g->spak_data_off + e.offset);
+    size_t got = 0;
+    auto* dst = reinterpret_cast<uint8_t*>(out.data());
+    while (got < e.length) {
+        const ssize_t r = ::pread(g->spak_fd, dst + got, e.length - got, off + (off_t)got);
+        if (r <= 0) { out.clear(); return false; }
+        got += (size_t)r;
+    }
+    if (out_stage) *out_stage = e.stage;
+    return out.size() >= 5 && out[0] == 0x07230203u;
+}
+
+// Lightweight SPIR-V 1.3 descriptor & VS-input reflector (zero external deps).
+void reflect_spirv(const uint32_t* w, size_t n, uint32_t stage, ShaderReflection& out) {
+    out.bindings.clear();
+    out.inputs.clear();
+    if (!w || n < 5 || w[0] != 0x07230203u) return;
+
+    struct DecInfo {
+        int32_t set = -1;
+        int32_t binding = -1;
+        int32_t location = -1;
+        bool is_block = false;
+        bool is_buf_block = false;
+        bool is_builtin = false;
+    };
+    struct TypeInfo {
+        uint16_t op = 0;
+        uint32_t sub = 0;       // elem/pointee/comp type
+        uint32_t extra = 0;     // Image dim / Vector count / Int signedness
+        uint32_t extra2 = 0;    // Image sampled / Arrayed
+        uint32_t extra3 = 0;    // Image arrayed
+    };
+    struct VarInfo {
+        uint32_t ptr_type = 0;
+        uint32_t id = 0;
+        uint32_t storage = 0;
+    };
+
+    std::unordered_map<uint32_t, DecInfo> decs;
+    std::unordered_map<uint32_t, TypeInfo> types;
+    std::vector<VarInfo> vars;
+
+    size_t i = 5;
+    while (i < n) {
+        const uint32_t wc = w[i] >> 16;
+        const uint16_t op = (uint16_t)(w[i] & 0xFFFFu);
+        if (wc == 0 || i + wc > n) break;
+        if (op == 71 && wc >= 3) { // OpDecorate
+            auto& d = decs[w[i + 1]];
+            const uint32_t dec = w[i + 2];
+            if (dec == 34 && wc >= 4) d.set = (int32_t)w[i + 3];
+            else if (dec == 33 && wc >= 4) d.binding = (int32_t)w[i + 3];
+            else if (dec == 30 && wc >= 4) d.location = (int32_t)w[i + 3];
+            else if (dec == 3) d.is_block = true;
+            else if (dec == 2) d.is_buf_block = true;
+            else if (dec == 11) d.is_builtin = true;
+        } else if (op == 21 && wc >= 4) { // OpTypeInt
+            types[w[i + 1]] = {op, 0, w[i + 3], w[i + 2], 0};
+        } else if (op == 22 && wc >= 3) { // OpTypeFloat
+            types[w[i + 1]] = {op, 0, 0, w[i + 2], 0};
+        } else if (op == 23 && wc >= 4) { // OpTypeVector
+            types[w[i + 1]] = {op, w[i + 2], w[i + 3], 0, 0};
+        } else if (op == 25 && wc >= 9) { // OpTypeImage
+            types[w[i + 1]] = {op, w[i + 2], w[i + 3], w[i + 7], w[i + 5]};
+        } else if (op == 26 && wc >= 2) { // OpTypeSampler
+            types[w[i + 1]] = {op, 0, 0, 0, 0};
+        } else if (op == 27 && wc >= 3) { // OpTypeSampledImage
+            types[w[i + 1]] = {op, w[i + 2], 0, 0, 0};
+        } else if ((op == 28 || op == 29) && wc >= 3) { // Array / RuntimeArray
+            types[w[i + 1]] = {op, w[i + 2], 0, 0, 0};
+        } else if (op == 30 && wc >= 2) { // OpTypeStruct
+            types[w[i + 1]] = {op, 0, 0, 0, 0};
+        } else if (op == 32 && wc >= 4) { // OpTypePointer
+            types[w[i + 1]] = {op, w[i + 3], w[i + 2], 0, 0};
+        } else if (op == 59 && wc >= 4) { // OpVariable
+            vars.push_back({w[i + 1], w[i + 2], w[i + 3]});
+        }
+        i += wc;
+    }
+
+    auto unwrap_type = [&](uint32_t tid) -> uint32_t {
+        for (int depth = 0; depth < 8; ++depth) {
+            auto it = types.find(tid);
+            if (it == types.end()) break;
+            if (it->second.op == 32 || it->second.op == 28 || it->second.op == 29) {
+                tid = it->second.sub;
+            } else {
+                break;
+            }
+        }
+        return tid;
+    };
+
+    for (const auto& v : vars) {
+        auto dit = decs.find(v.id);
+        if (dit == decs.end()) continue;
+        const auto& d = dit->second;
+        const uint32_t base_t = unwrap_type(v.ptr_type);
+        auto tit = types.find(base_t);
+        if (tit == types.end()) continue;
+
+        if (d.set >= 0 && d.binding >= 0) {
+            ReflectedBinding rb{};
+            rb.set = (uint32_t)d.set;
+            rb.binding = (uint32_t)d.binding;
+            if (v.storage == 12) { // StorageBuffer
+                rb.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            } else if (v.storage == 2) { // Uniform
+                auto tdec = decs.find(base_t);
+                const bool is_bb = (tdec != decs.end() && tdec->second.is_buf_block);
+                rb.type = is_bb ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            } else if (v.storage == 0) { // UniformConstant
+                if (tit->second.op == 26) {
+                    rb.type = VK_DESCRIPTOR_TYPE_SAMPLER;
+                } else if (tit->second.op == 27) {
+                    rb.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                } else if (tit->second.op == 25) {
+                    rb.dim = tit->second.extra;
+                    rb.arrayed = (tit->second.extra3 != 0);
+                    const bool is_buf = (rb.dim == 5u);
+                    const bool is_storage = (tit->second.extra2 == 2u);
+                    if (is_buf) {
+                        rb.type = is_storage ? VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER
+                                             : VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+                    } else {
+                        rb.type = is_storage ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                             : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+                    }
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            out.bindings.push_back(rb);
+        } else if (stage == 0 && v.storage == 1 && d.location >= 0 && !d.is_builtin) {
+            ReflectedInput ri{};
+            ri.location = (uint32_t)d.location;
+            uint32_t ct = base_t;
+            if (tit->second.op == 23) { ri.components = tit->second.extra; ct = tit->second.sub; }
+            else ri.components = 1;
+            auto cit = types.find(ct);
+            if (cit != types.end() && cit->second.op == 21)
+                ri.component_type = cit->second.extra ? 1u : 2u; // sint : uint
+            else
+                ri.component_type = 0u; // float
+            out.inputs.push_back(ri);
+        }
+    }
+    std::sort(out.bindings.begin(), out.bindings.end(),
+              [](const ReflectedBinding& a, const ReflectedBinding& b) {
+                  return a.set != b.set ? a.set < b.set : a.binding < b.binding;
+              });
+    std::sort(out.inputs.begin(), out.inputs.end(),
+              [](const ReflectedInput& a, const ReflectedInput& b) { return a.location < b.location; });
+}
+
+void flush_pipeline_cache_locked(const char* reason) {
+    if (!g || !g->device || !g->pipeline_cache || g->pipeline_cache_path.empty()) return;
+    std::lock_guard<std::mutex> plk(g->pipeline_mtx);
+    size_t n = 0;
+    if (vkGetPipelineCacheData(g->device, g->pipeline_cache, &n, nullptr) != VK_SUCCESS || n == 0) return;
+    std::vector<char> data(n);
+    if (vkGetPipelineCacheData(g->device, g->pipeline_cache, &n, data.data()) != VK_SUCCESS || n == 0) return;
+    const std::string tmp = g->pipeline_cache_path + ".tmp";
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0660);
+    if (fd < 0) return;
+    size_t wrote = 0;
+    while (wrote < n) {
+        const ssize_t w = ::write(fd, data.data() + wrote, n - wrote);
+        if (w <= 0) break;
+        wrote += (size_t)w;
+    }
+    ::close(fd);
+    if (wrote == n && ::rename(tmp.c_str(), g->pipeline_cache_path.c_str()) == 0) {
+        static uint32_t s_flog = 0;
+        if (s_flog++ < 4u || (s_flog % 10u) == 0u) {
+            VKLOG("pipeline cache flushed (%s): %zu B -> %s", reason, n, g->pipeline_cache_path.c_str());
+        }
+        g->pipelines_since_flush = 0;
+    } else {
+        ::unlink(tmp.c_str());
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1011,6 +1319,9 @@ void destroy_state() {
 
     if (g->device) {
         for (auto& kv : g->textures) {
+            if (kv.second.srv_view) vkDestroyImageView(g->device, kv.second.srv_view, nullptr);
+            if (kv.second.rtv_view) vkDestroyImageView(g->device, kv.second.rtv_view, nullptr);
+            if (kv.second.dsv_view) vkDestroyImageView(g->device, kv.second.dsv_view, nullptr);
             if (!kv.second.swapchain_owned) {
                 if (kv.second.image) vkDestroyImage(g->device, kv.second.image, nullptr);
                 if (kv.second.memory) vkFreeMemory(g->device, kv.second.memory, nullptr);
@@ -1022,18 +1333,15 @@ void destroy_state() {
             if (kv.second.memory) vkFreeMemory(g->device, kv.second.memory, nullptr);
         }
         g->buffers.clear();
-        for (auto& kv : g->shader_modules) vkDestroyShaderModule(g->device, kv.second, nullptr);
-        g->shader_modules.clear();
+        for (auto& kv : g->shaders) {
+            if (kv.second.module) vkDestroyShaderModule(g->device, kv.second.module, nullptr);
+        }
+        g->shaders.clear();
+        if (g->spak_fd >= 0) { ::close(g->spak_fd); g->spak_fd = -1; }
+        g->spak_entries.clear();
 
         if (g->pipeline_cache) {
-            size_t n = 0;
-            if (vkGetPipelineCacheData(g->device, g->pipeline_cache, &n, nullptr) == VK_SUCCESS && n > 0) {
-                std::vector<char> data(n);
-                if (vkGetPipelineCacheData(g->device, g->pipeline_cache, &n, data.data()) == VK_SUCCESS) {
-                    std::ofstream f(g->pipeline_cache_path, std::ios::binary | std::ios::trunc);
-                    if (f) f.write(data.data(), n);
-                }
-            }
+            flush_pipeline_cache_locked("shutdown");
             vkDestroyPipelineCache(g->device, g->pipeline_cache, nullptr);
         }
         for (uint32_t i = 0; i < VkState::kFrames; ++i) {
@@ -1050,6 +1358,8 @@ void destroy_state() {
         g->rtvs.clear();
         g->dsvs.clear();
         g->srvs.clear();
+        g->uavs.clear();
+        g->input_layouts.clear();
         g->ctx_states.clear();
         g->cmd_lists.clear();
         g->cmd_op_pool.clear();
@@ -1152,9 +1462,19 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     tm.mip_levels = std::max(1u, std::min(mips, 16u));
     tm.dxgi_format = (int)fmt;
     const bool is_bcn = dxgi_is_bcn(fmt);
+    const uint32_t bind_flags = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(desc_ptr) + 32);
+    const bool is_dsv_bind = (bind_flags & 0x40u) != 0u;
+    const bool is_rtv_bind = (bind_flags & 0x20u) != 0u;
+    const bool is_uav_bind = (bind_flags & 0x80u) != 0u;
     const VkFormat hw_bcn_vk = is_bcn ? dxgi_bcn_to_vk(fmt) : VK_FORMAT_UNDEFINED;
     const bool hw_bcn_ok = is_bcn && g->has_tex_bc && vk_fmt_sampled_ok(hw_bcn_vk);
     tm.vk_format = hw_bcn_ok ? hw_bcn_vk : dxgi_to_vk(fmt, g->tier.astc_block);
+    if (is_dsv_bind) {
+        if (fmt == 39u || fmt == 40u || fmt == 41u) tm.vk_format = VK_FORMAT_D32_SFLOAT;
+        else if (fmt == 44u || fmt == 45u) tm.vk_format = VK_FORMAT_D24_UNORM_S8_UINT;
+        else if (fmt == 53u || fmt == 55u || fmt == 56u) tm.vk_format = VK_FORMAT_D16_UNORM;
+    }
+    tm.bind_flags = bind_flags;
     std::memcpy(tm.desc_bytes, desc_ptr, sizeof(tm.desc_bytes));
     tm.has_desc = true;
 
@@ -1165,6 +1485,26 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
         return h0;
     }
 
+    VkImageUsageFlags img_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (!is_bcn) {
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(g->physical, tm.vk_format, &fp);
+        if ((is_rtv_bind || (tm.vk_format != VK_FORMAT_D32_SFLOAT &&
+                             tm.vk_format != VK_FORMAT_D24_UNORM_S8_UINT &&
+                             tm.vk_format != VK_FORMAT_D16_UNORM)) &&
+            (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+            img_usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        }
+        if (is_dsv_bind && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+            img_usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        }
+        if (is_uav_bind && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
+            img_usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        }
+    }
+    tm.usage = img_usage;
+
     VkImageCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1174,8 +1514,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ici.usage = img_usage;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (!ok(vkCreateImage(g->device, &ici, nullptr, &tm.image), "vkCreateImage")) return 0;
@@ -1218,6 +1557,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
         else g->counters.bcn_fallback_skips++;
     }
     if (can_upload) {
+        tm.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkBufferCreateInfo bci{};
         bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bci.size = bytes;
@@ -1458,13 +1798,34 @@ HRESULT tramp_create_srv(ac::CPUContext& c) {
     if (h && g) {
         SrvMeta sm{};
         sm.resource = c.rdx;
-        if (c.r8) sm.dxgi_format = *reinterpret_cast<const uint32_t*>(xlate(c.r8));
+        if (c.r8) {
+            const auto* d = reinterpret_cast<const uint8_t*>(xlate(c.r8));
+            sm.dxgi_format = *reinterpret_cast<const uint32_t*>(d + 0);
+            sm.view_dim = *reinterpret_cast<const uint32_t*>(d + 4);
+        }
         g->srvs[h] = sm;
     }
     *pp = h;
     c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
 }
-HRESULT tramp_create_uav(ac::CPUContext& c) { return tramp_create_srv(c); }
+HRESULT tramp_create_uav(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjUAVLocal);
+    if (h && g) {
+        UavMeta um{};
+        um.resource = c.rdx;
+        if (c.r8) {
+            const auto* d = reinterpret_cast<const uint8_t*>(xlate(c.r8));
+            um.dxgi_format = *reinterpret_cast<const uint32_t*>(d + 0);
+            um.view_dim = *reinterpret_cast<const uint32_t*>(d + 4);
+        }
+        g->uavs[h] = um;
+    }
+    *pp = h;
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
+}
 HRESULT tramp_create_rtv(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
@@ -1499,16 +1860,79 @@ HRESULT tramp_create_dsv(ac::CPUContext& c) {
     c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
 }
 
+void parse_dxbc_isgn(const uint8_t* p, uint64_t n, std::vector<InputElementMeta>& elems) {
+    if (!p || n < 36 || p[0] != 'D' || p[1] != 'X' || p[2] != 'B' || p[3] != 'C') return;
+    uint32_t nc = 0;
+    std::memcpy(&nc, p + 28, 4);
+    for (uint32_t k = 0; k < std::min<uint32_t>(nc, 16u) && (36u + k * 4u) <= n; ++k) {
+        uint32_t co = 0;
+        std::memcpy(&co, p + 32 + k * 4, 4);
+        if (co + 16u > n) continue;
+        if (std::memcmp(p + co, "ISGN", 4) != 0 && std::memcmp(p + co, "ISG1", 4) != 0) continue;
+        const bool isg1 = (p[co + 3] == '1');
+        uint32_t csz = 0, cnt = 0;
+        std::memcpy(&csz, p + co + 4, 4);
+        std::memcpy(&cnt, p + co + 8, 4);
+        const uint32_t esz = isg1 ? 32u : 24u;
+        const uint32_t data_base = co + 8u;
+        if (data_base + 8u + (uint64_t)cnt * esz > n) break;
+        for (uint32_t i = 0; i < cnt; ++i) {
+            const uint32_t eo = data_base + 8u + i * esz + (isg1 ? 4u : 0u);
+            uint32_t name_off = 0, sem_idx = 0, reg = 0;
+            std::memcpy(&name_off, p + eo + 0, 4);
+            std::memcpy(&sem_idx, p + eo + 4, 4);
+            std::memcpy(&reg, p + eo + 12, 4);
+            if (data_base + name_off >= n) continue;
+            const char* sname = reinterpret_cast<const char*>(p + data_base + name_off);
+            for (auto& el : elems) {
+                if (el.semantic_index == sem_idx && strcasecmp(el.semantic_name.c_str(), sname) == 0) {
+                    el.location = (int32_t)reg;
+                }
+            }
+        }
+        break;
+    }
+}
+
 HRESULT tramp_create_input_layout(ac::CPUContext& c) {
     // CreateInputLayout(this, pDescs, NumElements, pBytecode, BytecodeLength, ppInputLayout)
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
     uint64_t arg5 = host_arg(c, 5);
     auto* pp = reinterpret_cast<uint64_t*>(arg5 ? xlate(arg5) : 0);
     if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
-    *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjInputLayout);
-    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjInputLayout);
+    if (h && g && c.rdx && c.r8 > 0 && c.r8 <= 32u) {
+        InputLayoutMeta ilm{};
+        const auto* base = reinterpret_cast<const uint8_t*>(xlate(c.rdx));
+        const uint32_t num = (uint32_t)c.r8;
+        ilm.elements.reserve(num);
+        for (uint32_t i = 0; i < num; ++i) {
+            const uint8_t* e = base + i * 32u;
+            InputElementMeta m{};
+            uint64_t sn_ptr = 0;
+            std::memcpy(&sn_ptr, e + 0, 8);
+            if (sn_ptr) {
+                const char* s = reinterpret_cast<const char*>(xlate(sn_ptr));
+                if (s) m.semantic_name.assign(s, strnlen(s, 63));
+            }
+            std::memcpy(&m.semantic_index, e + 8, 4);
+            std::memcpy(&m.dxgi_format, e + 12, 4);
+            std::memcpy(&m.input_slot, e + 16, 4);
+            std::memcpy(&m.aligned_byte_offset, e + 20, 4);
+            std::memcpy(&m.input_slot_class, e + 24, 4);
+            std::memcpy(&m.instance_step_rate, e + 28, 4);
+            ilm.elements.push_back(std::move(m));
+        }
+        const uint64_t bc_n = host_arg(c, 4);
+        const auto* bc = c.r9 ? reinterpret_cast<const uint8_t*>(xlate(c.r9)) : nullptr;
+        parse_dxbc_isgn(bc, bc_n, ilm.elements);
+        g->input_layouts[h] = std::move(ilm);
+    }
+    *pp = h;
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
 }
 
-HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind) {
+HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind, uint32_t stage) {
     uint64_t arg4 = host_arg(c, 4);
     auto* pp = reinterpret_cast<uint64_t*>(arg4 ? xlate(arg4) : 0);
     if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
@@ -1548,17 +1972,18 @@ HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind) {
         } else {
             g->shader_stats.non_dxbc++;
         }
-        if (g->initialized) vk_get_shader_module(hash, kind == kObjVertexShader ? 0 :
-                                                 kind == kObjPixelShader ? 1 : 2);
+        if (g->initialized) vk_get_shader_module(hash, stage);
     }
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kind, hash);
     c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return *pp ? S_OK : E_FAIL;
 }
-HRESULT tramp_create_vs(ac::CPUContext& c) { return tramp_create_shader(c, kObjVertexShader); }
-HRESULT tramp_create_ps(ac::CPUContext& c) { return tramp_create_shader(c, kObjPixelShader); }
-HRESULT tramp_create_cs(ac::CPUContext& c) { return tramp_create_shader(c, kObjComputeShader); }
-HRESULT tramp_create_gs(ac::CPUContext& c) { return tramp_create_shader(c, kObjVertexShader); }
+HRESULT tramp_create_vs(ac::CPUContext& c) { return tramp_create_shader(c, kObjVertexShader, 0); }
+HRESULT tramp_create_ps(ac::CPUContext& c) { return tramp_create_shader(c, kObjPixelShader, 1); }
+HRESULT tramp_create_cs(ac::CPUContext& c) { return tramp_create_shader(c, kObjComputeShader, 2); }
+HRESULT tramp_create_gs(ac::CPUContext& c) { return tramp_create_shader(c, kObjGeometryShaderLocal, 3); }
+HRESULT tramp_create_hs(ac::CPUContext& c) { return tramp_create_shader(c, kObjHullShaderLocal, 4); }
+HRESULT tramp_create_ds(ac::CPUContext& c) { return tramp_create_shader(c, kObjDomainShaderLocal, 5); }
 HRESULT tramp_create_gs_so(ac::CPUContext& c) {
     uint64_t arg9 = host_arg(c, 9);
     auto* pp = reinterpret_cast<uint64_t*>(arg9 ? xlate(arg9) : 0);
@@ -1718,6 +2143,47 @@ HRESULT tramp_update_subresource(ac::CPUContext& c) {
     return S_OK;
 }
 
+static void log_draw_diag(const char* kind, const ContextState& st, uint32_t u0, uint32_t u1, uint32_t u2) {
+    static uint32_t s_dlogs = 0;
+    if (s_dlogs >= 8u || !g) return;
+    s_dlogs++;
+    const uint64_t rtv = st.bound_rtvs[0];
+    int sc = 0;
+    uint32_t rw = 0, rh = 0, rfmt = 0;
+    if (rtv) {
+        auto rit = g->rtvs.find(rtv);
+        if (rit != g->rtvs.end()) {
+            sc = rit->second.is_swapchain ? 1 : 0;
+            auto tit = g->textures.find(rit->second.resource);
+            if (tit != g->textures.end()) { rw = tit->second.width; rh = tit->second.height; rfmt = (uint32_t)tit->second.dxgi_format; }
+        }
+    }
+    const uint64_t vsh = st.vs ? obj(st.vs)->aux : 0;
+    const uint64_t psh = st.ps ? obj(st.ps)->aux : 0;
+    const uint64_t csh = st.cs ? obj(st.cs)->aux : 0;
+    auto sh_info = [&](uint64_t h, int& real, size_t& nb, size_t& ni) {
+        real = 0; nb = 0; ni = 0;
+        if (!h) return;
+        auto it = g->shaders.find(h);
+        if (it != g->shaders.end()) { real = it->second.is_real ? 1 : 0; nb = it->second.refl.bindings.size(); ni = it->second.refl.inputs.size(); }
+    };
+    int vr = 0, pr = 0, cr = 0; size_t vb = 0, vi = 0, pb = 0, pi = 0, cb = 0, ci = 0;
+    sh_info(vsh, vr, vb, vi);
+    sh_info(psh, pr, pb, pi);
+    sh_info(csh, cr, cb, ci);
+    size_t nil = 0;
+    if (st.input_layout) {
+        auto ilit = g->input_layouts.find(st.input_layout);
+        if (ilit != g->input_layouts.end()) nil = ilit->second.elements.size();
+    }
+    VKLOG("%s #%u: u=(%u,%u,%u) rtv=0x%llx(sc=%d %ux%u fmt=%u) dsv=0x%llx nrt=%u topo=%u il=%zu vb0=0x%llx(str=%u) ib=0x%llx vp=%.0fx%.0f vs=%016llx(r=%d b=%zu in=%zu) ps=%016llx(r=%d b=%zu) cs=%016llx(r=%d b=%zu)",
+          kind, s_dlogs, u0, u1, u2, (unsigned long long)rtv, sc, rw, rh, rfmt,
+          (unsigned long long)st.bound_dsv, st.num_rtvs, st.topology, nil,
+          (unsigned long long)st.vertex_bufs[0], st.vb_strides[0], (unsigned long long)st.index_buf,
+          st.viewports[0].w, st.viewports[0].h,
+          (unsigned long long)vsh, vr, vb, vi, (unsigned long long)psh, pr, pb, (unsigned long long)csh, cr, cb);
+}
+
 void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
     if (!g) return;
     switch (op.kind) {
@@ -1763,18 +2229,45 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                       VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
                     });
+                    tit->second.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 }
             }
             break;
         }
-        case kCmdOMSetRT:
+        case kCmdOMSetRT: {
             st.num_rtvs = std::min<uint32_t>(op.u0, 8u);
+            for (uint32_t i = 0; i < 8u; ++i) st.bound_rtvs[i] = 0;
             st.bound_rtvs[0] = op.obj0;
             st.bound_dsv = op.obj1;
+            if (g->counters.om_set_rt++ < 8u) {
+                int sc = 0; uint32_t rw = 0, rh = 0, rf = 0;
+                if (op.obj0) {
+                    auto rit = g->rtvs.find(op.obj0);
+                    if (rit != g->rtvs.end()) {
+                        sc = rit->second.is_swapchain ? 1 : 0;
+                        auto tit = g->textures.find(rit->second.resource);
+                        if (tit != g->textures.end()) { rw = tit->second.width; rh = tit->second.height; rf = (uint32_t)tit->second.dxgi_format; }
+                    }
+                }
+                VKLOG("OMSetRT #%llu: n=%u rtv0=0x%llx(sc=%d %ux%u fmt=%u) dsv=0x%llx",
+                      (unsigned long long)g->counters.om_set_rt, st.num_rtvs,
+                      (unsigned long long)op.obj0, sc, rw, rh, rf, (unsigned long long)op.obj1);
+            }
             break;
+        }
+        case kCmdOMSetRTSlot:
+            if (op.u0 < 8u) st.bound_rtvs[op.u0] = op.obj0;
+            break;
+        case kCmdOMSetBlend: st.blend_state = op.obj0; break;
+        case kCmdOMSetDepthStencil: st.ds_state = op.obj0; st.stencil_ref = op.u0; break;
+        case kCmdRSSetState: st.rs_state = op.obj0; break;
         case kCmdRSSetViewports:
             st.num_viewports = std::min<uint32_t>(op.u0, 8u);
             st.viewports[0] = {op.f[0], op.f[1], op.f[2], op.f[3], op.f[4], op.f[5]};
+            break;
+        case kCmdRSSetScissors:
+            st.num_scissors = std::min<uint32_t>(op.u0, 8u);
+            st.scissors[0] = {(int32_t)op.u1, (int32_t)op.u2, (int32_t)op.u3, (int32_t)op.obj0};
             break;
         case kCmdVSSetShader: st.vs = op.obj0; break;
         case kCmdPSSetShader: st.ps = op.obj0; break;
@@ -1785,42 +2278,36 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
         case kCmdIASetVertexBuffer:
             if (op.u0 < 8) { st.vertex_bufs[op.u0] = op.obj0; st.vb_strides[op.u0] = op.u1; st.vb_offsets[op.u0] = op.u2; }
             break;
-        case kCmdVSSetCB: if (op.u0 < 8) st.vs_cb[op.u0] = op.obj0; break;
-        case kCmdPSSetCB: if (op.u0 < 8) st.ps_cb[op.u0] = op.obj0; break;
-        case kCmdPSSetSRV: if (op.u0 < 16) st.ps_srv[op.u0] = op.obj0; break;
-        case kCmdDraw: {
-            if (g->counters.draws++ == 0) {
-                VKLOG("first Draw(vtx=%u, start=%u, vs=0x%llx, ps=0x%llx, rtv=0x%llx) [STUB:shader-xlate-gate]",
-                      op.u0, op.u1, (unsigned long long)st.vs, (unsigned long long)st.ps, (unsigned long long)st.bound_rtvs[0]);
-            }
+        case kCmdVSSetCB: if (op.u0 < 16) st.vs_cb[op.u0] = op.obj0; break;
+        case kCmdPSSetCB: if (op.u0 < 16) st.ps_cb[op.u0] = op.obj0; break;
+        case kCmdCSSetCB: if (op.u0 < 16) st.cs_cb[op.u0] = op.obj0; break;
+        case kCmdVSSetSRV: if (op.u0 < 64) st.vs_srv[op.u0] = op.obj0; break;
+        case kCmdPSSetSRV: if (op.u0 < 64) st.ps_srv[op.u0] = op.obj0; break;
+        case kCmdCSSetSRV: if (op.u0 < 64) st.cs_srv[op.u0] = op.obj0; break;
+        case kCmdVSSetSampler: if (op.u0 < 16) st.vs_samp[op.u0] = op.obj0; break;
+        case kCmdPSSetSampler: if (op.u0 < 16) st.ps_samp[op.u0] = op.obj0; break;
+        case kCmdCSSetSampler: if (op.u0 < 16) st.cs_samp[op.u0] = op.obj0; break;
+        case kCmdCSSetUAV: if (op.u0 < 16) st.cs_uav[op.u0] = op.obj0; break;
+        case kCmdDraw:
+            g->counters.draws++;
+            log_draw_diag("Draw", st, op.u0, op.u1, 0);
             break;
-        }
-        case kCmdDrawIndexed: {
-            if (g->counters.draw_indexed++ == 0) {
-                VKLOG("first DrawIndexed(idx=%u, start=%u, ib=0x%llx) [STUB:shader-xlate-gate]",
-                      op.u0, op.u1, (unsigned long long)st.index_buf);
-            }
+        case kCmdDrawIndexed:
+            g->counters.draw_indexed++;
+            log_draw_diag("DrawIndexed", st, op.u0, op.u1, op.u2);
             break;
-        }
-        case kCmdDrawInstanced: {
-            if (g->counters.draw_inst++ == 0) {
-                VKLOG("first DrawInstanced(vtx=%u, inst=%u) [STUB:shader-xlate-gate]", op.u0, op.u1);
-            }
+        case kCmdDrawInstanced:
+            g->counters.draw_inst++;
+            log_draw_diag("DrawInst", st, op.u0, op.u1, op.u2);
             break;
-        }
-        case kCmdDrawIndexedInstanced: {
-            if (g->counters.draw_idx_inst++ == 0) {
-                VKLOG("first DrawIndexedInstanced(idx=%u, inst=%u) [STUB:shader-xlate-gate]", op.u0, op.u1);
-            }
+        case kCmdDrawIndexedInstanced:
+            g->counters.draw_idx_inst++;
+            log_draw_diag("DrawIdxInst", st, op.u0, op.u1, op.u2);
             break;
-        }
-        case kCmdDispatch: {
-            if (g->counters.dispatches++ == 0) {
-                VKLOG("first Dispatch(%u,%u,%u, cs=0x%llx) [STUB:shader-xlate-gate]",
-                      op.u0, op.u1, op.u2, (unsigned long long)st.cs);
-            }
+        case kCmdDispatch:
+            g->counters.dispatches++;
+            log_draw_diag("Dispatch", st, op.u0, op.u1, op.u2);
             break;
-        }
         default: break;
     }
 }
@@ -1875,16 +2362,35 @@ HRESULT tramp_clear_rtv(ac::CPUContext& c) {
 HRESULT tramp_clear_dsv(ac::CPUContext& c) { (void)c; return S_OK; }
 HRESULT tramp_om_set_rt(ac::CPUContext& c) {
     CmdOp op{}; op.kind = kCmdOMSetRT;
-    const uint32_t n = (uint32_t)c.rdx;
+    const uint32_t n = std::min<uint32_t>((uint32_t)c.rdx, 8u);
     op.u0 = n;
     op.obj1 = c.r9;
-    if (n > 0 && c.r8) {
-        const auto* arr = reinterpret_cast<const uint64_t*>(xlate(c.r8));
-        op.obj0 = arr[0];
-    }
+    const auto* arr = (n > 0 && c.r8) ? reinterpret_cast<const uint64_t*>(xlate(c.r8)) : nullptr;
+    if (arr) op.obj0 = arr[0];
     submit_cmd_op(c.rcx, op);
+    for (uint32_t i = 1; arr && i < n; ++i) {
+        CmdOp s{}; s.kind = kCmdOMSetRTSlot; s.u0 = i; s.obj0 = arr[i];
+        submit_cmd_op(c.rcx, s);
+    }
     return S_OK;
 }
+HRESULT tramp_om_set_rt_and_uavs(ac::CPUContext& c) {
+    tramp_om_set_rt(c);
+    const uint32_t ustart = (uint32_t)host_arg(c, 4);
+    const uint32_t unum = (uint32_t)host_arg(c, 5);
+    const uint64_t uptr = host_arg(c, 6);
+    if (unum > 0 && uptr) {
+        const auto* uavs = reinterpret_cast<const uint64_t*>(xlate(uptr));
+        for (uint32_t i = 0; i < unum && (ustart + i) < 16u; ++i) {
+            CmdOp op{}; op.kind = kCmdCSSetUAV; op.u0 = ustart + i; op.obj0 = uavs[i];
+            submit_cmd_op(c.rcx, op);
+        }
+    }
+    return S_OK;
+}
+HRESULT tramp_om_set_blend(ac::CPUContext& c) { CmdOp op{}; op.kind = kCmdOMSetBlend; op.obj0 = c.rdx; submit_cmd_op(c.rcx, op); return S_OK; }
+HRESULT tramp_om_set_ds(ac::CPUContext& c) { CmdOp op{}; op.kind = kCmdOMSetDepthStencil; op.obj0 = c.rdx; op.u0 = (uint32_t)c.r8; submit_cmd_op(c.rcx, op); return S_OK; }
+HRESULT tramp_rs_set_state(ac::CPUContext& c) { CmdOp op{}; op.kind = kCmdRSSetState; op.obj0 = c.rdx; submit_cmd_op(c.rcx, op); return S_OK; }
 HRESULT tramp_rs_set_viewports(ac::CPUContext& c) {
     CmdOp op{}; op.kind = kCmdRSSetViewports;
     const uint32_t n = (uint32_t)c.rdx;
@@ -1892,6 +2398,17 @@ HRESULT tramp_rs_set_viewports(ac::CPUContext& c) {
     if (n > 0 && c.r8) {
         const auto* vp = reinterpret_cast<const float*>(xlate(c.r8));
         for (int i = 0; i < 6; ++i) op.f[i] = vp[i];
+    }
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
+HRESULT tramp_rs_set_scissors(ac::CPUContext& c) {
+    CmdOp op{}; op.kind = kCmdRSSetScissors;
+    const uint32_t n = (uint32_t)c.rdx;
+    op.u0 = n;
+    if (n > 0 && c.r8) {
+        const auto* rc = reinterpret_cast<const int32_t*>(xlate(c.r8));
+        op.u1 = (uint32_t)rc[0]; op.u2 = (uint32_t)rc[1]; op.u3 = (uint32_t)rc[2]; op.obj0 = (uint64_t)(uint32_t)rc[3];
     }
     submit_cmd_op(c.rcx, op);
     return S_OK;
@@ -1921,25 +2438,32 @@ HRESULT tramp_ia_set_vb(ac::CPUContext& c) {
     }
     return S_OK;
 }
-HRESULT tramp_set_cb(ac::CPUContext& c, CmdOpKind k) {
+HRESULT tramp_set_array(ac::CPUContext& c, CmdOpKind k, uint32_t cap) {
     const uint32_t start = (uint32_t)c.rdx, num = (uint32_t)c.r8;
     if (num > 0 && c.r9) {
-        const auto* bufs = reinterpret_cast<const uint64_t*>(xlate(c.r9));
-        for (uint32_t i = 0; i < num && (start + i) < 8u; ++i) {
-            CmdOp op{}; op.kind = k; op.u0 = start + i; op.obj0 = bufs[i];
+        const auto* arr = reinterpret_cast<const uint64_t*>(xlate(c.r9));
+        for (uint32_t i = 0; i < num && (start + i) < cap; ++i) {
+            CmdOp op{}; op.kind = k; op.u0 = start + i; op.obj0 = arr[i];
             submit_cmd_op(c.rcx, op);
         }
     }
     return S_OK;
 }
-HRESULT tramp_vs_set_cb(ac::CPUContext& c) { return tramp_set_cb(c, kCmdVSSetCB); }
-HRESULT tramp_ps_set_cb(ac::CPUContext& c) { return tramp_set_cb(c, kCmdPSSetCB); }
-HRESULT tramp_ps_set_srv(ac::CPUContext& c) {
+HRESULT tramp_vs_set_cb(ac::CPUContext& c) { return tramp_set_array(c, kCmdVSSetCB, 16u); }
+HRESULT tramp_ps_set_cb(ac::CPUContext& c) { return tramp_set_array(c, kCmdPSSetCB, 16u); }
+HRESULT tramp_cs_set_cb(ac::CPUContext& c) { return tramp_set_array(c, kCmdCSSetCB, 16u); }
+HRESULT tramp_vs_set_srv(ac::CPUContext& c) { return tramp_set_array(c, kCmdVSSetSRV, 64u); }
+HRESULT tramp_ps_set_srv(ac::CPUContext& c) { return tramp_set_array(c, kCmdPSSetSRV, 64u); }
+HRESULT tramp_cs_set_srv(ac::CPUContext& c) { return tramp_set_array(c, kCmdCSSetSRV, 64u); }
+HRESULT tramp_vs_set_samp(ac::CPUContext& c) { return tramp_set_array(c, kCmdVSSetSampler, 16u); }
+HRESULT tramp_ps_set_samp(ac::CPUContext& c) { return tramp_set_array(c, kCmdPSSetSampler, 16u); }
+HRESULT tramp_cs_set_samp(ac::CPUContext& c) { return tramp_set_array(c, kCmdCSSetSampler, 16u); }
+HRESULT tramp_cs_set_uav(ac::CPUContext& c) {
     const uint32_t start = (uint32_t)c.rdx, num = (uint32_t)c.r8;
     if (num > 0 && c.r9) {
-        const auto* srvs = reinterpret_cast<const uint64_t*>(xlate(c.r9));
+        const auto* arr = reinterpret_cast<const uint64_t*>(xlate(c.r9));
         for (uint32_t i = 0; i < num && (start + i) < 16u; ++i) {
-            CmdOp op{}; op.kind = kCmdPSSetSRV; op.u0 = start + i; op.obj0 = srvs[i];
+            CmdOp op{}; op.kind = kCmdCSSetUAV; op.u0 = start + i; op.obj0 = arr[i];
             submit_cmd_op(c.rcx, op);
         }
     }
@@ -2014,11 +2538,15 @@ HRESULT tramp_present(ac::CPUContext& c) {
         if (g) {
             if (frame == 0) {
                 const auto& ss = g->shader_stats;
-                VKLOG("shader-audit: total=%llu dxbc=%llu non_dxbc=%llu (VS=%llu PS=%llu CS=%llu GS=%llu HS=%llu DS=%llu UNK=%llu) bytes=%llu",
+                VKLOG("shader-audit: total=%llu dxbc=%llu non_dxbc=%llu (VS=%llu PS=%llu CS=%llu GS=%llu HS=%llu DS=%llu UNK=%llu) bytes=%llu pack_ok=%llu pack_fail=%llu fallback=%llu",
                       (unsigned long long)ss.total, (unsigned long long)ss.dxbc, (unsigned long long)ss.non_dxbc,
                       (unsigned long long)ss.vs, (unsigned long long)ss.ps, (unsigned long long)ss.cs,
                       (unsigned long long)ss.gs, (unsigned long long)ss.hs, (unsigned long long)ss.ds,
-                      (unsigned long long)ss.unk, (unsigned long long)ss.total_bytes);
+                      (unsigned long long)ss.unk, (unsigned long long)ss.total_bytes,
+                      (unsigned long long)ss.pack_ok, (unsigned long long)ss.pack_fail,
+                      (unsigned long long)ss.pack_fallback);
+            } else if (g->pipelines_since_flush > 0) {
+                flush_pipeline_cache_locked("present-60");
             }
             const auto& rc = g->counters;
             VKLOG("render-stats @frame=%llu: clears=%llu(sc=%llu,off=%llu) draws=%llu idx=%llu inst=%llu idxInst=%llu disp=%llu cmdFin=%llu cmdExec=%llu ops=%llu bcnHw=%llu bcnSkip=%llu",
@@ -2329,8 +2857,8 @@ void build_vtables() {
         dev_vtbl[kDevCreateGeometryShader] = host_stub(tramp_create_gs);
         dev_vtbl[kDevCreateGeometryShaderSO] = host_stub(tramp_create_gs_so);
         dev_vtbl[kDevCreatePixelShader] = host_stub(tramp_create_ps);
-        dev_vtbl[kDevCreateHullShader] = host_stub(tramp_create_gs);
-        dev_vtbl[kDevCreateDomainShader] = host_stub(tramp_create_gs);
+        dev_vtbl[kDevCreateHullShader] = host_stub(tramp_create_hs);
+        dev_vtbl[kDevCreateDomainShader] = host_stub(tramp_create_ds);
         dev_vtbl[kDevCreateComputeShader] = host_stub(tramp_create_cs);
         dev_vtbl[kDevCreateClassLinkage] = host_stub(tramp_create_class_linkage);
         dev_vtbl[kDevCreateBlendState] = host_stub(tramp_create_blend);
@@ -2364,10 +2892,18 @@ void build_vtables() {
         ctx_vtbl[kCtxUnmap] = host_stub(tramp_unmap);
         ctx_vtbl[kCtxUpdateSubresource] = host_stub(tramp_update_subresource);
         ctx_vtbl[kCtxVSSetConstantBuffers] = host_stub(tramp_vs_set_cb);
+        ctx_vtbl[kCtxVSSetShaderResources] = host_stub(tramp_vs_set_srv);
+        ctx_vtbl[kCtxVSSetSamplers] = host_stub(tramp_vs_set_samp);
         ctx_vtbl[kCtxPSSetShaderResources] = host_stub(tramp_ps_set_srv);
+        ctx_vtbl[kCtxPSSetSamplers] = host_stub(tramp_ps_set_samp);
         ctx_vtbl[kCtxPSSetShader] = host_stub(tramp_ps_set_shader);
         ctx_vtbl[kCtxVSSetShader] = host_stub(tramp_vs_set_shader);
         ctx_vtbl[kCtxPSSetConstantBuffers] = host_stub(tramp_ps_set_cb);
+        ctx_vtbl[kCtxCSSetShaderResourcesLocal] = host_stub(tramp_cs_set_srv);
+        ctx_vtbl[kCtxCSSetUAVsLocal] = host_stub(tramp_cs_set_uav);
+        ctx_vtbl[kCtxCSSetShaderLocal] = host_stub(tramp_cs_set_shader);
+        ctx_vtbl[kCtxCSSetSamplersLocal] = host_stub(tramp_cs_set_samp);
+        ctx_vtbl[kCtxCSSetConstantBuffersLocal] = host_stub(tramp_cs_set_cb);
         ctx_vtbl[kCtxIASetInputLayout] = host_stub(tramp_ia_set_il);
         ctx_vtbl[kCtxIASetVertexBuffers] = host_stub(tramp_ia_set_vb);
         ctx_vtbl[kCtxIASetIndexBuffer] = host_stub(tramp_ia_set_ib);
@@ -2380,7 +2916,12 @@ void build_vtables() {
         ctx_vtbl[kCtxClearRenderTargetView] = host_stub(tramp_clear_rtv);
         ctx_vtbl[kCtxClearDepthStencilView] = host_stub(tramp_clear_dsv);
         ctx_vtbl[kCtxOMSetRenderTargets] = host_stub(tramp_om_set_rt);
+        ctx_vtbl[kCtxOMSetRenderTargetsAndUAVs] = host_stub(tramp_om_set_rt_and_uavs);
+        ctx_vtbl[kCtxOMSetBlendState] = host_stub(tramp_om_set_blend);
+        ctx_vtbl[kCtxOMSetDepthStencilState] = host_stub(tramp_om_set_ds);
+        ctx_vtbl[kCtxRSSetState] = host_stub(tramp_rs_set_state);
         ctx_vtbl[kCtxRSSetViewports] = host_stub(tramp_rs_set_viewports);
+        ctx_vtbl[kCtxRSSetScissorRects] = host_stub(tramp_rs_set_scissors);
         ctx_vtbl[kCtxExecuteCommandList] = host_stub(tramp_execute_command_list);
         ctx_vtbl[kCtxFinishCommandList] = host_stub(tramp_finish_command_list);
 
@@ -2468,6 +3009,7 @@ void vk_backend_init(ANativeWindow* window, int profile) {
           (unsigned long long)(g->cfg->ram_ceiling_bytes >> 20));
 
     load_manifest_tier();
+    ensure_spak_index_locked();
     if (!create_device_and_swapchain()) {
         VKERR("Vulkan device/swapchain creation failed; GPU path disabled");
         destroy_state();
@@ -2544,23 +3086,45 @@ VkShaderModule vk_get_shader_module(uint64_t dxbc_hash, uint32_t stage) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     if (!g || !g->device) return VK_NULL_HANDLE;
 
-    auto it = g->shader_modules.find(dxbc_hash);
-    if (it != g->shader_modules.end()) return it->second;
+    auto it = g->shaders.find(dxbc_hash);
+    if (it != g->shaders.end()) return it->second.module;
 
     std::vector<uint32_t> spirv;
-    if (!load_spirv_from_pack(dxbc_hash, stage, spirv)) {
-        spirv = builtin_spirv(stage);
-        const uint64_t n = ++g_shader_fallback_total;
-        if (n <= 5) {
-            VKWARN("shader %016llx not in shaders.pack; using builtin fallback (sample %llu/5)",
-                   (unsigned long long)dxbc_hash, (unsigned long long)n);
-        } else if ((n % 1000) == 0) {
-            VKWARN("shader fallback summary: %llu unique shaders using builtin fallback",
-                   (unsigned long long)n);
+    uint16_t pack_stage = (uint16_t)stage;
+    bool is_real = load_spirv_from_pack(dxbc_hash, stage, spirv, &pack_stage);
+    ShaderMeta sm{};
+    sm.stage = is_real ? (uint32_t)pack_stage : stage;
+    if (is_real) {
+        VkShaderModule m = create_module(spirv.data(), spirv.size());
+        if (m != VK_NULL_HANDLE) {
+            reflect_spirv(spirv.data(), spirv.size(), sm.stage, sm.refl);
+            sm.module = m;
+            sm.is_real = true;
+            g->shader_stats.pack_ok++;
+            g->shaders[dxbc_hash] = std::move(sm);
+            return m;
         }
+        g->shader_stats.pack_fail++;
+        is_real = false;
+        VKWARN("shader %016llx (stage=%u) rejected by driver; using builtin fallback",
+               (unsigned long long)dxbc_hash, sm.stage);
+    }
+    g->shader_stats.pack_fallback++;
+    spirv = builtin_spirv(stage <= 2u ? stage : 0u);
+    const uint64_t n = ++g_shader_fallback_total;
+    if (n <= 5) {
+        VKWARN("shader %016llx (stage=%u) not in shaders.pack; using builtin fallback (sample %llu/5)",
+               (unsigned long long)dxbc_hash, stage, (unsigned long long)n);
+    } else if ((n % 1000) == 0) {
+        VKWARN("shader fallback summary: %llu unique shaders using builtin fallback",
+               (unsigned long long)n);
     }
     VkShaderModule m = create_module(spirv.data(), spirv.size());
-    if (m != VK_NULL_HANDLE) g->shader_modules[dxbc_hash] = m;
+    if (m != VK_NULL_HANDLE) {
+        sm.module = m;
+        sm.is_real = false;
+        g->shaders[dxbc_hash] = std::move(sm);
+    }
     return m;
 }
 
