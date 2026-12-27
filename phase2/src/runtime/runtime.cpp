@@ -19819,6 +19819,60 @@ static void override_02C46FB0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift129: PE 0x02CD8CE0..0x02CD8CF5 (NO_PDATA tail-jump to sub_02CD8D00).
+static void override_02CD8CE0(CPUContext& c) {
+    if (c.rdx && l64(c.rdx) != 0ull) {
+        const uint64_t p = l64(c.rcx + 0x10ull);
+        if (p && l64(p + 0x68ull) != 0ull) {
+            ac_dispatch(c, 0x02CD8D00ull);
+            return;
+        }
+    }
+    c.rsp += 8ull;
+}
+
+// postlift129: PE 0x00760170..0x007601D8 (quarantined JudyL chained chunk -> epilogue 0x0075E5A4).
+static void override_00760170(CPUContext& c) {
+    if (c.rax == 6ull) {
+        c.rbx &= ~7ull;
+        const uint64_t r9 = l64(c.rbx) + 1ull;
+        c.r8 = c.rsi;
+        c.rcx = c.rbx + 8ull;
+        c.rdx = r9;
+        c.r9 = r9;
+        push64(c, 0x0076018Full);
+        ac_dispatch(c, 0x0076F050ull);
+        const int32_t eax = (int32_t)(uint32_t)c.rax;
+        if (eax >= 0) {
+            c.rax = 1ull;
+        } else {
+            const uint32_t ecx = ~(uint32_t)eax;
+            if ((uint64_t)(int64_t)(int32_t)ecx >= r9) {
+                c.rax = 0ull;
+            } else {
+                const uint32_t idx = ecx + 1u;
+                s64(c.rdi, l64(c.rbx + (uint64_t)(int64_t)(int32_t)idx * 8ull));
+                c.rax = 1ull;
+            }
+        }
+    } else {
+        if (c.r8) {
+            s32(c.r8, 5u);
+            s32(c.r8 + 4ull, 0x236u);
+        }
+        c.rax = 0xFFFFFFFFull;
+    }
+    // Shared epilogue 0x0075E5A4
+    c.rsi = l64(c.rsp + 0xC0ull);
+    c.rsp += 0x90ull;
+    c.r13 = pop64(c);
+    c.r12 = pop64(c);
+    c.rdi = pop64(c);
+    c.rbx = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift128: PE 0x02CEAC80..0x02CEAC9F & 0x02CEAEA0..0x02CEAEBF (Wwise FX/bank bool readers).
 // Raw PE contains `ff c0` (inc eax) instead of `48 ff c0` (inc rax), zeroing bits [63:32] of >4 GiB
 // bank cursor pointers (e.g., 0x7b1b5a84b0 -> 0x1b5a84b1). Perform full 64-bit pointer increment.
@@ -21156,7 +21210,9 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02C2F6E0u, &override_02C2F6E0},
     {0x02C46FB0u, &override_02C46FB0},
     {0x02C48DD0u, &override_02C48DD0},
+    {0x00760170u, &override_00760170},
     {0x02C92840u, &override_02C92840},
+    {0x02CD8CE0u, &override_02CD8CE0},
     {0x02CEAC80u, &override_02CEAC80},
     {0x02CEAEA0u, &override_02CEAEA0},
     {0x02CE0D00u, &override_02CE0D00},
@@ -23594,7 +23650,9 @@ void sub_020A4BF4(CPUContext& c) { ac::override_020A4BF4(c); }
 void sub_02C2F6E0(CPUContext& c) { ac::override_02C2F6E0(c); }
 void sub_02C46FB0(CPUContext& c) { ac::override_02C46FB0(c); }
 void sub_02C48DD0(CPUContext& c) { ac::override_02C48DD0(c); }
+void sub_00760170(CPUContext& c) { ac::override_00760170(c); }
 void sub_02C92840(CPUContext& c) { ac::override_02C92840(c); }
+void sub_02CD8CE0(CPUContext& c) { ac::override_02CD8CE0(c); }
 void sub_02CEAC80(CPUContext& c) { ac::override_02CEAC80(c); }
 void sub_02CEAEA0(CPUContext& c) { ac::override_02CEAEA0(c); }
 void sub_02CE0D00(CPUContext& c) { ac::override_02CE0D00(c); }
