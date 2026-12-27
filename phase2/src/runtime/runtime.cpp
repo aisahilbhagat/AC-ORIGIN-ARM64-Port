@@ -19052,6 +19052,25 @@ static void override_00DB0655(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift95: 5 mid-chunk switch cases of table 0x00A1A2D8 (parent 0x00A1A0F0, chunk 0x00A1A272..0x00A1A2D7).
+static void exec_00A1A272_case(CPUContext& c, uint32_t callee_rva) {
+    c.rcx = l64(kImageBase + 0x048F4C28ull);
+    c.rdx = c.rbx;
+    push64(c, 0x00A1A25Dull);
+    ac_dispatch(c, (uint64_t)callee_rva);
+    c.rbp = l64(c.rsp + 0x30ull);
+    c.rbx = l64(c.rsp + 0x40ull);
+    c.rsi = l64(c.rsp + 0x48ull);
+    c.rsp += 0x20ull;
+    c.rdi = pop64(c);
+    c.rsp += 8ull;
+}
+static void override_00A1A283(CPUContext& c) { exec_00A1A272_case(c, 0x00B23080u); }
+static void override_00A1A294(CPUContext& c) { exec_00A1A272_case(c, 0x00B230E0u); }
+static void override_00A1A2A5(CPUContext& c) { exec_00A1A272_case(c, 0x00B23080u); }
+static void override_00A1A2B6(CPUContext& c) { exec_00A1A272_case(c, 0x00B230F0u); }
+static void override_00A1A2C7(CPUContext& c) { exec_00A1A272_case(c, 0x00B23080u); }
+
 // postlift94: NO_PDATA atomic handle-unregister leaf PE 0x0085AA90..0x0085AB22.
 static void override_0085AA90(CPUContext& c) {
     uint32_t idx = (l32(c.rdx + 8ull) & 0x1FFFFFu) - 1u;
@@ -20341,6 +20360,11 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0159CD10u, &override_0159CD10},
     {0x0085AA90u, &override_0085AA90},
     {0x0091A620u, &override_0091A620},
+    {0x00A1A283u, &override_00A1A283},
+    {0x00A1A294u, &override_00A1A294},
+    {0x00A1A2A5u, &override_00A1A2A5},
+    {0x00A1A2B6u, &override_00A1A2B6},
+    {0x00A1A2C7u, &override_00A1A2C7},
     {0x00DB0542u, &override_00DB0542},
     {0x00DB0570u, &override_00DB0570},
     {0x00DB05A9u, &override_00DB05A9},
@@ -22734,6 +22758,11 @@ void sub_008572AD(CPUContext& c) { ac::override_008572AD(c); }
 void sub_008572C5(CPUContext& c) { ac::override_008572C5(c); }
 void sub_008572ED(CPUContext& c) { ac::override_008572ED(c); }
 void sub_00857371(CPUContext& c) { ac::override_00857371(c); }
+void sub_00A1A283(CPUContext& c) { ac::override_00A1A283(c); }
+void sub_00A1A294(CPUContext& c) { ac::override_00A1A294(c); }
+void sub_00A1A2A5(CPUContext& c) { ac::override_00A1A2A5(c); }
+void sub_00A1A2B6(CPUContext& c) { ac::override_00A1A2B6(c); }
+void sub_00A1A2C7(CPUContext& c) { ac::override_00A1A2C7(c); }
 void sub_00AC6082(CPUContext& c) { ac::override_00AC6082(c); }
 void sub_00AC60B2(CPUContext& c) { ac::override_00AC60B2(c); }
 void sub_00AC615F(CPUContext& c) { ac::override_00AC615F(c); }
