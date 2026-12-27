@@ -18659,6 +18659,42 @@ static void override_00AC645D(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift84: chained switch continuation PE 0x00AC6082..0x00AC60B1
+// (parent 0x00AC5FB0, reuses override_00AC60B2..override_00AC645D & table 0x00AC6470).
+static void override_00AC6082(CPUContext& c) {
+    const uint32_t tag = (uint32_t)c.rax;
+    uint64_t obj = 0ull;
+    if (tag == 0xB8B08A89u || tag == 0xC15B678Fu || tag == 0xC3457872u) {
+        obj = l64(c.rsi + 0xA0ull);
+    } else if (tag == 0xD737325Au) {
+        obj = l64(c.rsi + 0xC0ull);
+    } else {
+        override_00AC645D(c);
+        return;
+    }
+    if (obj == 0ull) {
+        override_00AC645D(c);
+        return;
+    }
+    c.rcx = obj;
+    const uint64_t vtbl = l64(obj);
+    c.rax = vtbl;
+    push64(c, 0x00AC6029ull);
+    ac_dispatch(c, l64(vtbl + 0xF8ull));
+    const uint32_t idx = (uint32_t)c.rax;
+    static constexpr uint32_t kJt[13] = {
+        0x00AC60B2u, 0x00AC615Fu, 0x00AC61AEu, 0x00AC61FDu,
+        0x00AC6248u, 0x00AC645Du, 0x00AC6293u, 0x00AC645Du,
+        0x00AC632Du, 0x00AC6378u, 0x00AC62DEu, 0x00AC63C3u,
+        0x00AC6412u
+    };
+    if (idx > 12u) {
+        override_00AC645D(c);
+        return;
+    }
+    ac_dispatch(c, (uint64_t)kJt[idx]);
+}
+
 // postlift64: NO_PDATA lock-free 48-bit tagged freelist push PE 0x01036DD0..0x01036E21.
 static void override_01036DD0(CPUContext& c) {
     auto* head = reinterpret_cast<uint64_t*>(xlate(c.rcx));
@@ -19627,6 +19663,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x013BF6B0u, &override_013BF6B0},
     {0x020BF000u, &override_020BF000},
     {0x025002F0u, &override_025002F0},
+    {0x00AC6082u, &override_00AC6082},
     {0x00AC60B2u, &override_00AC60B2},
     {0x00AC615Fu, &override_00AC615F},
     {0x00AC61AEu, &override_00AC61AE},
@@ -22453,6 +22490,7 @@ void sub_008572AD(CPUContext& c) { ac::override_008572AD(c); }
 void sub_008572C5(CPUContext& c) { ac::override_008572C5(c); }
 void sub_008572ED(CPUContext& c) { ac::override_008572ED(c); }
 void sub_00857371(CPUContext& c) { ac::override_00857371(c); }
+void sub_00AC6082(CPUContext& c) { ac::override_00AC6082(c); }
 void sub_00AC60B2(CPUContext& c) { ac::override_00AC60B2(c); }
 void sub_00AC615F(CPUContext& c) { ac::override_00AC615F(c); }
 void sub_00AC61AE(CPUContext& c) { ac::override_00AC61AE(c); }
