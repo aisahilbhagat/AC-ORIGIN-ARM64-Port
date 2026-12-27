@@ -18659,8 +18659,162 @@ static void override_00637670(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift68: faithful NO_PDATA dlmalloc unlink_large_chunk, unlink_chunk, insert_large_chunk
+// (PE 0x00639810, 0x006397B0, 0x00637510) to avoid thunk-depth 8 inside nested allocator calls.
+static void override_00639810(CPUContext& c) {
+    const uint64_t mstate = c.rcx;
+    const uint64_t x = c.rdx;
+    const uint64_t xp = l64(x + 0x30ull);
+    const uint64_t least = l64(mstate + 0x18ull);
+    uint64_t r = l64(x + 0x18ull);
+    if (r != x) {
+        const uint64_t f = l64(x + 0x10ull);
+        if (f < least) { log_info("639810-corrupt-f", f, least); __builtin_trap(); }
+        s64(f + 0x18ull, r);
+        s64(r + 0x10ull, f);
+    } else {
+        uint64_t rp = x + 0x28ull;
+        r = l64(rp);
+        if (r == 0ull) { rp = x + 0x20ull; r = l64(rp); }
+        if (r != 0ull) {
+            for (;;) {
+                uint64_t cp = r + 0x28ull;
+                uint64_t ch = l64(cp);
+                if (ch == 0ull) { cp = r + 0x20ull; ch = l64(cp); }
+                if (ch == 0ull) break;
+                rp = cp;
+                r = ch;
+            }
+            if (rp < least) { log_info("639810-corrupt-rp", rp, least); __builtin_trap(); }
+            s64(rp, 0ull);
+        }
+    }
+    if (xp != 0ull) {
+        const uint32_t idx = l32(x + 0x38ull);
+        const uint64_t h = mstate + 0x250ull + (uint64_t)idx * 8ull;
+        if (x == l64(h)) {
+            s64(h, r);
+            if (r == 0ull) {
+                s32(mstate + 4ull, l32(mstate + 4ull) & ~(1u << (idx & 31u)));
+                c.rsp += 8ull;
+                return;
+            }
+        } else {
+            if (xp < least) { log_info("639810-corrupt-xp", xp, least); __builtin_trap(); }
+            if (l64(xp + 0x20ull) == x) s64(xp + 0x20ull, r);
+            else s64(xp + 0x28ull, r);
+            if (r == 0ull) { c.rsp += 8ull; return; }
+        }
+        if (r < least) { log_info("639810-corrupt-r", r, least); __builtin_trap(); }
+        s64(r + 0x30ull, xp);
+        const uint64_t c0 = l64(x + 0x20ull);
+        if (c0 != 0ull) {
+            if (c0 < least) { log_info("639810-corrupt-c0", c0, least); __builtin_trap(); }
+            s64(r + 0x20ull, c0);
+            s64(c0 + 0x30ull, r);
+        }
+        const uint64_t c1 = l64(x + 0x28ull);
+        if (c1 != 0ull) {
+            if (c1 < least) { log_info("639810-corrupt-c1", c1, least); __builtin_trap(); }
+            s64(r + 0x28ull, c1);
+            s64(c1 + 0x30ull, r);
+        }
+    }
+    c.rsp += 8ull;
+}
+
+static void override_006397B0(CPUContext& c) {
+    const uint64_t idx = c.r8 >> 3;
+    if (idx >= 0x20ull) {
+        override_00639810(c);
+        return;
+    }
+    const uint64_t mstate = c.rcx;
+    const uint64_t p = c.rdx;
+    const uint64_t f = l64(p + 0x10ull);
+    const uint64_t b = l64(p + 0x18ull);
+    if (f == b) {
+        s32(mstate, l32(mstate) & ~(1u << (idx & 31u)));
+    } else {
+        const uint64_t head = mstate + (idx * 2ull + 8ull) * 8ull;
+        const uint64_t least = l64(mstate + 0x18ull);
+        if ((f != head && f < least) || (b != head && b < least)) {
+            log_info("6397b0-corrupt", f, b);
+            __builtin_trap();
+        }
+        s64(f + 0x18ull, b);
+        s64(b + 0x10ull, f);
+    }
+    c.rsp += 8ull;
+}
+
+static void override_00637510(CPUContext& c) {
+    const uint64_t mstate = c.rcx;
+    const uint64_t x = c.rdx;
+    const uint64_t s = c.r8;
+    const uint64_t tshift_in = s >> 8;
+    uint32_t idx = 0u;
+    if (tshift_in != 0ull) {
+        if (tshift_in > 0xFFFFull) {
+            idx = 31u;
+        } else {
+            const uint32_t k = 31u - (uint32_t)__builtin_clz((uint32_t)tshift_in);
+            idx = (k << 1) + (uint32_t)((s >> (k + 7u)) & 1ull);
+        }
+    }
+    s32(x + 0x38ull, idx);
+    s64(x + 0x28ull, 0ull);
+    s64(x + 0x20ull, 0ull);
+    const uint64_t h = mstate + ((uint64_t)idx + 0x4Aull) * 8ull;
+    const uint32_t treemap = l32(mstate + 4ull);
+    const uint32_t bit = 1u << (idx & 31u);
+    if ((treemap & bit) == 0u) {
+        s32(mstate + 4ull, treemap | bit);
+        s64(h, x);
+        s64(x + 0x30ull, h);
+        s64(x + 0x18ull, x);
+        s64(x + 0x10ull, x);
+        c.rsp += 8ull;
+        return;
+    }
+    uint64_t t = l64(h);
+    const uint32_t sh = (idx == 31u) ? 0u : (63u - ((idx >> 1) + 6u));
+    uint64_t k = s << sh;
+    const uint64_t least = l64(mstate + 0x18ull);
+    for (;;) {
+        if ((l64(t + 8ull) & ~3ull) == s) {
+            const uint64_t f = l64(t + 0x10ull);
+            if (t < least || f < least) { log_info("637510-corrupt-eq", t, f); __builtin_trap(); }
+            s64(f + 0x18ull, x);
+            s64(t + 0x10ull, x);
+            s64(x + 0x10ull, f);
+            s64(x + 0x18ull, t);
+            s64(x + 0x30ull, 0ull);
+            c.rsp += 8ull;
+            return;
+        }
+        const uint64_t off = (4ull + (k >> 63)) * 8ull;
+        k <<= 1;
+        const uint64_t cp = t + off;
+        const uint64_t ch = l64(cp);
+        if (ch == 0ull) {
+            if (cp < least) { log_info("637510-corrupt-cp", cp, least); __builtin_trap(); }
+            s64(cp, x);
+            s64(x + 0x30ull, t);
+            s64(x + 0x18ull, x);
+            s64(x + 0x10ull, x);
+            c.rsp += 8ull;
+            return;
+        }
+        t = ch;
+    }
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x00637510u, &override_00637510},
     {0x00637670u, &override_00637670},
+    {0x006397B0u, &override_006397B0},
+    {0x00639810u, &override_00639810},
     {0x00763329u, &override_00763329},
     {0x01036DD0u, &override_01036DD0},
     {0x00AC60B2u, &override_00AC60B2},
@@ -21418,7 +21572,10 @@ void sub_03255940(CPUContext& c) { ac::override_03255940(c); }
 void sub_0325B0C0(CPUContext& c) { ac::override_0325B0C0(c); }
 void sub_0325F350(CPUContext& c) { ac::override_0325F350(c); }
 void sub_03267000(CPUContext& c) { ac::override_03267000(c); }
+void sub_00637510(CPUContext& c) { ac::override_00637510(c); }
 void sub_00637670(CPUContext& c) { ac::override_00637670(c); }
+void sub_006397B0(CPUContext& c) { ac::override_006397B0(c); }
+void sub_00639810(CPUContext& c) { ac::override_00639810(c); }
 void sub_00763329(CPUContext& c) { ac::override_00763329(c); }
 void sub_0085712B(CPUContext& c) { ac::override_0085712B(c); }
 void sub_0085713E(CPUContext& c) { ac::override_0085713E(c); }
