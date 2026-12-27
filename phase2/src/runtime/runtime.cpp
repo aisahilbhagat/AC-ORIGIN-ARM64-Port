@@ -612,9 +612,11 @@ uint64_t ac_run(uint32_t rva) {
     std::thread hb([&]() {
         uint64_t prev_seq = 0;
         int stalled = 0;
-        for (int i = 0; i < 15 && !done.load(std::memory_order_relaxed); ++i) {
+        // postlift79: 2s cadence for 0..30s, then 10s cadence up to 330s (checked every 2s).
+        for (int tick = 0; tick < 165 && !done.load(std::memory_order_relaxed); ++tick) {
             sleep(2);
             if (done.load(std::memory_order_relaxed)) break;
+            if (tick >= 15 && ((tick - 15) % 5) != 0) continue;
             uint64_t cur_seq = g_disp_seq.load(std::memory_order_relaxed);
             uint64_t cur_rva = g_disp_rva.load(std::memory_order_relaxed);
             log_info("hb-disp", cur_seq, cur_rva);
@@ -18920,6 +18922,35 @@ static void epilogue_0065A9F8(CPUContext& c) {
 
 // postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
 // and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+// postlift79: the only 2 quarantined epilogues in PE 0x006F0000..0x00705000
+// (0x006FBA3D tail of 0x006FB910 before switch table 0x006FBA60; 0x006FFB96 sibling).
+static void override_006FBA3D(CPUContext& c) {
+    const uint32_t eax = l32(c.r15 + 0x10ull) & 0x1FFFFFFFu;
+    const uint32_t ebx = (uint32_t)(c.rbx & 0xFFFFFFFFull);
+    s32(c.r15 + 0x2Cull, ebx);
+    const uint32_t sum = eax + ebx;
+    s32(c.r15 + 0x28ull, sum);
+    c.rax = sum;
+    c.rsp += 0x20ull;
+    c.r15 = pop64(c);
+    c.r14 = pop64(c);
+    c.r12 = pop64(c);
+    c.rsi = pop64(c);
+    c.rbx = pop64(c);
+    c.rsp += 8ull;
+}
+
+static void override_006FFB96(CPUContext& c) {
+    c.rbx = l64(c.rsp + 0x150ull);
+    c.rsp += 0x110ull;
+    c.r15 = pop64(c);
+    c.r13 = pop64(c);
+    c.rdi = pop64(c);
+    c.rsi = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift78: NO_PDATA conditional tail-jump thunk PE 0x0111EDD0..0x0111EDF5
 // -> 0x01125E50 or 0x01126B50 (or ret if [rcx+0x148] == 0).
 static void override_0111EDD0(CPUContext& c) {
@@ -19491,6 +19522,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00663739u, &override_00663739},
     {0x00663AF0u, &override_00663AF0},
     {0x0066CCF0u, &override_0066CCF0},
+    {0x006FBA3Du, &override_006FBA3D},
+    {0x006FFB96u, &override_006FFB96},
     {0x02D715F0u, &override_02D715F0},
     {0x02F31F00u, &override_02F31F00},
     {0x02F50890u, &override_02F50890},
@@ -22358,3 +22391,5 @@ void sub_00660A0B(CPUContext& c) { ac::override_00660A0B(c); }
 void sub_00663739(CPUContext& c) { ac::override_00663739(c); }
 void sub_00663AF0(CPUContext& c) { ac::override_00663AF0(c); }
 void sub_0066CCF0(CPUContext& c) { ac::override_0066CCF0(c); }
+void sub_006FBA3D(CPUContext& c) { ac::override_006FBA3D(c); }
+void sub_006FFB96(CPUContext& c) { ac::override_006FFB96(c); }
