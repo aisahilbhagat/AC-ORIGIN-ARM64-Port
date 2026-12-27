@@ -18412,6 +18412,16 @@ static void override_00882982(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift59: NO_PDATA tail-jump thunk PE 0x00B9BB20..0x00B9BB30
+// (jumps to 0x00B9C8D0 when edx == 0 && byte [0x047F4178] != 0).
+static void override_00B9BB20(CPUContext& c) {
+    if ((uint32_t)c.rdx == 0u && l8(kImageBase + 0x047F4178ull) != 0u) {
+        ac_dispatch(c, 0x00B9C8D0ull);
+        return;
+    }
+    c.rsp += 8ull;
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
     {0x00763329u, &override_00763329},
     {0x0088288Cu, &override_0088288C},
@@ -18420,6 +18430,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00882932u, &override_00882932},
     {0x00882976u, &override_00882976},
     {0x00882982u, &override_00882982},
+    {0x00B9BB20u, &override_00B9BB20},
     {0x007EF850u, &override_007EF850},
     {0x009B8250u, &override_009B8250},
     {0x009C3BE0u, &override_009C3BE0},
@@ -21019,6 +21030,7 @@ void sub_008828EE(CPUContext& c) { ac::override_008828EE(c); }
 void sub_00882932(CPUContext& c) { ac::override_00882932(c); }
 void sub_00882976(CPUContext& c) { ac::override_00882976(c); }
 void sub_00882982(CPUContext& c) { ac::override_00882982(c); }
+void sub_00B9BB20(CPUContext& c) { ac::override_00B9BB20(c); }
 void sub_007EF850(CPUContext& c) { ac::override_007EF850(c); }
 void sub_009B8250(CPUContext& c) { ac::override_009B8250(c); }
 void sub_009C3BE0(CPUContext& c) { ac::override_009C3BE0(c); }
