@@ -62,6 +62,86 @@ struct ManifestTier {
     int stripped_mips = 1;   // 0, 1, 2
 };
 
+struct RtvMeta {
+    uint64_t resource = 0;
+    uint32_t dxgi_format = 0;
+    bool is_swapchain = false;
+    uint32_t sc_index = 0;
+};
+struct DsvMeta {
+    uint64_t resource = 0;
+    uint32_t dxgi_format = 0;
+};
+struct SrvMeta {
+    uint64_t resource = 0;
+    uint32_t dxgi_format = 0;
+};
+
+struct D3D11Viewport {
+    float x = 0, y = 0, w = 0, h = 0, min_z = 0, max_z = 1;
+};
+
+enum CmdOpKind : uint32_t {
+    kCmdClearRTV = 1,
+    kCmdClearDSV,
+    kCmdOMSetRT,
+    kCmdRSSetViewports,
+    kCmdVSSetShader,
+    kCmdPSSetShader,
+    kCmdCSSetShader,
+    kCmdIASetInputLayout,
+    kCmdIASetTopology,
+    kCmdIASetIndexBuffer,
+    kCmdIASetVertexBuffer,
+    kCmdVSSetCB,
+    kCmdPSSetCB,
+    kCmdPSSetSRV,
+    kCmdDraw,
+    kCmdDrawIndexed,
+    kCmdDrawInstanced,
+    kCmdDrawIndexedInstanced,
+    kCmdDispatch,
+};
+
+struct CmdOp {
+    CmdOpKind kind = kCmdDraw;
+    uint64_t obj0 = 0;
+    uint64_t obj1 = 0;
+    uint32_t u0 = 0, u1 = 0, u2 = 0, u3 = 0;
+    float f[6]{};
+};
+
+struct ContextState {
+    bool is_deferred = false;
+    uint64_t bound_rtvs[8]{};
+    uint32_t num_rtvs = 0;
+    uint64_t bound_dsv = 0;
+    D3D11Viewport viewports[8]{};
+    uint32_t num_viewports = 0;
+    uint64_t vs = 0, ps = 0, cs = 0;
+    uint64_t input_layout = 0;
+    uint32_t topology = 0;
+    uint64_t index_buf = 0;
+    uint32_t index_fmt = 0, index_off = 0;
+    uint64_t vertex_bufs[8]{};
+    uint32_t vb_strides[8]{}, vb_offsets[8]{};
+    uint64_t vs_cb[8]{}, ps_cb[8]{}, ps_srv[16]{};
+    std::vector<CmdOp> recorded;
+};
+
+struct ShaderStats {
+    uint64_t total = 0, dxbc = 0, non_dxbc = 0;
+    uint64_t vs = 0, ps = 0, cs = 0, gs = 0, hs = 0, ds = 0, unk = 0;
+    uint64_t total_bytes = 0;
+};
+
+struct RenderCounters {
+    uint64_t draws = 0, draw_indexed = 0, draw_inst = 0, draw_idx_inst = 0;
+    uint64_t dispatches = 0, clears = 0, clear_sc = 0, clear_offscreen = 0;
+    uint64_t cmdlists_finished = 0, cmdlists_exec = 0, cmdlist_ops = 0;
+    uint64_t bcn_hw_uploads = 0, bcn_fallback_skips = 0;
+};
+
 struct VkState {
     ANativeWindow* window = nullptr;
     int profile = kProfileA;
@@ -100,13 +180,29 @@ struct VkState {
     uint32_t driver_version = 0;
     bool has_bc6h_uf16 = false;
     bool has_astc_4x4 = false;
+    bool has_tex_bc = false;
+    std::unordered_map<uint32_t, bool> fmt_sampled_cache;
+    VkImage dummy_image = VK_NULL_HANDLE;
+    VkDeviceMemory dummy_image_mem = VK_NULL_HANDLE;
+    VkImageView dummy_image_view = VK_NULL_HANDLE;
+    VkSampler dummy_sampler = VK_NULL_HANDLE;
+    VkBuffer dummy_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory dummy_buffer_mem = VK_NULL_HANDLE;
     VkClearColorValue next_clear_color{{0.0f, 0.0f, 0.0f, 1.0f}};
     bool has_guest_clear = false;
 
     ManifestTier tier;
     std::unordered_map<uint64_t, TextureMeta> textures;
     std::unordered_map<uint64_t, BufferMeta> buffers;
+    std::unordered_map<uint64_t, RtvMeta> rtvs;
+    std::unordered_map<uint64_t, DsvMeta> dsvs;
+    std::unordered_map<uint64_t, SrvMeta> srvs;
+    std::unordered_map<uint64_t, ContextState> ctx_states;
+    std::unordered_map<uint64_t, std::vector<CmdOp>> cmd_lists;
+    std::vector<std::vector<CmdOp>> cmd_op_pool;
     std::unordered_map<uint64_t, VkShaderModule> shader_modules;
+    ShaderStats shader_stats;
+    RenderCounters counters;
     uint64_t swapchain_tex_obj[8]{};
 };
 
@@ -302,6 +398,38 @@ uint32_t dxgi_bcn_block_bytes(uint32_t fmt) {
     if ((fmt >= 70u && fmt <= 72u) || (fmt >= 79u && fmt <= 81u)) return 8u;
     if ((fmt >= 73u && fmt <= 78u) || (fmt >= 82u && fmt <= 84u) || (fmt >= 94u && fmt <= 99u)) return 16u;
     return 0u;
+}
+
+VkFormat dxgi_bcn_to_vk(uint32_t fmt) {
+    switch (fmt) {
+        case 70: case 71: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case 72: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+        case 73: case 74: return VK_FORMAT_BC2_UNORM_BLOCK;
+        case 75: return VK_FORMAT_BC2_SRGB_BLOCK;
+        case 76: case 77: return VK_FORMAT_BC3_UNORM_BLOCK;
+        case 78: return VK_FORMAT_BC3_SRGB_BLOCK;
+        case 79: case 80: return VK_FORMAT_BC4_UNORM_BLOCK;
+        case 81: return VK_FORMAT_BC4_SNORM_BLOCK;
+        case 82: case 83: return VK_FORMAT_BC5_UNORM_BLOCK;
+        case 84: return VK_FORMAT_BC5_SNORM_BLOCK;
+        case 94: case 95: return VK_FORMAT_BC6H_UFLOAT_BLOCK;
+        case 96: return VK_FORMAT_BC6H_SFLOAT_BLOCK;
+        case 97: case 98: return VK_FORMAT_BC7_UNORM_BLOCK;
+        case 99: return VK_FORMAT_BC7_SRGB_BLOCK;
+        default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+bool vk_fmt_sampled_ok(VkFormat f) {
+    if (!g || !g->physical || f == VK_FORMAT_UNDEFINED) return false;
+    auto it = g->fmt_sampled_cache.find((uint32_t)f);
+    if (it != g->fmt_sampled_cache.end()) return it->second;
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(g->physical, f, &fp);
+    const bool good = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 &&
+                      (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0;
+    g->fmt_sampled_cache[(uint32_t)f] = good;
+    return good;
 }
 
 uint64_t astc_payload_size(uint32_t w, uint32_t h, int block) {
@@ -693,6 +821,8 @@ bool create_device_and_swapchain() {
     if (supported.samplerAnisotropy) enabled.samplerAnisotropy = VK_TRUE;
     if (supported.fillModeNonSolid) enabled.fillModeNonSolid = VK_TRUE;
     if (supported.depthClamp) enabled.depthClamp = VK_TRUE;
+    if (supported.textureCompressionBC) enabled.textureCompressionBC = VK_TRUE;
+    g->has_tex_bc = (supported.textureCompressionBC == VK_TRUE);
     VKLOG("features: aniso=%d nonSolid=%d depthClamp=%d texBC=%d texASTC=%d",
           (int)enabled.samplerAnisotropy, (int)enabled.fillModeNonSolid,
           (int)enabled.depthClamp, (int)supported.textureCompressionBC,
@@ -794,6 +924,83 @@ bool create_device_and_swapchain() {
     }
     VKLOG("pipeline cache: %s (%zu bytes prebaked)", g->pipeline_cache_path.c_str(), cache_data.size());
 
+    // Dummy 1x1 zero RGBA8 image/view/sampler + 256B zero buffer (no VK_EXT_robustness2 needed).
+    {
+        VkImageCreateInfo ici{};
+        ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ici.extent = {1, 1, 1};
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (ok(vkCreateImage(g->device, &ici, nullptr, &g->dummy_image), "dummy image")) {
+            VkMemoryRequirements req{};
+            vkGetImageMemoryRequirements(g->device, g->dummy_image, &req);
+            VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (mai.memoryTypeIndex != UINT32_MAX &&
+                ok(vkAllocateMemory(g->device, &mai, nullptr, &g->dummy_image_mem), "dummy img mem")) {
+                vkBindImageMemory(g->device, g->dummy_image, g->dummy_image_mem, 0);
+                one_shot([&](VkCommandBuffer cmd) {
+                    image_barrier(cmd, g->dummy_image,
+                                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                  0, VK_ACCESS_TRANSFER_WRITE_BIT);
+                    VkClearColorValue z{{0.0f, 0.0f, 0.0f, 1.0f}};
+                    VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    vkCmdClearColorImage(cmd, g->dummy_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &rng);
+                    image_barrier(cmd, g->dummy_image,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+                });
+                VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                vi.image = g->dummy_image;
+                vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+                vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                ok(vkCreateImageView(g->device, &vi, nullptr, &g->dummy_image_view), "dummy img view");
+            }
+        }
+        VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sci.magFilter = VK_FILTER_NEAREST;
+        sci.minFilter = VK_FILTER_NEAREST;
+        sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        ok(vkCreateSampler(g->device, &sci, nullptr, &g->dummy_sampler), "dummy sampler");
+
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = 256;
+        bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (ok(vkCreateBuffer(g->device, &bci, nullptr, &g->dummy_buffer), "dummy buffer")) {
+            VkMemoryRequirements req{};
+            vkGetBufferMemoryRequirements(g->device, g->dummy_buffer, &req);
+            VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = mem_type(req.memoryTypeBits,
+                                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            if (mai.memoryTypeIndex != UINT32_MAX &&
+                ok(vkAllocateMemory(g->device, &mai, nullptr, &g->dummy_buffer_mem), "dummy buf mem") &&
+                ok(vkBindBufferMemory(g->device, g->dummy_buffer, g->dummy_buffer_mem, 0), "dummy buf bind")) {
+                void* p = nullptr;
+                if (vkMapMemory(g->device, g->dummy_buffer_mem, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS) {
+                    std::memset(p, 0, 256);
+                    vkUnmapMemory(g->device, g->dummy_buffer_mem);
+                }
+            }
+        }
+        VKLOG("dummy fallback resources ready (img=%d view=%d samp=%d buf=%d) [REAL]",
+              g->dummy_image != VK_NULL_HANDLE, g->dummy_image_view != VK_NULL_HANDLE,
+              g->dummy_sampler != VK_NULL_HANDLE, g->dummy_buffer != VK_NULL_HANDLE);
+    }
+
     g->initialized = true;
     return true;
 }
@@ -834,6 +1041,18 @@ void destroy_state() {
             if (g->render_finished[i]) vkDestroySemaphore(g->device, g->render_finished[i], nullptr);
             if (g->in_flight[i]) vkDestroyFence(g->device, g->in_flight[i], nullptr);
         }
+        if (g->dummy_buffer) vkDestroyBuffer(g->device, g->dummy_buffer, nullptr);
+        if (g->dummy_buffer_mem) vkFreeMemory(g->device, g->dummy_buffer_mem, nullptr);
+        if (g->dummy_sampler) vkDestroySampler(g->device, g->dummy_sampler, nullptr);
+        if (g->dummy_image_view) vkDestroyImageView(g->device, g->dummy_image_view, nullptr);
+        if (g->dummy_image) vkDestroyImage(g->device, g->dummy_image, nullptr);
+        if (g->dummy_image_mem) vkFreeMemory(g->device, g->dummy_image_mem, nullptr);
+        g->rtvs.clear();
+        g->dsvs.clear();
+        g->srvs.clear();
+        g->ctx_states.clear();
+        g->cmd_lists.clear();
+        g->cmd_op_pool.clear();
         if (g->primary_pool) vkDestroyCommandPool(g->device, g->primary_pool, nullptr);
         for (auto fb : g->framebuffers) if (fb) vkDestroyFramebuffer(g->device, fb, nullptr);
         g->framebuffers.clear();
@@ -932,7 +1151,10 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     tm.height = h;
     tm.mip_levels = std::max(1u, std::min(mips, 16u));
     tm.dxgi_format = (int)fmt;
-    tm.vk_format = dxgi_to_vk(fmt, g->tier.astc_block);
+    const bool is_bcn = dxgi_is_bcn(fmt);
+    const VkFormat hw_bcn_vk = is_bcn ? dxgi_bcn_to_vk(fmt) : VK_FORMAT_UNDEFINED;
+    const bool hw_bcn_ok = is_bcn && g->has_tex_bc && vk_fmt_sampled_ok(hw_bcn_vk);
+    tm.vk_format = hw_bcn_ok ? hw_bcn_vk : dxgi_to_vk(fmt, g->tier.astc_block);
     std::memcpy(tm.desc_bytes, desc_ptr, sizeof(tm.desc_bytes));
     tm.has_desc = true;
 
@@ -977,19 +1199,24 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     const uint32_t src_pitch = initial_ptr ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(initial_ptr) + 8) : 0u;
     const void* src = raw_src ? reinterpret_cast<const void*>(xlate(raw_src)) : nullptr;
     const uint32_t bpp = dxgi_uncompressed_bpp(fmt);
-    const uint64_t row_bytes = (uint64_t)w * bpp;
-    const uint64_t bytes = row_bytes * (uint64_t)h;
-    const bool is_bcn = dxgi_is_bcn(fmt);
+    const uint32_t bcn_blk = dxgi_bcn_block_bytes(fmt);
+    const uint32_t row_count = hw_bcn_ok ? ((h + 3u) / 4u) : h;
+    const uint64_t row_bytes = hw_bcn_ok ? ((uint64_t)((w + 3u) / 4u) * bcn_blk) : ((uint64_t)w * bpp);
+    const uint64_t bytes = row_bytes * (uint64_t)row_count;
     static uint32_t s_tex_logs = 0;
     if (s_tex_logs < 16u) {
         s_tex_logs++;
         VKLOG("CreateTexture2D #%u: %ux%u mips=%u dxgi=%u vk=%d init=%d pitch=%u bpp=%u %s",
               s_tex_logs, w, h, mips, fmt, (int)tm.vk_format, src ? 1 : 0, src_pitch, bpp,
-              is_bcn ? "[STUB:raw-BCn-skip]" : (bpp ? "[REAL]" : "[STUB:fmt-skip]"));
+              hw_bcn_ok ? "[REAL:hw-BCn]" : (is_bcn ? "[STUB:BCn-cpu-fallback]" : (bpp ? "[REAL]" : "[STUB:fmt-skip]")));
     }
-    tm.bytes = is_bcn ? astc_payload_size(w, h, g->tier.astc_block) : bytes;
-    const bool can_upload = src && bpp != 0u && !is_bcn && bytes > 0u && bytes <= (512ull << 20) &&
+    tm.bytes = (is_bcn && !hw_bcn_ok) ? astc_payload_size(w, h, g->tier.astc_block) : bytes;
+    const bool can_upload = src && (hw_bcn_ok || (bpp != 0u && !is_bcn)) && bytes > 0u && bytes <= (512ull << 20) &&
                             (src_pitch == 0u || src_pitch >= row_bytes);
+    if (is_bcn) {
+        if (hw_bcn_ok && can_upload) g->counters.bcn_hw_uploads++;
+        else g->counters.bcn_fallback_skips++;
+    }
     if (can_upload) {
         VkBufferCreateInfo bci{};
         bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -1016,7 +1243,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
                     } else {
                         const auto* srow = static_cast<const uint8_t*>(src);
                         auto* drow = static_cast<uint8_t*>(mapped);
-                        for (uint32_t y = 0; y < h; ++y) {
+                        for (uint32_t y = 0; y < row_count; ++y) {
                             std::memcpy(drow + (size_t)y * row_bytes, srow + (size_t)y * src_pitch, (size_t)row_bytes);
                         }
                     }
@@ -1138,9 +1365,11 @@ HRESULT tramp_create_deferred_context(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
     if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
-    *pp = make_obj(reinterpret_cast<uint64_t>(vk_context_vtbl()), kObjContext);
-    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
-    return *pp ? S_OK : E_FAIL;
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_context_vtbl()), kObjContext);
+    if (h && g) g->ctx_states[h].is_deferred = true;
+    *pp = h;
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return h ? S_OK : E_FAIL;
 }
 
 HRESULT tramp_get_private_data(ac::CPUContext& c) {
@@ -1222,23 +1451,52 @@ HRESULT tramp_create_texture2d(ac::CPUContext& c) {
 }
 
 HRESULT tramp_create_srv(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
     if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
-    *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjSRV);
-    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjSRV);
+    if (h && g) {
+        SrvMeta sm{};
+        sm.resource = c.rdx;
+        if (c.r8) sm.dxgi_format = *reinterpret_cast<const uint32_t*>(xlate(c.r8));
+        g->srvs[h] = sm;
+    }
+    *pp = h;
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
 }
 HRESULT tramp_create_uav(ac::CPUContext& c) { return tramp_create_srv(c); }
 HRESULT tramp_create_rtv(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
     if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
-    *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjRTV);
-    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjRTV);
+    if (h && g) {
+        RtvMeta rm{};
+        rm.resource = c.rdx;
+        if (c.r8) rm.dxgi_format = *reinterpret_cast<const uint32_t*>(xlate(c.r8));
+        auto tit = g->textures.find(c.rdx);
+        if (tit != g->textures.end() && tit->second.swapchain_owned) {
+            rm.is_swapchain = true;
+            rm.sc_index = (uint32_t)obj(c.rdx)->aux;
+        }
+        g->rtvs[h] = rm;
+    }
+    *pp = h;
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
 }
 HRESULT tramp_create_dsv(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto* pp = reinterpret_cast<uint64_t*>(c.r9 ? xlate(c.r9) : 0);
     if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
-    *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjDSV);
-    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL; return *pp ? S_OK : E_FAIL;
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjDSV);
+    if (h && g) {
+        DsvMeta dm{};
+        dm.resource = c.rdx;
+        if (c.r8) dm.dxgi_format = *reinterpret_cast<const uint32_t*>(xlate(c.r8));
+        g->dsvs[h] = dm;
+    }
+    *pp = h;
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
 }
 
 HRESULT tramp_create_input_layout(ac::CPUContext& c) {
@@ -1258,8 +1516,41 @@ HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind) {
     const auto* p = reinterpret_cast<const uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
     const uint64_t n = c.r8;
     for (uint64_t i = 0; i < n && p; ++i) { hash ^= p[i]; hash *= 1099511628211ull; }
-    if (g && g->initialized) vk_get_shader_module(hash, kind == kObjVertexShader ? 0 :
-                                                  kind == kObjPixelShader ? 1 : 2);
+    if (g) {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        g->shader_stats.total++;
+        g->shader_stats.total_bytes += n;
+        if (p && n >= 32 && p[0] == 'D' && p[1] == 'X' && p[2] == 'B' && p[3] == 'C') {
+            g->shader_stats.dxbc++;
+            uint32_t nc = 0;
+            std::memcpy(&nc, p + 28, 4);
+            bool found_stage = false;
+            for (uint32_t k = 0; k < std::min<uint32_t>(nc, 16) && (36u + k * 4u) <= n; ++k) {
+                uint32_t co = 0;
+                std::memcpy(&co, p + 32 + k * 4, 4);
+                if (co + 12u <= n && p[co] == 'S' && p[co + 1] == 'H' &&
+                    ((p[co + 2] == 'D' && p[co + 3] == 'R') || (p[co + 2] == 'E' && p[co + 3] == 'X'))) {
+                    uint32_t ver = 0;
+                    std::memcpy(&ver, p + co + 8, 4);
+                    uint32_t t = (ver >> 16) & 0xFFFFu;
+                    if (t == 0) g->shader_stats.ps++;
+                    else if (t == 1) g->shader_stats.vs++;
+                    else if (t == 2) g->shader_stats.gs++;
+                    else if (t == 3) g->shader_stats.hs++;
+                    else if (t == 4) g->shader_stats.ds++;
+                    else if (t == 5) g->shader_stats.cs++;
+                    else g->shader_stats.unk++;
+                    found_stage = true;
+                    break;
+                }
+            }
+            if (!found_stage) g->shader_stats.unk++;
+        } else {
+            g->shader_stats.non_dxbc++;
+        }
+        if (g->initialized) vk_get_shader_module(hash, kind == kObjVertexShader ? 0 :
+                                                 kind == kObjPixelShader ? 1 : 2);
+    }
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kind, hash);
     c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return *pp ? S_OK : E_FAIL;
@@ -1427,59 +1718,290 @@ HRESULT tramp_update_subresource(ac::CPUContext& c) {
     return S_OK;
 }
 
+void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
+    if (!g) return;
+    switch (op.kind) {
+        case kCmdClearRTV: {
+            g->counters.clears++;
+            auto it = g->rtvs.find(op.obj0);
+            const bool is_sc = (it != g->rtvs.end() && it->second.is_swapchain);
+            static std::atomic<bool> logged_clr{false};
+            if (!logged_clr.exchange(true)) {
+                uint32_t w = 0, h = 0;
+                if (it != g->rtvs.end()) {
+                    auto tit = g->textures.find(it->second.resource);
+                    if (tit != g->textures.end()) { w = tit->second.width; h = tit->second.height; }
+                }
+                VKLOG("first ClearRenderTargetView(rtv=0x%llx sc=%d %ux%u rgba=%.2f,%.2f,%.2f,%.2f) [REAL]",
+                      (unsigned long long)op.obj0, (int)is_sc, w, h,
+                      op.f[0], op.f[1], op.f[2], op.f[3]);
+            }
+            if (is_sc) {
+                g->counters.clear_sc++;
+                g->next_clear_color.float32[0] = op.f[0];
+                g->next_clear_color.float32[1] = op.f[1];
+                g->next_clear_color.float32[2] = op.f[2];
+                g->next_clear_color.float32[3] = op.f[3];
+                g->has_guest_clear = true;
+            } else if (it != g->rtvs.end() && g->initialized) {
+                auto tit = g->textures.find(it->second.resource);
+                if (tit != g->textures.end() && tit->second.image &&
+                    tit->second.dxgi_format != 40 && tit->second.dxgi_format != 45 &&
+                    tit->second.dxgi_format != 55 && !dxgi_is_bcn((uint32_t)tit->second.dxgi_format)) {
+                    g->counters.clear_offscreen++;
+                    VkImage img = tit->second.image;
+                    VkClearColorValue cc{{op.f[0], op.f[1], op.f[2], op.f[3]}};
+                    VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    one_shot([&](VkCommandBuffer cmd) {
+                        image_barrier(cmd, img,
+                                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                      0, VK_ACCESS_TRANSFER_WRITE_BIT);
+                        vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cc, 1, &rng);
+                        image_barrier(cmd, img,
+                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+                    });
+                }
+            }
+            break;
+        }
+        case kCmdOMSetRT:
+            st.num_rtvs = std::min<uint32_t>(op.u0, 8u);
+            st.bound_rtvs[0] = op.obj0;
+            st.bound_dsv = op.obj1;
+            break;
+        case kCmdRSSetViewports:
+            st.num_viewports = std::min<uint32_t>(op.u0, 8u);
+            st.viewports[0] = {op.f[0], op.f[1], op.f[2], op.f[3], op.f[4], op.f[5]};
+            break;
+        case kCmdVSSetShader: st.vs = op.obj0; break;
+        case kCmdPSSetShader: st.ps = op.obj0; break;
+        case kCmdCSSetShader: st.cs = op.obj0; break;
+        case kCmdIASetInputLayout: st.input_layout = op.obj0; break;
+        case kCmdIASetTopology: st.topology = op.u0; break;
+        case kCmdIASetIndexBuffer: st.index_buf = op.obj0; st.index_fmt = op.u0; st.index_off = op.u1; break;
+        case kCmdIASetVertexBuffer:
+            if (op.u0 < 8) { st.vertex_bufs[op.u0] = op.obj0; st.vb_strides[op.u0] = op.u1; st.vb_offsets[op.u0] = op.u2; }
+            break;
+        case kCmdVSSetCB: if (op.u0 < 8) st.vs_cb[op.u0] = op.obj0; break;
+        case kCmdPSSetCB: if (op.u0 < 8) st.ps_cb[op.u0] = op.obj0; break;
+        case kCmdPSSetSRV: if (op.u0 < 16) st.ps_srv[op.u0] = op.obj0; break;
+        case kCmdDraw: {
+            if (g->counters.draws++ == 0) {
+                VKLOG("first Draw(vtx=%u, start=%u, vs=0x%llx, ps=0x%llx, rtv=0x%llx) [STUB:shader-xlate-gate]",
+                      op.u0, op.u1, (unsigned long long)st.vs, (unsigned long long)st.ps, (unsigned long long)st.bound_rtvs[0]);
+            }
+            break;
+        }
+        case kCmdDrawIndexed: {
+            if (g->counters.draw_indexed++ == 0) {
+                VKLOG("first DrawIndexed(idx=%u, start=%u, ib=0x%llx) [STUB:shader-xlate-gate]",
+                      op.u0, op.u1, (unsigned long long)st.index_buf);
+            }
+            break;
+        }
+        case kCmdDrawInstanced: {
+            if (g->counters.draw_inst++ == 0) {
+                VKLOG("first DrawInstanced(vtx=%u, inst=%u) [STUB:shader-xlate-gate]", op.u0, op.u1);
+            }
+            break;
+        }
+        case kCmdDrawIndexedInstanced: {
+            if (g->counters.draw_idx_inst++ == 0) {
+                VKLOG("first DrawIndexedInstanced(idx=%u, inst=%u) [STUB:shader-xlate-gate]", op.u0, op.u1);
+            }
+            break;
+        }
+        case kCmdDispatch: {
+            if (g->counters.dispatches++ == 0) {
+                VKLOG("first Dispatch(%u,%u,%u, cs=0x%llx) [STUB:shader-xlate-gate]",
+                      op.u0, op.u1, op.u2, (unsigned long long)st.cs);
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+void submit_cmd_op(uint64_t ctx_handle, const CmdOp& op) {
+    if (!g) return;
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto& st = g->ctx_states[ctx_handle];
+    if (st.is_deferred) {
+        if (st.recorded.size() < 65536u) st.recorded.push_back(op);
+    } else {
+        exec_cmd_op_locked(st, op);
+    }
+}
+
 HRESULT tramp_draw(ac::CPUContext& c) {
-    static uint64_t cnt = 0;
-    if (cnt++ == 0) VKLOG("first Draw(vtx=%u, start=%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8);
+    CmdOp op{}; op.kind = kCmdDraw; op.u0 = (uint32_t)c.rdx; op.u1 = (uint32_t)c.r8;
+    submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 HRESULT tramp_draw_indexed(ac::CPUContext& c) {
-    static uint64_t cnt = 0;
-    if (cnt++ == 0) VKLOG("first DrawIndexed(idx=%u, start=%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8);
+    CmdOp op{}; op.kind = kCmdDrawIndexed; op.u0 = (uint32_t)c.rdx; op.u1 = (uint32_t)c.r8;
+    submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 HRESULT tramp_draw_indexed_instanced(ac::CPUContext& c) {
-    static uint64_t cnt = 0;
-    if (cnt++ == 0) VKLOG("first DrawIndexedInstanced(idx=%u, inst=%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8);
+    CmdOp op{}; op.kind = kCmdDrawIndexedInstanced; op.u0 = (uint32_t)c.rdx; op.u1 = (uint32_t)c.r8;
+    submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 HRESULT tramp_draw_instanced(ac::CPUContext& c) {
-    static uint64_t cnt = 0;
-    if (cnt++ == 0) VKLOG("first DrawInstanced(vtx=%u, inst=%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8);
+    CmdOp op{}; op.kind = kCmdDrawInstanced; op.u0 = (uint32_t)c.rdx; op.u1 = (uint32_t)c.r8;
+    submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 HRESULT tramp_dispatch(ac::CPUContext& c) {
-    static uint64_t cnt = 0;
-    if (cnt++ == 0) VKLOG("first Dispatch(%u,%u,%u) [STUB]", (uint32_t)c.rdx, (uint32_t)c.r8, (uint32_t)c.r9);
+    CmdOp op{}; op.kind = kCmdDispatch;
+    op.u0 = (uint32_t)c.rdx; op.u1 = (uint32_t)c.r8; op.u2 = (uint32_t)c.r9;
+    submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 
 HRESULT tramp_clear_rtv(ac::CPUContext& c) {
-    static uint64_t cnt = 0;
-    if (cnt++ == 0) VKLOG("first ClearRenderTargetView [STUB]");
+    CmdOp op{}; op.kind = kCmdClearRTV; op.obj0 = c.rdx;
+    if (c.r8) {
+        const auto* col = reinterpret_cast<const float*>(xlate(c.r8));
+        op.f[0] = col[0]; op.f[1] = col[1]; op.f[2] = col[2]; op.f[3] = col[3];
+    }
+    submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 HRESULT tramp_clear_dsv(ac::CPUContext& c) { (void)c; return S_OK; }
-HRESULT tramp_om_set_rt(ac::CPUContext& c) { (void)c; return S_OK; }
-HRESULT tramp_rs_set_viewports(ac::CPUContext& c) { (void)c; return S_OK; }
+HRESULT tramp_om_set_rt(ac::CPUContext& c) {
+    CmdOp op{}; op.kind = kCmdOMSetRT;
+    const uint32_t n = (uint32_t)c.rdx;
+    op.u0 = n;
+    op.obj1 = c.r9;
+    if (n > 0 && c.r8) {
+        const auto* arr = reinterpret_cast<const uint64_t*>(xlate(c.r8));
+        op.obj0 = arr[0];
+    }
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
+HRESULT tramp_rs_set_viewports(ac::CPUContext& c) {
+    CmdOp op{}; op.kind = kCmdRSSetViewports;
+    const uint32_t n = (uint32_t)c.rdx;
+    op.u0 = n;
+    if (n > 0 && c.r8) {
+        const auto* vp = reinterpret_cast<const float*>(xlate(c.r8));
+        for (int i = 0; i < 6; ++i) op.f[i] = vp[i];
+    }
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
+HRESULT tramp_vs_set_shader(ac::CPUContext& c) { CmdOp op{}; op.kind = kCmdVSSetShader; op.obj0 = c.rdx; submit_cmd_op(c.rcx, op); return S_OK; }
+HRESULT tramp_ps_set_shader(ac::CPUContext& c) { CmdOp op{}; op.kind = kCmdPSSetShader; op.obj0 = c.rdx; submit_cmd_op(c.rcx, op); return S_OK; }
+HRESULT tramp_cs_set_shader(ac::CPUContext& c) { CmdOp op{}; op.kind = kCmdCSSetShader; op.obj0 = c.rdx; submit_cmd_op(c.rcx, op); return S_OK; }
+HRESULT tramp_ia_set_il(ac::CPUContext& c) { CmdOp op{}; op.kind = kCmdIASetInputLayout; op.obj0 = c.rdx; submit_cmd_op(c.rcx, op); return S_OK; }
+HRESULT tramp_ia_set_topo(ac::CPUContext& c) { CmdOp op{}; op.kind = kCmdIASetTopology; op.u0 = (uint32_t)c.rdx; submit_cmd_op(c.rcx, op); return S_OK; }
+HRESULT tramp_ia_set_ib(ac::CPUContext& c) {
+    CmdOp op{}; op.kind = kCmdIASetIndexBuffer; op.obj0 = c.rdx; op.u0 = (uint32_t)c.r8; op.u1 = (uint32_t)c.r9;
+    submit_cmd_op(c.rcx, op); return S_OK;
+}
+HRESULT tramp_ia_set_vb(ac::CPUContext& c) {
+    const uint32_t start = (uint32_t)c.rdx, num = (uint32_t)c.r8;
+    if (num > 0 && c.r9) {
+        const auto* vbs = reinterpret_cast<const uint64_t*>(xlate(c.r9));
+        uint64_t a4 = host_arg(c, 4), a5 = host_arg(c, 5);
+        const auto* strides = a4 ? reinterpret_cast<const uint32_t*>(xlate(a4)) : nullptr;
+        const auto* offsets = a5 ? reinterpret_cast<const uint32_t*>(xlate(a5)) : nullptr;
+        for (uint32_t i = 0; i < num && (start + i) < 8u; ++i) {
+            CmdOp op{}; op.kind = kCmdIASetVertexBuffer; op.u0 = start + i; op.obj0 = vbs[i];
+            if (strides) op.u1 = strides[i];
+            if (offsets) op.u2 = offsets[i];
+            submit_cmd_op(c.rcx, op);
+        }
+    }
+    return S_OK;
+}
+HRESULT tramp_set_cb(ac::CPUContext& c, CmdOpKind k) {
+    const uint32_t start = (uint32_t)c.rdx, num = (uint32_t)c.r8;
+    if (num > 0 && c.r9) {
+        const auto* bufs = reinterpret_cast<const uint64_t*>(xlate(c.r9));
+        for (uint32_t i = 0; i < num && (start + i) < 8u; ++i) {
+            CmdOp op{}; op.kind = k; op.u0 = start + i; op.obj0 = bufs[i];
+            submit_cmd_op(c.rcx, op);
+        }
+    }
+    return S_OK;
+}
+HRESULT tramp_vs_set_cb(ac::CPUContext& c) { return tramp_set_cb(c, kCmdVSSetCB); }
+HRESULT tramp_ps_set_cb(ac::CPUContext& c) { return tramp_set_cb(c, kCmdPSSetCB); }
+HRESULT tramp_ps_set_srv(ac::CPUContext& c) {
+    const uint32_t start = (uint32_t)c.rdx, num = (uint32_t)c.r8;
+    if (num > 0 && c.r9) {
+        const auto* srvs = reinterpret_cast<const uint64_t*>(xlate(c.r9));
+        for (uint32_t i = 0; i < num && (start + i) < 16u; ++i) {
+            CmdOp op{}; op.kind = kCmdPSSetSRV; op.u0 = start + i; op.obj0 = srvs[i];
+            submit_cmd_op(c.rcx, op);
+        }
+    }
+    return S_OK;
+}
+
 HRESULT tramp_execute_command_list(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
     static std::atomic<bool> logged{false};
+    const uint64_t cl_handle = c.rdx;
+    uint32_t nops = 0, nclr = 0, ndraw = 0, ndisp = 0;
+    if (g && cl_handle) {
+        auto it = g->cmd_lists.find(cl_handle);
+        if (it != g->cmd_lists.end()) {
+            auto& imm = g->ctx_states[c.rcx];
+            for (const auto& op : it->second) {
+                nops++;
+                if (op.kind == kCmdClearRTV) nclr++;
+                else if (op.kind >= kCmdDraw && op.kind <= kCmdDrawIndexedInstanced) ndraw++;
+                else if (op.kind == kCmdDispatch) ndisp++;
+                exec_cmd_op_locked(imm, op);
+            }
+            g->counters.cmdlists_exec++;
+            g->counters.cmdlist_ops += nops;
+            it->second.clear();
+            if (g->cmd_op_pool.size() < 64u) g->cmd_op_pool.push_back(std::move(it->second));
+            g->cmd_lists.erase(it);
+        }
+    }
     if (!logged.exchange(true)) {
-        VKLOG("first ExecuteCommandList(cmd=0x%llx, restore=%u) [STUB:no-op]",
-              (unsigned long long)c.rdx, (uint32_t)c.r8);
+        VKLOG("first ExecuteCommandList(cmd=0x%llx, restore=%u, ops=%u clears=%u draws=%u dispatches=%u) [REAL]",
+              (unsigned long long)cl_handle, (uint32_t)c.r8, nops, nclr, ndraw, ndisp);
     }
     c.rax = 0;
     return S_OK;
 }
 HRESULT tramp_finish_command_list(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
     static std::atomic<bool> logged{false};
     auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
     if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
-    *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjCommandList);
-    if (!logged.exchange(true)) {
-        VKLOG("first FinishCommandList(restore=%u) [STUB:empty-cmdlist]", (uint32_t)c.rdx);
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjCommandList);
+    uint32_t nops = 0;
+    if (h && g) {
+        auto& st = g->ctx_states[c.rcx];
+        nops = (uint32_t)st.recorded.size();
+        std::vector<CmdOp> dst;
+        if (!g->cmd_op_pool.empty()) {
+            dst = std::move(g->cmd_op_pool.back());
+            g->cmd_op_pool.pop_back();
+            dst.clear();
+        }
+        dst.swap(st.recorded);
+        g->cmd_lists[h] = std::move(dst);
+        g->counters.cmdlists_finished++;
     }
-    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
-    return *pp ? S_OK : E_FAIL;
+    *pp = h;
+    if (!logged.exchange(true)) {
+        VKLOG("first FinishCommandList(restore=%u, ops=%u) [REAL]", (uint32_t)c.rdx, nops);
+    }
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return h ? S_OK : E_FAIL;
 }
 
 // Swapchain trampolines
@@ -1489,6 +2011,25 @@ HRESULT tramp_present(ac::CPUContext& c) {
     if (frame == 0 || (frame % 60) == 0) {
         VKLOG("Present(frame=%llu) [REAL swapchain]", (unsigned long long)frame);
         std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        if (g) {
+            if (frame == 0) {
+                const auto& ss = g->shader_stats;
+                VKLOG("shader-audit: total=%llu dxbc=%llu non_dxbc=%llu (VS=%llu PS=%llu CS=%llu GS=%llu HS=%llu DS=%llu UNK=%llu) bytes=%llu",
+                      (unsigned long long)ss.total, (unsigned long long)ss.dxbc, (unsigned long long)ss.non_dxbc,
+                      (unsigned long long)ss.vs, (unsigned long long)ss.ps, (unsigned long long)ss.cs,
+                      (unsigned long long)ss.gs, (unsigned long long)ss.hs, (unsigned long long)ss.ds,
+                      (unsigned long long)ss.unk, (unsigned long long)ss.total_bytes);
+            }
+            const auto& rc = g->counters;
+            VKLOG("render-stats @frame=%llu: clears=%llu(sc=%llu,off=%llu) draws=%llu idx=%llu inst=%llu idxInst=%llu disp=%llu cmdFin=%llu cmdExec=%llu ops=%llu bcnHw=%llu bcnSkip=%llu",
+                  (unsigned long long)frame,
+                  (unsigned long long)rc.clears, (unsigned long long)rc.clear_sc, (unsigned long long)rc.clear_offscreen,
+                  (unsigned long long)rc.draws, (unsigned long long)rc.draw_indexed,
+                  (unsigned long long)rc.draw_inst, (unsigned long long)rc.draw_idx_inst,
+                  (unsigned long long)rc.dispatches, (unsigned long long)rc.cmdlists_finished,
+                  (unsigned long long)rc.cmdlists_exec, (unsigned long long)rc.cmdlist_ops,
+                  (unsigned long long)rc.bcn_hw_uploads, (unsigned long long)rc.bcn_fallback_skips);
+        }
         if (g_shader_fallback_total != g_shader_fallback_last_present_logged) {
             g_shader_fallback_last_present_logged = g_shader_fallback_total;
             VKWARN("shader fallback summary @Present(frame=%llu): %llu unique shaders using builtin fallback",
@@ -1822,6 +2363,15 @@ void build_vtables() {
         ctx_vtbl[kCtxMap] = host_stub(tramp_map);
         ctx_vtbl[kCtxUnmap] = host_stub(tramp_unmap);
         ctx_vtbl[kCtxUpdateSubresource] = host_stub(tramp_update_subresource);
+        ctx_vtbl[kCtxVSSetConstantBuffers] = host_stub(tramp_vs_set_cb);
+        ctx_vtbl[kCtxPSSetShaderResources] = host_stub(tramp_ps_set_srv);
+        ctx_vtbl[kCtxPSSetShader] = host_stub(tramp_ps_set_shader);
+        ctx_vtbl[kCtxVSSetShader] = host_stub(tramp_vs_set_shader);
+        ctx_vtbl[kCtxPSSetConstantBuffers] = host_stub(tramp_ps_set_cb);
+        ctx_vtbl[kCtxIASetInputLayout] = host_stub(tramp_ia_set_il);
+        ctx_vtbl[kCtxIASetVertexBuffers] = host_stub(tramp_ia_set_vb);
+        ctx_vtbl[kCtxIASetIndexBuffer] = host_stub(tramp_ia_set_ib);
+        ctx_vtbl[kCtxIASetPrimitiveTopology] = host_stub(tramp_ia_set_topo);
         ctx_vtbl[kCtxDraw] = host_stub(tramp_draw);
         ctx_vtbl[kCtxDrawIndexed] = host_stub(tramp_draw_indexed);
         ctx_vtbl[kCtxDrawIndexedInstanced] = host_stub(tramp_draw_indexed_instanced);
