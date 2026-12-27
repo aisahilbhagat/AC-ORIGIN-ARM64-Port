@@ -19052,6 +19052,72 @@ static void override_00DB0655(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift90: remaining mid-chunk switch cases of jump table 0x00DB0664 (parent 0x00DB0542..0x00DB0660).
+static void override_00DB0542(CPUContext& c) {
+    if (l64(c.rbx + 8ull) != 0ull) {
+        c.rcx = c.rsp + 0x30ull;
+        c.rdx = 1ull;
+        push64(c, 0x00DB0559ull);
+        ac_dispatch(c, 0x00D92430ull);
+        uint64_t p = l64(c.rbx + 8ull);
+        if (p != 0ull) {
+            c.rcx = p;
+            push64(c, 0x00DB056Bull);
+            ac_dispatch(c, 0x00820020ull);
+        }
+        c.rcx = c.rsp + 0x30ull;
+        push64(c, 0x00DB0650ull);
+        ac_dispatch(c, 0x00D93020ull);
+    }
+    c.rdi = l64(c.rsp + 0x38ull);
+    override_00DB0655(c);
+}
+
+static void override_00DB0570(CPUContext& c) {
+    if (l64(c.rbx + 8ull) != 0ull) {
+        c.rcx = c.rsp + 0x30ull;
+        c.rdx = 1ull;
+        push64(c, 0x00DB0587ull);
+        ac_dispatch(c, 0x00D92430ull);
+        c.rdi = l64(c.rbx + 8ull);
+        if (c.rdi != 0ull) {
+            c.rcx = c.rdi;
+            push64(c, 0x00DB059Cull);
+            ac_dispatch(c, 0x005DC830ull);
+            c.rcx = c.rdi;
+            push64(c, 0x00DB05A4ull);
+            ac_dispatch(c, 0x00820020ull);
+        }
+        c.rcx = c.rsp + 0x30ull;
+        push64(c, 0x00DB0650ull);
+        ac_dispatch(c, 0x00D93020ull);
+    }
+    c.rdi = l64(c.rsp + 0x38ull);
+    override_00DB0655(c);
+}
+
+static void override_00DB05A9(CPUContext& c) {
+    uint64_t p = l64(c.rbx + 8ull);
+    if (p != 0ull) {
+        uint64_t child = l64(p + 8ull);
+        if (child != 0ull) {
+            c.rcx = child;
+            push64(c, 0x00DB05C8ull);
+            ac_dispatch(c, 0x00820020ull);
+            s64(l64(c.rbx + 8ull) + 8ull, 0ull);
+            uint64_t p2 = l64(c.rbx + 8ull);
+            if (p2 != 0ull) {
+                c.rcx = p2;
+                push64(c, 0x00DB05E0ull);
+                ac_dispatch(c, 0x00820020ull);
+            }
+            s64(c.rbx + 8ull, 0ull);
+        }
+    }
+    c.rdi = l64(c.rsp + 0x38ull);
+    override_00DB0655(c);
+}
+
 // postlift89: mid-chunk switch target PE 0x00DB0625..0x00DB0660 (falls into 0x00DB0655)
 // and pure epilogue PE 0x0201F6F2..0x0201F706.
 static void override_00DB0625(CPUContext& c) {
@@ -20233,6 +20299,9 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x009F5660u, &override_009F5660},
     {0x009F5A00u, &override_009F5A00},
     {0x0159CD10u, &override_0159CD10},
+    {0x00DB0542u, &override_00DB0542},
+    {0x00DB0570u, &override_00DB0570},
+    {0x00DB05A9u, &override_00DB05A9},
     {0x00DB0625u, &override_00DB0625},
     {0x00DB0655u, &override_00DB0655},
     {0x014EFAA0u, &override_014EFAA0},
@@ -22581,6 +22650,9 @@ void sub_009F4470(CPUContext& c) { ac::override_009F4470(c); }
 void sub_009F5660(CPUContext& c) { ac::override_009F5660(c); }
 void sub_009F5A00(CPUContext& c) { ac::override_009F5A00(c); }
 void sub_0159CD10(CPUContext& c) { ac::override_0159CD10(c); }
+void sub_00DB0542(CPUContext& c) { ac::override_00DB0542(c); }
+void sub_00DB0570(CPUContext& c) { ac::override_00DB0570(c); }
+void sub_00DB05A9(CPUContext& c) { ac::override_00DB05A9(c); }
 void sub_00DB0625(CPUContext& c) { ac::override_00DB0625(c); }
 void sub_00DB0655(CPUContext& c) { ac::override_00DB0655(c); }
 void sub_014EFAA0(CPUContext& c) { ac::override_014EFAA0(c); }
