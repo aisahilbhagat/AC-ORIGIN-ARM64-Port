@@ -18123,20 +18123,21 @@ static void override_00B75F30(CPUContext& c) {
     c.rsp = orig_rsp + 8ull;
 }
 
-// postlift55: faithful override of PE 0x009C3BE0..0x009C3C26 with capped diagnostic
-// checking [rcx+0x60]/[rcx+0x78] vs sentinel 0x047B05A0 on Default Diffuse Texture.
+static inline bool is_empty_mip_sentinel(uint64_t v) {
+    return v == 0x047B05A0ull || v == kImageBase + 0x047B05A0ull;
+}
+
+// postlift55: faithful override of PE 0x009C3BE0..0x009C3C26 matching both
+// bare RVA 0x047B05A0 and kImageBase-prefixed 0x1447B05A0.
 static void override_009C3BE0(CPUContext& c) {
     const uint64_t rcx = c.rcx;
-    const uint64_t sentinel = 0x047B05A0ull;
     uint32_t cc = l32(rcx + 0xCCull);
-    const uint64_t s0 = l64(rcx + 0x60ull);
-    const uint64_t s1 = l64(rcx + 0x78ull);
     if (cc == 0x7Fu) {
         uint32_t r8d = 1u;
         uint64_t rdx = rcx + 0x78ull;
         bool hit = false;
         for (int i = 1; i >= 0; --i) {
-            if (l64(rdx) != sentinel) { hit = true; break; }
+            if (!is_empty_mip_sentinel(l64(rdx))) { hit = true; break; }
             r8d -= 1u;
             rdx -= 0x18ull;
         }
@@ -18144,21 +18145,171 @@ static void override_009C3BE0(CPUContext& c) {
         cc = r8d;
         s32(rcx + 0xCCull, cc);
     }
-    static std::atomic<uint32_t> s_9c3_n{0};
-    const uint32_t n = s_9c3_n.fetch_add(1, std::memory_order_relaxed);
-    if (n < 12u || cc != 0x7Fu) {
-        static std::atomic<uint32_t> s_9c3_bad{0};
-        if (n < 12u || s_9c3_bad.fetch_add(1, std::memory_order_relaxed) < 8u) {
-            log_info("9c3be0", ((uint64_t)n << 32) | cc, rcx);
-            log_info("9c3be0-s", s0, s1);
-            log_info("9c3be0-k", l64(rcx + 0x90ull), l32(rcx + 0x48ull));
-        }
-    }
     c.rax = (cc != 0x7Fu) ? 1ull : 0ull;
     c.rsp += 8ull;
 }
 
+// postlift56: override NO_PDATA leaf PE 0x009B8250..0x009B827B so it matches
+// bare RVA 0x047B05A0 (leaf_step's lea [rip+d] returned kImageBase+RVA).
+static void override_009B8250(CPUContext& c) {
+    const uint64_t rcx = c.rcx;
+    uint32_t edx = 1u;
+    uint64_t p = rcx + 0x78ull;
+    bool hit = false;
+    for (int i = 1; i >= 0; --i) {
+        if (!is_empty_mip_sentinel(l64(p))) { hit = true; break; }
+        edx -= 1u;
+        p -= 0x18ull;
+    }
+    c.rax = hit ? (uint64_t)edx : 0x7Full;
+    c.rsp += 8ull;
+}
+
+// postlift56: faithful clean-room LZO1X-1 decompressor overriding PE 0x007EF850
+// (lifted 114 KB switch function left spill slot [sp+8] uninitialized -> SEGV 0x0).
+static void override_007EF850(CPUContext& c) {
+    const uint64_t src_g = c.rcx;
+    const size_t src_len = (size_t)(uint32_t)c.rdx;
+    const uint64_t dst_g = c.r8;
+    const uint64_t out_len_g = c.r9;
+
+    const uint8_t* ip = (const uint8_t*)xlate(src_g);
+    const uint8_t* const ip_end = ip + src_len;
+    uint8_t* const out = (uint8_t*)xlate(dst_g);
+    size_t out_cap = l64(out_len_g);
+    if (out_cap == 0) out_cap = 0x1000000u; // caller passed 0? wait 0x895a35 sets [rsp+0x40]=r8d
+    uint8_t* op = out;
+    uint8_t* const op_end = out + out_cap;
+    s64(out_len_g, 0);
+
+    int rc = 0; // 0 = LZO_E_OK
+    size_t t = 0;
+    bool need_first_lit = false;
+    const uint8_t* m_pos = nullptr;
+
+    auto copy_bytes = [&](size_t n) -> bool {
+        if ((size_t)(ip_end - ip) < n || (size_t)(op_end - op) < n) { rc = -4; return false; }
+        std::memcpy(op, ip, n);
+        op += n;
+        ip += n;
+        return true;
+    };
+    auto copy_match = [&](size_t dist, size_t n) -> bool {
+        if (dist == 0 || dist > (size_t)(op - out)) { rc = -7; return false; }
+        if ((size_t)(op_end - op) < n) { rc = -5; return false; }
+        m_pos = op - dist;
+        for (size_t i = 0; i < n; ++i) op[i] = m_pos[i];
+        op += n;
+        return true;
+    };
+
+    if (ip >= ip_end) { rc = -4; goto done; }
+    if (*ip > 17) {
+        t = (size_t)(*ip++) - 17u;
+        if (t < 4) {
+            if (!copy_bytes(t)) goto done;
+            goto match_next;
+        }
+        if (!copy_bytes(t)) goto done;
+        goto first_literal_run;
+    }
+
+    for (;;) {
+        if (ip >= ip_end) { rc = -4; goto done; }
+        t = *ip++;
+        if (t >= 16) goto match;
+        if (t == 0) {
+            while (ip < ip_end && *ip == 0) { t += 255u; ip++; }
+            if (ip >= ip_end) { rc = -4; goto done; }
+            t += 15u + *ip++;
+        }
+        if (!copy_bytes(t + 3u)) goto done;
+
+    first_literal_run:
+        if (ip >= ip_end) { rc = -4; goto done; }
+        t = *ip++;
+        if (t >= 16) goto match;
+        if (ip >= ip_end) { rc = -4; goto done; }
+        {
+            const size_t dist = 1u + 0x0800u + (t >> 2) + ((size_t)(*ip++) << 2);
+            if (!copy_match(dist, 3u)) goto done;
+        }
+        goto match_done;
+
+    match:
+        for (;;) {
+            if (t >= 64) {
+                if (ip >= ip_end) { rc = -4; goto done; }
+                const size_t dist = 1u + ((t >> 2) & 7u) + ((size_t)(*ip++) << 3);
+                const size_t len = (t >> 5) - 1u + 2u;
+                if (!copy_match(dist, len)) goto done;
+            } else if (t >= 32) {
+                t &= 31u;
+                if (t == 0) {
+                    while (ip < ip_end && *ip == 0) { t += 255u; ip++; }
+                    if (ip >= ip_end) { rc = -4; goto done; }
+                    t += 31u + *ip++;
+                }
+                if (ip_end - ip < 2) { rc = -4; goto done; }
+                const uint32_t u = (uint32_t)ip[0] | ((uint32_t)ip[1] << 8);
+                ip += 2;
+                const size_t dist = 1u + (u >> 2);
+                if (!copy_match(dist, t + 2u)) goto done;
+            } else if (t >= 16) {
+                size_t dist = (t & 8u) << 11;
+                t &= 7u;
+                if (t == 0) {
+                    while (ip < ip_end && *ip == 0) { t += 255u; ip++; }
+                    if (ip >= ip_end) { rc = -4; goto done; }
+                    t += 7u + *ip++;
+                }
+                if (ip_end - ip < 2) { rc = -4; goto done; }
+                const uint32_t u = (uint32_t)ip[0] | ((uint32_t)ip[1] << 8);
+                ip += 2;
+                dist += (u >> 2);
+                if (dist == 0) {
+                    if (t != 1u) rc = -1;
+                    goto done;
+                }
+                dist += 0x4000u;
+                if (!copy_match(dist, t + 2u)) goto done;
+            } else {
+                if (ip >= ip_end) { rc = -4; goto done; }
+                const size_t dist = 1u + (t >> 2) + ((size_t)(*ip++) << 2);
+                if (!copy_match(dist, 2u)) goto done;
+            }
+
+        match_done:
+            if (ip < ip_end + 0 && ip >= ip_end - 1) { /* handled below */ }
+            t = (size_t)ip[-2] & 3u;
+            if (t == 0) break;
+        match_next:
+            if (!copy_bytes(t)) goto done;
+            if (ip >= ip_end) { rc = -4; goto done; }
+            t = *ip++;
+        }
+    }
+
+done:
+    (void)need_first_lit;
+    const size_t produced = (size_t)(op - out);
+    s64(out_len_g, produced);
+    if (rc == 0 && ip != ip_end) rc = (ip < ip_end) ? -8 : -4;
+    static std::atomic<uint32_t> s_lzo_ok{0}, s_lzo_fail{0};
+    if (rc == 0) {
+        uint32_t n = s_lzo_ok.fetch_add(1, std::memory_order_relaxed);
+        if (n < 4u) log_info("lzo-ok", ((uint64_t)n << 32) | src_len, ((uint64_t)out_cap << 32) | produced);
+    } else {
+        uint32_t n = s_lzo_fail.fetch_add(1, std::memory_order_relaxed);
+        if (n < 8u) log_info("lzo-fail", ((uint64_t)(uint32_t)rc << 32) | src_len, ((uint64_t)out_cap << 32) | produced);
+    }
+    c.rax = (uint64_t)(int64_t)rc;
+    c.rsp += 8ull;
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x007EF850u, &override_007EF850},
+    {0x009B8250u, &override_009B8250},
     {0x009C3BE0u, &override_009C3BE0},
     {0x00B75F30u, &override_00B75F30},
     {0x0000B2D0u, &override_0000B2D0},
@@ -20749,6 +20900,8 @@ void sub_03255940(CPUContext& c) { ac::override_03255940(c); }
 void sub_0325B0C0(CPUContext& c) { ac::override_0325B0C0(c); }
 void sub_0325F350(CPUContext& c) { ac::override_0325F350(c); }
 void sub_03267000(CPUContext& c) { ac::override_03267000(c); }
+void sub_007EF850(CPUContext& c) { ac::override_007EF850(c); }
+void sub_009B8250(CPUContext& c) { ac::override_009B8250(c); }
 void sub_009C3BE0(CPUContext& c) { ac::override_009C3BE0(c); }
 void sub_00B75F30(CPUContext& c) { ac::override_00B75F30(c); }
 void sub_0327E710(CPUContext& c) { ac::override_0327E710(c); }
