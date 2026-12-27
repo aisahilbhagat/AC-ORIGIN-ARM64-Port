@@ -18422,8 +18422,163 @@ static void override_00B9BB20(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift60: complete switch body of TypeDesc::Construct PE 0x008570D0..0x008573F8
+// (tables 0x00857384 and 0x008573C4; handles all 15 unique targets cleanly).
+static void exec_008570D0_case(CPUContext& c, uint32_t rva) {
+    auto epilogue = [&]() {
+        c.rbx = l64(c.rsp + 0x40ull);
+        c.rsi = l64(c.rsp + 0x48ull);
+        c.rsp += 0x20ull;
+        c.rdi = pop64(c);
+    };
+    auto case_857230 = [&]() {
+        if (c.rbx != 0ull) {
+            s32(c.rbx + 0x08ull, 0u);
+            s64(c.rbx, kImageBase + 0x034F4D78ull);
+            s32(c.rbx + 0x20ull, 0u);
+            s64(c.rbx + 0x28ull, 0ull);
+            s64(c.rbx + 0x30ull, 0ull);
+            s64(c.rbx + 0x38ull, 0ull);
+            s32(c.rbx + 0x40ull, (l32(c.rbx + 0x40ull) & 0x40000000u) | 0x28u);
+            s64(c.rbx + 0x10ull, 0ull);
+            s64(c.rbx + 0x18ull, 0ull);
+            s8(c.rbx + 0x24ull, 0x10u);
+            s64(c.rbx + 0x48ull, 0ull);
+            s64(c.rbx + 0x50ull, 0ull);
+        }
+    };
+    switch (rva) {
+    case 0x0085712Bu: s8(c.rbx, 0u); break;
+    case 0x0085713Eu: s16(c.rbx, 0u); break;
+    case 0x00857153u: s32(c.rbx, 0u); break;
+    case 0x00857167u: s64(c.rbx, 0ull); s64(c.rbx + 8ull, 0ull); break;
+    case 0x00857180u:
+        c.r8 = c.rdx;
+        c.rcx = c.rbx;
+        c.rdx = 0ull;
+        epilogue();
+        ac_dispatch(c, 0x03248C00ull);
+        return;
+    case 0x008571BBu:
+        if ((c.rdx >> 47) & 1ull) case_857230();
+        else if (c.rbx != 0ull) s64(c.rbx, kImageBase + 0x047B05A0ull);
+        break;
+    case 0x008571E7u: {
+        if ((c.rdx >> 47) & 1ull) {
+            case_857230();
+            break;
+        }
+        c.rdx = (uint64_t)l32(c.rsi);
+        c.r8 = 0ull;
+        c.rcx = l64(kImageBase + 0x047B0820ull);
+        c.rdi = 0ull;
+        push64(c, 0x00857203ull);
+        ac_dispatch(c, 0x00770B10ull);
+        if (c.rax != 0ull) c.rdi = l64(c.rax);
+        c.r8 = c.rdi;
+        c.rdx = c.rbx;
+        c.rcx = 0ull;
+        epilogue();
+        ac_dispatch(c, 0x00859660ull);
+        return;
+    }
+    case 0x00857227u:
+        if ((c.rdx >> 47) & 1ull) case_857230();
+        else s64(c.rbx, 0ull);
+        break;
+    case 0x00857230u:
+        case_857230();
+        break;
+    case 0x00857286u:
+        if (c.rbx != 0ull) s64(c.rbx, 0ull);
+        break;
+    case 0x0085728Fu:
+        s64(c.rbx, 0ull);
+        break;
+    case 0x008572A4u:
+        if (c.rbx != 0ull) { s64(c.rbx, 0ull); s32(c.rbx + 8ull, 0u); }
+        break;
+    case 0x008572ADu:
+        s64(c.rbx, 0ull);
+        s32(c.rbx + 8ull, 0u);
+        break;
+    case 0x008572C5u:
+        if (c.rbx != 0ull) {
+            s32(c.rbx + 0x0Cull, 0xC0000000u);
+            s64(c.rbx, 0ull);
+            s32(c.rbx + 8ull, 0u);
+        }
+        break;
+    case 0x008572EDu: {
+        const uint64_t saved_rbp = c.rbp;
+        const uint64_t arr_base = c.rbx;
+        const uint64_t type_ptr = c.rsi;
+        const uint64_t slot30 = c.rsp + 0x30ull;
+        c.rdx = arr_base;
+        c.rcx = type_ptr;
+        push64(c, 0x008572FDull);
+        ac_dispatch(c, 0x008650A0ull);
+        const uint32_t count = (uint32_t)c.rax;
+        for (uint32_t i = 0u; i < count; ++i) {
+            const uint64_t raw = l64(type_ptr);
+            const uint64_t elem_type = ((raw >> 7) & 0x003F000000000000ull) | (raw & 0xE0408000FFFFFFFFull);
+            s64(slot30, elem_type);
+            c.r8 = arr_base;
+            c.rcx = type_ptr;
+            c.rdx = (uint64_t)i;
+            push64(c, 0x00857345ull);
+            ac_dispatch(c, 0x00864FA0ull);
+            c.rdx = c.rax;
+            c.rcx = slot30;
+            push64(c, 0x00857352ull);
+            ac_dispatch(c, 0x008570D0ull);
+        }
+        c.rbp = saved_rbp;
+        break;
+    }
+    case 0x00857371u:
+    default:
+        break;
+    }
+    epilogue();
+    c.rsp += 8ull;
+}
+
+static void override_0085712B(CPUContext& c) { exec_008570D0_case(c, 0x0085712Bu); }
+static void override_0085713E(CPUContext& c) { exec_008570D0_case(c, 0x0085713Eu); }
+static void override_00857153(CPUContext& c) { exec_008570D0_case(c, 0x00857153u); }
+static void override_00857167(CPUContext& c) { exec_008570D0_case(c, 0x00857167u); }
+static void override_00857180(CPUContext& c) { exec_008570D0_case(c, 0x00857180u); }
+static void override_008571BB(CPUContext& c) { exec_008570D0_case(c, 0x008571BBu); }
+static void override_008571E7(CPUContext& c) { exec_008570D0_case(c, 0x008571E7u); }
+static void override_00857227(CPUContext& c) { exec_008570D0_case(c, 0x00857227u); }
+static void override_00857230(CPUContext& c) { exec_008570D0_case(c, 0x00857230u); }
+static void override_00857286(CPUContext& c) { exec_008570D0_case(c, 0x00857286u); }
+static void override_0085728F(CPUContext& c) { exec_008570D0_case(c, 0x0085728Fu); }
+static void override_008572A4(CPUContext& c) { exec_008570D0_case(c, 0x008572A4u); }
+static void override_008572AD(CPUContext& c) { exec_008570D0_case(c, 0x008572ADu); }
+static void override_008572C5(CPUContext& c) { exec_008570D0_case(c, 0x008572C5u); }
+static void override_008572ED(CPUContext& c) { exec_008570D0_case(c, 0x008572EDu); }
+static void override_00857371(CPUContext& c) { exec_008570D0_case(c, 0x00857371u); }
+
 static const AcRvaOverride kRvaOverrides[] = {
     {0x00763329u, &override_00763329},
+    {0x0085712Bu, &override_0085712B},
+    {0x0085713Eu, &override_0085713E},
+    {0x00857153u, &override_00857153},
+    {0x00857167u, &override_00857167},
+    {0x00857180u, &override_00857180},
+    {0x008571BBu, &override_008571BB},
+    {0x008571E7u, &override_008571E7},
+    {0x00857227u, &override_00857227},
+    {0x00857230u, &override_00857230},
+    {0x00857286u, &override_00857286},
+    {0x0085728Fu, &override_0085728F},
+    {0x008572A4u, &override_008572A4},
+    {0x008572ADu, &override_008572AD},
+    {0x008572C5u, &override_008572C5},
+    {0x008572EDu, &override_008572ED},
+    {0x00857371u, &override_00857371},
     {0x0088288Cu, &override_0088288C},
     {0x008828BDu, &override_008828BD},
     {0x008828EEu, &override_008828EE},
@@ -21024,6 +21179,22 @@ void sub_0325B0C0(CPUContext& c) { ac::override_0325B0C0(c); }
 void sub_0325F350(CPUContext& c) { ac::override_0325F350(c); }
 void sub_03267000(CPUContext& c) { ac::override_03267000(c); }
 void sub_00763329(CPUContext& c) { ac::override_00763329(c); }
+void sub_0085712B(CPUContext& c) { ac::override_0085712B(c); }
+void sub_0085713E(CPUContext& c) { ac::override_0085713E(c); }
+void sub_00857153(CPUContext& c) { ac::override_00857153(c); }
+void sub_00857167(CPUContext& c) { ac::override_00857167(c); }
+void sub_00857180(CPUContext& c) { ac::override_00857180(c); }
+void sub_008571BB(CPUContext& c) { ac::override_008571BB(c); }
+void sub_008571E7(CPUContext& c) { ac::override_008571E7(c); }
+void sub_00857227(CPUContext& c) { ac::override_00857227(c); }
+void sub_00857230(CPUContext& c) { ac::override_00857230(c); }
+void sub_00857286(CPUContext& c) { ac::override_00857286(c); }
+void sub_0085728F(CPUContext& c) { ac::override_0085728F(c); }
+void sub_008572A4(CPUContext& c) { ac::override_008572A4(c); }
+void sub_008572AD(CPUContext& c) { ac::override_008572AD(c); }
+void sub_008572C5(CPUContext& c) { ac::override_008572C5(c); }
+void sub_008572ED(CPUContext& c) { ac::override_008572ED(c); }
+void sub_00857371(CPUContext& c) { ac::override_00857371(c); }
 void sub_0088288C(CPUContext& c) { ac::override_0088288C(c); }
 void sub_008828BD(CPUContext& c) { ac::override_008828BD(c); }
 void sub_008828EE(CPUContext& c) { ac::override_008828EE(c); }
