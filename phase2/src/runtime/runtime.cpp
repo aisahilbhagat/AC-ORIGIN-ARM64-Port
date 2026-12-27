@@ -21201,8 +21201,12 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
         is_term = true;
         return fin(i, 0);
     }
-    if (op == 0x98 && (rex & 8)) {
-        if (commit) c.rax = (uint64_t)(int64_t)(int32_t)c.eax;
+    if (op == 0x98) {
+        if (commit) {
+            if (w == 8) c.rax = (uint64_t)(int64_t)(int32_t)c.eax;
+            else if (w == 4) c.rax = (uint64_t)(uint32_t)(int32_t)(int16_t)c.ax;
+            else c.ax = (uint16_t)(int16_t)(int8_t)(uint8_t)c.rax;
+        }
         return fin(i, 0);
     }
     if (op == 0x99) {
