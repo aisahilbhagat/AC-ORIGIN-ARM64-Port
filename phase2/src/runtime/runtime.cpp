@@ -19676,6 +19676,30 @@ static void override_014E8C40(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift122: PE 0x02CE0D00..0x02CE0D14 (CAkSinkWasapi::Start).
+// Raw PE bytes at 0x02CE0D04 omit the COM vptr deref (mov rax, [rcx+0x38]; call [rax+0x50]
+// instead of loading rcx=client, rax=[client], call [rax+0x50]). Call IAudioClient::Start properly
+// so our WASAPI->AAudio stream starts and signals event_handle, then return AK_Success (1).
+static void override_02CE0D00(CPUContext& c) {
+    const uint64_t client = c.rcx ? l64(c.rcx + 0x38ull) : 0ull;
+    if (client) {
+        const uint64_t vtbl = l64(client);
+        const uint64_t fn = vtbl ? l64(vtbl + 0x50ull) : 0ull;
+        if (fn) {
+            const uint64_t saved_rcx = c.rcx;
+            const uint64_t saved_rsp = c.rsp;
+            c.rcx = client;
+            c.rsp -= 0x28ull;
+            push64(c, 0x02CE0D0Bull);
+            ac_dispatch(c, fn);
+            c.rsp = saved_rsp;
+            c.rcx = saved_rcx;
+        }
+    }
+    c.rax = 1ull;
+    c.rsp += 8ull;
+}
+
 // postlift87: PE 0x014EFAA0..0x014EFB1C (SoundSystem startup bank load).
 // When Init.bnk is missing, original tears down Wwise ([0x05283240]=0, [0x04279980]=0)
 // while leaving static [0x04278FF0]=1, causing 0x014F1FC0->0x014ECDD0->0x02CA6800(NULL).
@@ -20964,6 +20988,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0173DA89u, &override_0173DA89},
     {0x0201F6F2u, &override_0201F6F2},
     {0x020A4BF4u, &override_020A4BF4},
+    {0x02CE0D00u, &override_02CE0D00},
     {0x0159CE70u, &override_0159CE70},
     {0x0006EBA0u, &override_0006EBA0},
     {0x0006EC70u, &override_0006EC70},
@@ -23361,6 +23386,7 @@ void sub_014EFAA0(CPUContext& c) { ac::override_014EFAA0(c); }
 void sub_0173DA89(CPUContext& c) { ac::override_0173DA89(c); }
 void sub_0201F6F2(CPUContext& c) { ac::override_0201F6F2(c); }
 void sub_020A4BF4(CPUContext& c) { ac::override_020A4BF4(c); }
+void sub_02CE0D00(CPUContext& c) { ac::override_02CE0D00(c); }
 void sub_0159CE70(CPUContext& c) { ac::override_0159CE70(c); }
 void sub_03242BB4(CPUContext& c) { ac::override_03242BB4(c); }
 void sub_03248460(CPUContext& c) { ac::override_03248460(c); }
