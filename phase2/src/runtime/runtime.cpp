@@ -18631,7 +18631,36 @@ static void override_01036DD0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift67: faithful NO_PDATA dlmalloc insert_small_chunk PE 0x00637670..0x006376D6
+// (avoids thunk_dispatch depth-8 cap when nested inside JudyLIns -> free -> dlmalloc).
+static void override_00637670(CPUContext& c) {
+    const uint64_t mstate = c.rcx;
+    const uint64_t p = c.rdx;
+    const uint64_t idx = c.r8 >> 3;
+    const uint32_t smallmap = l32(mstate);
+    const uint64_t b = mstate + (idx * 2ull + 8ull) * 8ull;
+    const uint32_t bit = 1u << (idx & 31ull);
+    uint64_t f = b;
+    if ((smallmap & bit) == 0u) {
+        s32(mstate, smallmap | bit);
+    } else {
+        f = l64(b + 0x10ull);
+        if (f < l64(mstate + 0x18ull)) {
+            log_info("637670-corrupt", f, l64(mstate + 0x18ull));
+            __builtin_trap();
+        }
+    }
+    s64(b + 0x10ull, p);
+    s64(f + 0x18ull, p);
+    s64(p + 0x10ull, f);
+    s64(p + 0x18ull, b);
+    c.rax = b;
+    c.r9 = f;
+    c.rsp += 8ull;
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x00637670u, &override_00637670},
     {0x00763329u, &override_00763329},
     {0x01036DD0u, &override_01036DD0},
     {0x00AC60B2u, &override_00AC60B2},
@@ -21389,6 +21418,7 @@ void sub_03255940(CPUContext& c) { ac::override_03255940(c); }
 void sub_0325B0C0(CPUContext& c) { ac::override_0325B0C0(c); }
 void sub_0325F350(CPUContext& c) { ac::override_0325F350(c); }
 void sub_03267000(CPUContext& c) { ac::override_03267000(c); }
+void sub_00637670(CPUContext& c) { ac::override_00637670(c); }
 void sub_00763329(CPUContext& c) { ac::override_00763329(c); }
 void sub_0085712B(CPUContext& c) { ac::override_0085712B(c); }
 void sub_0085713E(CPUContext& c) { ac::override_0085713E(c); }
