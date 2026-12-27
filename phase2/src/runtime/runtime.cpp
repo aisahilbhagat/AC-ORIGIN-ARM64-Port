@@ -18026,7 +18026,105 @@ static void override_0089E3C9(CPUContext& c) {
 }
 
 struct AcRvaOverride { uint32_t rva; void (*fn)(CPUContext&); };
+// postlift54: faithful override of PE 0x00B75F30..0x00B76113 with capped diagnostic
+// tracing sub_00B6E1A0+5940 0xFFFFFFFF<<4 alloca (SEGV 0x6b64680090).
+static void override_00B75F30(CPUContext& c) {
+    const uint64_t orig_rsp = c.rsp;
+    const uint64_t saved_rbx = c.rbx, saved_rbp = c.rbp;
+    const uint64_t saved_rsi = c.rsi, saved_rdi = c.rdi;
+    const uint64_t saved_r13 = c.r13, saved_r14 = c.r14, saved_r15 = c.r15;
+
+    const uint64_t rsi = c.rcx;
+    uint32_t ebx = (uint32_t)c.rdx;
+    uint32_t edi = (uint32_t)c.r8;
+    const uint32_t depth = (uint32_t)c.r9;
+    const uint32_t arg5 = l32(orig_rsp + 0x28ull);
+    const uint64_t fmt_ptr = l64(orig_rsp + 0x30ull);
+    const uint32_t ebp = l32(orig_rsp + 0x38ull);
+    const uint64_t r13 = l64(orig_rsp + 0x40ull);
+
+    c.rsp = orig_rsp - 0x48ull;
+    c.rcx = fmt_ptr;
+    push64(c, 0x00B75F5Dull);
+    ac_dispatch(c, 0x00A489E0ull);
+    const uint8_t is_bc = (uint8_t)c.rax;
+
+    const uint32_t r10d = is_bc ? 4u : 1u;
+    const uint32_t r15d = (ebp & 1u) ? 6u : 1u;
+    const uint32_t raw_w8 = l32(r13 + 8ull);
+    const uint32_t raw_wc = l32(r13 + 0xCull);
+    const uint32_t ecx_skip = (raw_w8 >> 10) & 0x1FFu;
+    const uint32_t total_mips = raw_w8 & 0x3FFu;
+    const uint32_t r8d_mips = total_mips - ecx_skip;
+
+    ebx >>= (ecx_skip & 31u);
+    edi >>= (ecx_skip & 31u);
+    uint32_t w = (ebx >= r10d) ? ebx : r10d;
+    w = (w + r10d - 1u) - ((w + r10d - 1u) % r10d);
+    s32(rsi + 0x00ull, w);
+    uint32_t h = (edi >= r10d) ? edi : r10d;
+    h = (h + r10d - 1u) - ((h + r10d - 1u) % r10d);
+    s32(rsi + 0x04ull, h);
+    const uint32_t out_mips = (r8d_mips >= 1u) ? r8d_mips : 1u;
+    s32(rsi + 0x08ull, out_mips);
+
+    c.rcx = fmt_ptr;
+    push64(c, 0x00B75FF7ull);
+    ac_dispatch(c, 0x00A45220ull);
+    uint32_t fmt_val = (uint32_t)c.rax;
+    if ((ebp >> 12) & 1u) {
+        c.rcx = fmt_ptr;
+        c.rdx = orig_rsp + 0x38ull;
+        push64(c, 0x00B76016ull);
+        ac_dispatch(c, 0x00A45F80ull);
+        c.rcx = c.rax;
+        push64(c, 0x00B7601Eull);
+        ac_dispatch(c, 0x00A45220ull);
+        fmt_val = (uint32_t)c.rax;
+    }
+    s32(rsi + 0x10ull, fmt_val);
+    const uint32_t arr_sz = r15d * depth;
+    s32(rsi + 0x0Cull, arr_sz);
+
+    uint32_t usage = 0;
+    if ((ebp & 0x10001u) == 0x10000u) usage = 2u;
+    else if ((ebp & 0x140F0u) != 0u) usage = 0u;
+    else if ((ebp >> 15) & 1u) usage = 3u;
+    else usage = (l64(r13) != 0ull) ? 1u : 0u;
+    s32(rsi + 0x1Cull, usage);
+
+    uint32_t bind = (((ebp >> 6) & 1u) << 3) | (((ebp >> 5) & 1u) << 2) |
+                    (((ebp >> 4) & 1u) << 1) | ((ebp >> 3) & 1u);
+    uint32_t r9d = bind << 3;
+    s32(rsi + 0x20ull, r9d);
+
+    uint32_t cpu_acc = (usage == 2u) ? 0x10000u : ((usage == 3u) ? 0x20000u : 0u);
+    s32(rsi + 0x24ull, cpu_acc);
+    s32(rsi + 0x14ull, arg5);
+    s32(rsi + 0x18ull, ((int32_t)arg5 <= 2) ? 0u : 0xFFFFFFFFu);
+
+    uint32_t misc = (((ebp >> 7) & 1u) && out_mips > 1u) ? 1u : 0u;
+    s32(rsi + 0x28ull, misc);
+    if (misc == 1u) { r9d |= 0x20u; s32(rsi + 0x20ull, r9d); }
+
+    static std::atomic<uint32_t> s_b75_n{0};
+    static std::atomic<uint32_t> s_b75_bad{0};
+    const uint32_t n = s_b75_n.fetch_add(1, std::memory_order_relaxed);
+    const bool bad = (out_mips > 32u || arr_sz > 256u || ecx_skip > total_mips);
+    if (n < 8u || (bad && s_b75_bad.fetch_add(1, std::memory_order_relaxed) < 8u)) {
+        log_info("b75f30-w8", ((uint64_t)n << 32) | raw_w8, ((uint64_t)raw_wc << 32) | ebp);
+        log_info("b75f30-dim", ((uint64_t)w << 32) | h, ((uint64_t)arr_sz << 32) | out_mips);
+        log_info("b75f30-fmt", ((uint64_t)total_mips << 32) | ecx_skip, ((uint64_t)fmt_val << 32) | usage);
+    }
+
+    c.rbx = saved_rbx; c.rbp = saved_rbp;
+    c.rsi = saved_rsi; c.rdi = saved_rdi;
+    c.r13 = saved_r13; c.r14 = saved_r14; c.r15 = saved_r15;
+    c.rsp = orig_rsp + 8ull;
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x00B75F30u, &override_00B75F30},
     {0x0000B2D0u, &override_0000B2D0},
     {0x0000B330u, &override_0000B330},
     {0x0000CE90u, &override_0000CE90},
@@ -19988,37 +20086,6 @@ void ac_dispatch(CPUContext& c, uint64_t target) {
             }
         }
     } abi_watch(c, rva);
-    if (rva == 0x8a0f70u) {
-        static std::atomic<uint32_t> s_a0f70_n{0};
-        const uint32_t n = s_a0f70_n.fetch_add(1, std::memory_order_relaxed);
-        const uint64_t s = c.rcx;
-        const uint32_t nchunks = s >= 0x10000ull ? l32(s + 0x40ull) : 0u;
-        const uint32_t idx = s >= 0x10000ull ? l32(s + 0x48ull) : 0u;
-        const uint32_t skip = (uint32_t)c.rdx;
-        const bool bad = (skip > 0x100000u) || (idx != 0xffffffffu && idx >= nchunks);
-        if (n < 8u || bad) {
-            const uint64_t tbl = s >= 0x10000ull ? l64(s + 0x38ull) : 0ull;
-            const uint32_t f58 = s >= 0x10000ull ? l32(s + 0x58ull) : 0u;
-            const uint32_t f68 = s >= 0x10000ull ? l32(s + 0x68ull) : 0u;
-            const uint32_t f88 = s >= 0x10000ull ? l32(s + 0x88ull) : 0u;
-            const uint32_t f9x = s >= 0x10000ull ? l16(s + 0x90ull) : 0u;
-            const uint64_t inner = s >= 0x10000ull ? l64(s + 0x30ull) : 0ull;
-            log_info("a0f70-in", s, ((uint64_t)n << 32) | skip);
-            log_info("a0f70-sz", ((uint64_t)nchunks << 32) | idx, ((uint64_t)f58 << 32) | f68);
-            log_info("a0f70-fl", ((uint64_t)f88 << 32) | f9x, tbl);
-            if (tbl >= 0x10000ull && nchunks > 0) {
-                log_info("a0f70-t0", l64(tbl), nchunks > 1 ? l64(tbl + 8ull) : 0ull);
-            }
-            log_info("a0f70-ret", c.rsp ? l64(c.rsp) : 0ull, inner);
-        }
-    } else if (rva == 0x8a0ef0u) {
-        static std::atomic<uint32_t> s_a0ef0_n{0};
-        const uint32_t n = s_a0ef0_n.fetch_add(1, std::memory_order_relaxed);
-        const uint32_t d = (uint32_t)c.rdx;
-        if (n < 4u || d == 0u || d > 0x100000u) {
-            log_info("a0ef0-in", ((uint64_t)n << 32) | d, c.rcx);
-        }
-    }
     if (rva < kSizeOfImage && try_rva_override(c, (uint32_t)rva)) return;
     uint32_t lo = 0, hi = kFuncCount;
     while (lo < hi) {
@@ -20646,4 +20713,5 @@ void sub_03255940(CPUContext& c) { ac::override_03255940(c); }
 void sub_0325B0C0(CPUContext& c) { ac::override_0325B0C0(c); }
 void sub_0325F350(CPUContext& c) { ac::override_0325F350(c); }
 void sub_03267000(CPUContext& c) { ac::override_03267000(c); }
+void sub_00B75F30(CPUContext& c) { ac::override_00B75F30(c); }
 void sub_0327E710(CPUContext& c) { ac::override_0327E710(c); }
