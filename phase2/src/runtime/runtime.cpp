@@ -72,6 +72,10 @@ static const AcEhEntryDef kEhTable[] = {
 static const uint32_t kEhCount = sizeof(kEhTable) / sizeof(kEhTable[0]);
 
 static uint8_t* g_teb = nullptr;
+static uint32_t g_tls_start_rva = 0;
+static uint32_t g_tls_len = 0;
+static size_t g_tls_block_sz = 0;
+static std::atomic<bool> g_main_teb_assigned{false};
 static uint8_t* g_stack = nullptr;
 static constexpr uint64_t kStackSize = 64ull * 1024 * 1024;
 
@@ -471,8 +475,10 @@ static void init_static_tls() {
     if (start_rva >= kSizeOfImage || start_rva + len > kSizeOfImage) return;
 
     // TLS block: raw data + zero-fill, with generous padding for late writers.
-    size_t block_sz = (size_t)len + zero_fill + 0x4000;
-    uint8_t* block = (uint8_t*)mmap(nullptr, block_sz, PROT_READ | PROT_WRITE,
+    g_tls_start_rva = start_rva;
+    g_tls_len = len;
+    g_tls_block_sz = (size_t)len + zero_fill + 0x4000;
+    uint8_t* block = (uint8_t*)mmap(nullptr, g_tls_block_sz, PROT_READ | PROT_WRITE,
                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (block == MAP_FAILED) { log_fatal("tls-block"); __builtin_trap(); }
     std::memcpy(block, g_image + start_rva, len);
@@ -546,7 +552,35 @@ CPUContext* ac_make_context() {
     c->stack = (uint8_t*)p;
     c->stack_size = kStackSize;
     c->rsp = (uint64_t)(c->stack + kStackSize - 0x1000) & ~0xfull;
-    c->gs_base = (uint64_t)g_teb;
+    if (!g_main_teb_assigned.exchange(true, std::memory_order_acq_rel)) {
+        if (g_teb) *(uint32_t*)(g_teb + 0x48) = (uint32_t)gettid();
+        c->gs_base = (uint64_t)g_teb;
+    } else {
+        // Give every worker thread its own TEB and static .tls block (sharing process PEB).
+        // Fixes cross-thread races on *(tls+0x18) (Judy allocator -> sub_0060F560+492 r9=0),
+        // *(tls+0x10) (cached GetCurrentThreadId), *(tls+0x84), and *(tls+0x144) (_Init_thread_epoch).
+        uint8_t* teb = (uint8_t*)mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE,
+                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (teb == MAP_FAILED) { log_fatal("teb-mmap"); __builtin_trap(); }
+        if (g_teb) {
+            *(uint64_t*)(teb + 0x30) = (uint64_t)teb;
+            *(uint64_t*)(teb + 0x60) = *(uint64_t*)(g_teb + 0x60);
+            *(uint32_t*)(teb + 0x40) = (uint32_t)getpid();
+            *(uint32_t*)(teb + 0x48) = (uint32_t)gettid();
+        }
+        if (g_tls_block_sz) {
+            uint8_t* block = (uint8_t*)mmap(nullptr, g_tls_block_sz, PROT_READ | PROT_WRITE,
+                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            uint64_t* arr = (uint64_t*)mmap(nullptr, 8 * 64, PROT_READ | PROT_WRITE,
+                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (block == MAP_FAILED || arr == MAP_FAILED) { log_fatal("worker-tls"); __builtin_trap(); }
+            if (g_tls_len && g_image) std::memcpy(block, g_image + g_tls_start_rva, g_tls_len);
+            if (g_tls_block_sz >= 0x18) *(uint32_t*)(block + 0x14) = 0x7FFFFFFFu; // TlsCallback[0] 0xE400
+            arr[0] = (uint64_t)block;
+            *(uint64_t*)(teb + 0x58) = (uint64_t)arr;
+        }
+        c->gs_base = (uint64_t)teb;
+    }
     c->fs_base = 0;
     c->fcw = 0x037f;
     c->mxcsr = 0x1f80;
@@ -556,6 +590,15 @@ CPUContext* ac_make_context() {
 
 void ac_destroy_context(CPUContext* c) {
     if (!c) return;
+    if (c->gs_base && c->gs_base != (uint64_t)g_teb) {
+        uint8_t* teb = (uint8_t*)c->gs_base;
+        uint64_t* arr = (uint64_t*)(*(uint64_t*)(teb + 0x58));
+        if (arr) {
+            if (arr[0] && g_tls_block_sz) munmap((void*)arr[0], g_tls_block_sz);
+            munmap(arr, 8 * 64);
+        }
+        munmap(teb, 0x1000);
+    }
     if (c->stack) munmap(c->stack, (size_t)c->stack_size);
     delete c;
 }
@@ -18877,6 +18920,302 @@ static void epilogue_0065A9F8(CPUContext& c) {
 
 // postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
 // and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+// postlift76: quarantined Variant::Convert PE 0x00663AF0..0x00664298
+// (embedded jump table 0x00664210 + byte map 0x00664254).
+static uint64_t variant_meta_key_663af0(uint64_t q) {
+    return (q & 0xFFFFFFFF00000000ull) | (q & 0xFFFFull);
+}
+
+static uint64_t variant_ptr_663af0(uint64_t v) {
+    return (l8(v + 9ull) == 0u)
+               ? 0ull
+               : (((l8(v + 0xAull) & 0x10u) != 0u) ? v : l64(v));
+}
+
+static uint64_t variant_dec_dim_663af0(uint64_t m) {
+    uint64_t k = variant_meta_key_663af0(m);
+    const int8_t dim = (int8_t)(k & 0xFFull);
+    if (dim > 0) k = (k & ~0xFFull) | (uint64_t)(uint8_t)(dim - 1);
+    return k;
+}
+
+static void override_00663AF0(CPUContext& c) {
+    const uint64_t sv_rbx = c.rbx, sv_rbp = c.rbp, sv_rsi = c.rsi, sv_rdi = c.rdi;
+    uint64_t src = c.rcx;
+    uint64_t dst = c.rdx;
+    const uint32_t mode = (uint32_t)(c.r8 & 0xFFFFFFFFull);
+    uint64_t arg4 = c.r9;
+
+    const uint64_t frame_rsp = c.rsp - 0x20ull; // push rbp,rbx,rsi,rdi
+    c.rsp = frame_rsp - 0x68ull;
+    const uint64_t loc_v1 = frame_rsp - 0x38ull;
+    const uint64_t loc_v2 = frame_rsp - 0x28ull;
+    const uint64_t loc_v3 = frame_rsp - 0x18ull;
+    const uint64_t loc_meta = frame_rsp + 0x30ull;
+    const uint64_t loc_u32 = frame_rsp + 0x28ull;
+
+    auto finish = [&](uint32_t ret_val) {
+        c.rax = ret_val;
+        c.rsp = frame_rsp + 0x20ull;
+        c.rbx = sv_rbx;
+        c.rbp = sv_rbp;
+        c.rsi = sv_rsi;
+        c.rdi = sv_rdi;
+        c.rsp += 8ull;
+    };
+
+    auto tail_call = [&](uint64_t target) {
+        c.rcx = src;
+        c.rdx = dst;
+        c.r8 = mode;
+        c.rsp = frame_rsp + 0x20ull;
+        c.rbx = sv_rbx;
+        c.rbp = sv_rbp;
+        c.rsi = sv_rsi;
+        c.rdi = sv_rdi;
+        ac_dispatch(c, target);
+    };
+
+    auto call_dtor = [&](uint64_t v) {
+        c.rcx = v;
+        push64(c, 0x00663E65ull);
+        ac_dispatch(c, 0x0065A3F0ull);
+    };
+
+    auto call_recurse = [&](uint64_t s, uint64_t d, uint32_t m, uint64_t a4) -> int32_t {
+        c.rcx = s;
+        c.rdx = d;
+        c.r8 = m;
+        c.r9 = a4;
+        push64(c, 0x00663D40ull);
+        ac_dispatch(c, 0x00663AF0ull);
+        return (int32_t)(c.rax & 0xFFFFFFFFull);
+    };
+
+    auto assign_meta = [&](uint64_t target_obj, uint64_t src_var, uint64_t meta_ptr) {
+        const uint64_t sp_ptr = variant_ptr_663af0(src_var);
+        const uint16_t flags_src = l16(src_var + 0xAull);
+        c.rcx = target_obj;
+        c.rdx = meta_ptr;
+        c.r8 = sp_ptr;
+        c.r9 = (uint64_t)(flags_src & 0x00FFu);
+        push64(c, 0x00664054ull);
+        ac_dispatch(c, 0x00662020ull);
+        const uint16_t dst_fl = (uint16_t)((l16(target_obj + 0xAull) & 0x00FFu) |
+                                           (flags_src & 0xFF00u));
+        s16(target_obj + 0xAull, dst_fl);
+    };
+
+    if (variant_meta_key_663af0(l64(src + 8ull)) ==
+        variant_meta_key_663af0(l64(dst + 8ull))) {
+        if (mode == 2u) {
+            c.rcx = src;
+            c.rdx = dst;
+            push64(c, 0x00663C6Aull);
+            ac_dispatch(c, 0x00663280ull);
+        }
+        finish(3u);
+        return;
+    }
+
+    for (int unwrap_guard = 0; unwrap_guard < 32; ++unwrap_guard) {
+        const uint64_t src_m = l64(src + 8ull);
+        const uint64_t dst_m = l64(dst + 8ull);
+        const uint8_t src_tag = (uint8_t)((src_m >> 8) & 0xFFu);
+        const uint8_t dst_tag = (uint8_t)((dst_m >> 8) & 0xFFu);
+        if (src_tag == 0u || dst_tag == 0u) { finish(0u); return; }
+
+        const bool src_arr = ((int8_t)(src_m & 0xFFu) >= 1);
+        const bool dst_arr = ((int8_t)(dst_m & 0xFFu) >= 1);
+        if (src_arr != dst_arr) {
+            if (src_arr) { finish(0u); return; }
+            s64(loc_v1, 0ull);
+            s64(loc_v1 + 8ull, 0ull);
+            if (mode == 0u) {
+                s64(loc_meta, variant_dec_dim_663af0(dst_m));
+                s64(loc_v2, 0ull);
+                s64(loc_v2 + 8ull, 0ull);
+                c.rcx = loc_v2;
+                c.rdx = loc_meta;
+                c.r8 = 0ull;
+                c.r9 = 4ull;
+                push64(c, 0x006640D8ull);
+                ac_dispatch(c, 0x00662020ull);
+                call_dtor(loc_v1);
+                s64(loc_v1, l64(loc_v2));
+                s64(loc_v1 + 8ull, l64(loc_v2 + 8ull));
+                s64(loc_v2, 0ull);
+                s64(loc_v2 + 8ull, 0ull);
+                call_dtor(loc_v2);
+            } else if (mode == 1u) {
+                s32(loc_u32, 0u);
+                s64(c.rsp + 0x20ull, loc_u32);
+                c.rcx = dst;
+                c.rdx = 1ull;
+                c.r8 = 1ull;
+                c.r9 = 1ull;
+                push64(c, 0x0066411Full);
+                ac_dispatch(c, 0x006689C0ull);
+                c.rcx = dst;
+                c.rdx = loc_v3;
+                c.r8 = 0ull;
+                push64(c, 0x0066412Eull);
+                ac_dispatch(c, 0x00660180ull);
+                const uint64_t elem = c.rax;
+                call_dtor(loc_v1);
+                s64(loc_v1, l64(elem));
+                s64(loc_v1 + 8ull, l64(elem + 8ull));
+                s64(elem, 0ull);
+                s64(elem + 8ull, 0ull);
+                call_dtor(loc_v3);
+            }
+            const int32_t rc = call_recurse(src, loc_v1, mode, 0ull);
+            if (rc == 3) {
+                if (mode == 1u) {
+                    assign_meta(arg4, loc_v1, loc_v1 + 8ull);
+                    call_dtor(loc_v1);
+                    finish(4u);
+                    return;
+                }
+                call_dtor(loc_v1);
+                finish(2u);
+                return;
+            }
+            call_dtor(loc_v1);
+            finish((uint32_t)rc);
+            return;
+        }
+
+        if (dst_tag == 0x1Fu) {
+            if (mode == 2u) {
+                assign_meta(variant_ptr_663af0(dst), src, src + 8ull);
+            }
+            finish(3u);
+            return;
+        }
+
+        if (src_arr && dst_arr) {
+            if (mode != 2u &&
+                (variant_ptr_663af0(src) == 0ull || variant_ptr_663af0(dst) == 0ull)) {
+                if (mode != 0u) { finish(0u); return; }
+                s64(loc_meta, variant_dec_dim_663af0(dst_m));
+                s64(loc_v3, 0ull);
+                s64(loc_v3 + 8ull, 0ull);
+                c.rcx = loc_v3;
+                c.rdx = loc_meta;
+                c.r8 = 0ull;
+                c.r9 = 0ull;
+                push64(c, 0x00663CF3ull);
+                ac_dispatch(c, 0x00662020ull);
+                s64(loc_v1, variant_dec_dim_663af0(src_m));
+                s64(loc_v2, 0ull);
+                s64(loc_v2 + 8ull, 0ull);
+                c.rcx = loc_v2;
+                c.rdx = loc_v1;
+                c.r8 = 0ull;
+                c.r9 = 0ull;
+                push64(c, 0x00663D2Dull);
+                ac_dispatch(c, 0x00662020ull);
+                const int32_t rc = call_recurse(loc_v2, loc_v3, 0u, 0ull);
+                call_dtor(loc_v2);
+                call_dtor(loc_v3);
+                finish((uint32_t)rc);
+                return;
+            }
+            const uint64_t sp = variant_ptr_663af0(src);
+            const uint32_t src_cnt = sp ? (l32(sp + 8ull) & 0x1FFFFFFFu) : 0u;
+            if (mode == 2u) {
+                const uint64_t dp = variant_ptr_663af0(dst);
+                const uint32_t dst_cnt = dp ? (l32(dp + 8ull) & 0x1FFFFFFFu) : 0u;
+                if (dst_cnt != src_cnt) {
+                    s32(loc_meta, 0u);
+                    s64(c.rsp + 0x20ull, loc_meta);
+                    c.rcx = dst;
+                    c.rdx = src_cnt;
+                    c.r8 = 1ull;
+                    c.r9 = 1ull;
+                    push64(c, 0x00663DD2ull);
+                    ac_dispatch(c, 0x006689C0ull);
+                }
+            }
+            int32_t min_rc = 3;
+            for (uint32_t i = 0u; i < src_cnt; ++i) {
+                c.rcx = src; c.rdx = loc_v2; c.r8 = i;
+                push64(c, 0x00663DFFull);
+                ac_dispatch(c, 0x00660180ull);
+                c.rcx = dst; c.rdx = loc_v3; c.r8 = i;
+                push64(c, 0x00663E0Eull);
+                ac_dispatch(c, 0x00660180ull);
+                const int32_t rc = call_recurse(loc_v2, loc_v3, mode, 0ull);
+                if (rc < min_rc) {
+                    min_rc = rc;
+                    if (rc == 0) {
+                        call_dtor(loc_v3);
+                        call_dtor(loc_v2);
+                        finish(0u);
+                        return;
+                    }
+                }
+                call_dtor(loc_v3);
+                call_dtor(loc_v2);
+            }
+            finish((uint32_t)min_rc);
+            return;
+        }
+
+        switch (src_tag) {
+        case 0x01: tail_call(0x006534F0ull); return;
+        case 0x02: case 0x03: tail_call(0x00651F90ull); return;
+        case 0x04: tail_call(0x006521A0ull); return;
+        case 0x05: tail_call(0x006523B0ull); return;
+        case 0x06: tail_call(0x006525C0ull); return;
+        case 0x07: tail_call(0x006527D0ull); return;
+        case 0x08: case 0x0B: tail_call(0x00652A40ull); return;
+        case 0x09: tail_call(0x006530D0ull); return;
+        case 0x0A: tail_call(0x006532E0ull); return;
+        case 0x10: tail_call(0x00652CB0ull); return;
+        case 0x11: case 0x12: case 0x13: case 0x14: tail_call(0x00660010ull); return;
+        case 0x17:
+            if (dst_tag != 0x17u) { finish(0u); return; }
+            if (mode == 2u) {
+                c.rcx = variant_ptr_663af0(dst);
+                c.rdx = variant_ptr_663af0(src);
+                push64(c, 0x00663FCFull);
+                ac_dispatch(c, 0x005DCB00ull);
+            }
+            finish(2u);
+            return;
+        case 0x19: tail_call(0x0065FC10ull); return;
+        case 0x1F: {
+            const uint64_t inner = variant_ptr_663af0(src);
+            if (mode == 0u && inner == 0ull) { finish(1u); return; }
+            src = inner;
+            arg4 = 0ull;
+            if (variant_meta_key_663af0(l64(src + 8ull)) ==
+                variant_meta_key_663af0(l64(dst + 8ull))) {
+                if (mode == 2u) {
+                    c.rcx = src;
+                    c.rdx = dst;
+                    push64(c, 0x00663C6Aull);
+                    ac_dispatch(c, 0x00663280ull);
+                }
+                finish(3u);
+                return;
+            }
+            continue;
+        }
+        case 0x20: tail_call(0x00652EC0ull); return;
+        case 0x40: case 0x41: case 0x42: case 0x43: case 0x44:
+            tail_call(0x0065F860ull);
+            return;
+        default:
+            finish(0u);
+            return;
+        }
+    }
+    finish(0u);
+}
+
 // postlift75: quarantined reflection property-setter dispatcher PE 0x0066CCF0..0x0066D004
 // (embedded jump table 0x0066CF84 + byte map 0x0066CFC0).
 static void override_0066CCF0(CPUContext& c) {
@@ -19115,6 +19454,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0065A9F8u, &override_0065A9F8},
     {0x0065AA10u, &override_0065AA10},
     {0x0065AA18u, &override_0065AA18},
+    {0x00663AF0u, &override_00663AF0},
     {0x0066CCF0u, &override_0066CCF0},
     {0x02D715F0u, &override_02D715F0},
     {0x02F31F00u, &override_02F31F00},
@@ -21978,4 +22318,5 @@ void sub_00B75F30(CPUContext& c) { ac::override_00B75F30(c); }
 void sub_0327E710(CPUContext& c) { ac::override_0327E710(c); }
 void sub_0065AA10(CPUContext& c) { ac::override_0065AA10(c); }
 void sub_0065AA18(CPUContext& c) { ac::override_0065AA18(c); }
+void sub_00663AF0(CPUContext& c) { ac::override_00663AF0(c); }
 void sub_0066CCF0(CPUContext& c) { ac::override_0066CCF0(c); }
