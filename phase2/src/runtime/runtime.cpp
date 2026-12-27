@@ -19052,6 +19052,17 @@ static void override_00DB0655(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift98: quarantined epilogue PE 0x00A13FA7..0x00A13FBC.
+static void override_00A13FA7(CPUContext& c) {
+    const uint8_t nz = ((uint32_t)c.rbx != 0u) ? 1u : 0u;
+    c.rax = (c.rax & ~0xFFull) | (uint64_t)nz;
+    s8(c.rdi + 0xDCull, nz);
+    c.rbx = l64(c.rsp + 0x38ull);
+    c.rsp += 0x20ull;
+    c.rdi = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift97: pure epilogues PE 0x020A4BF4..0x020A4BFE & 0x00A1C8F6..0x00A1C910.
 static void override_020A4BF4(CPUContext& c) {
     c.rbx = l64(c.rsp + 0x60ull);
@@ -20405,6 +20416,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0085AA90u, &override_0085AA90},
     {0x0085B4F9u, &override_0085B4F9},
     {0x0091A620u, &override_0091A620},
+    {0x00A13FA7u, &override_00A13FA7},
     {0x00A1A283u, &override_00A1A283},
     {0x00A1A294u, &override_00A1A294},
     {0x00A1A2A5u, &override_00A1A2A5},
@@ -22810,6 +22822,7 @@ void sub_008572C5(CPUContext& c) { ac::override_008572C5(c); }
 void sub_008572ED(CPUContext& c) { ac::override_008572ED(c); }
 void sub_00857371(CPUContext& c) { ac::override_00857371(c); }
 void sub_0085B4F9(CPUContext& c) { ac::override_0085B4F9(c); }
+void sub_00A13FA7(CPUContext& c) { ac::override_00A13FA7(c); }
 void sub_00A1A283(CPUContext& c) { ac::override_00A1A283(c); }
 void sub_00A1A294(CPUContext& c) { ac::override_00A1A294(c); }
 void sub_00A1A2A5(CPUContext& c) { ac::override_00A1A2A5(c); }
