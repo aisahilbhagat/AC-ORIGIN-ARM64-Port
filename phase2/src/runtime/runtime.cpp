@@ -19819,6 +19819,27 @@ static void override_02C46FB0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift128: PE 0x02CEAC80..0x02CEAC9F & 0x02CEAEA0..0x02CEAEBF (Wwise FX/bank bool readers).
+// Raw PE contains `ff c0` (inc eax) instead of `48 ff c0` (inc rax), zeroing bits [63:32] of >4 GiB
+// bank cursor pointers (e.g., 0x7b1b5a84b0 -> 0x1b5a84b1). Perform full 64-bit pointer increment.
+static void override_02CEAC80(CPUContext& c) {
+    const uint64_t p = l64(c.rdx);
+    const uint8_t b = l8(p);
+    s64(c.rdx, p + 1ull);
+    s8(c.rcx + 0x50ull, b ? 1u : 0u);
+    c.rax = 1ull;
+    c.rsp += 8ull;
+}
+
+static void override_02CEAEA0(CPUContext& c) {
+    const uint64_t p = l64(c.rdx);
+    const uint8_t b = l8(p);
+    s64(c.rdx, p + 1ull);
+    s8(c.rcx + 0x30ull, b ? 1u : 0u);
+    c.rax = 1ull;
+    c.rsp += 8ull;
+}
+
 // postlift125: PE 0x02C48DD0..0x02C48E53 (CAkPeakLimiterFXParams::SetParamsBlock).
 // Quarantined (poisoned_unwind_info); exact bitwise copy + powf(10.0f, dB * 0.05f).
 // Note: pure Wwise epilogues 0x02C705C0 and 0x02CA62EF are already overridden (postlift103).
@@ -21136,6 +21157,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02C46FB0u, &override_02C46FB0},
     {0x02C48DD0u, &override_02C48DD0},
     {0x02C92840u, &override_02C92840},
+    {0x02CEAC80u, &override_02CEAC80},
+    {0x02CEAEA0u, &override_02CEAEA0},
     {0x02CE0D00u, &override_02CE0D00},
     {0x0159CE70u, &override_0159CE70},
     {0x0006EBA0u, &override_0006EBA0},
@@ -23572,6 +23595,8 @@ void sub_02C2F6E0(CPUContext& c) { ac::override_02C2F6E0(c); }
 void sub_02C46FB0(CPUContext& c) { ac::override_02C46FB0(c); }
 void sub_02C48DD0(CPUContext& c) { ac::override_02C48DD0(c); }
 void sub_02C92840(CPUContext& c) { ac::override_02C92840(c); }
+void sub_02CEAC80(CPUContext& c) { ac::override_02CEAC80(c); }
+void sub_02CEAEA0(CPUContext& c) { ac::override_02CEAEA0(c); }
 void sub_02CE0D00(CPUContext& c) { ac::override_02CE0D00(c); }
 void sub_0159CE70(CPUContext& c) { ac::override_0159CE70(c); }
 void sub_03242BB4(CPUContext& c) { ac::override_03242BB4(c); }
