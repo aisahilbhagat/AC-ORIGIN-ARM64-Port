@@ -1,8 +1,8 @@
-// Phase 4 — Static ARM64 D3D11 → Vulkan 1.3 Backend Implementation.
-// Real Vulkan instance/device/swapchain/frame loop, Adreno-keyed pipeline cache,
-// SPAK shader lookup with builtin SPIR-V fallback, ASTC texture upload with
-// stripped-mip awareness, and complete MS x64 guest COM trampolines routed via
-// the runtime host-trampoline registry.
+// Phase 4 — Static ARM64 D3D11 → Vulkan 1.1 Backend Implementation.
+// Real Vulkan 1.1 instance/device/swapchain/classic VkRenderPass frame loop,
+// vendor/device/driver/UUID-keyed pipeline cache, SPAK shader lookup with
+// builtin SPIR-V fallback, texture upload with format probing, and MS x64
+// guest COM trampolines routed via the runtime host-trampoline registry.
 
 #include "vk_backend.hpp"
 #include "gfx_bridge.h"
@@ -80,6 +80,8 @@ struct VkState {
     VkExtent2D extent{};
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
+    VkRenderPass render_pass = VK_NULL_HANDLE;
+    std::vector<VkFramebuffer> framebuffers;
     static constexpr uint32_t kFrames = 2;
     VkSemaphore image_available[kFrames]{};
     VkSemaphore render_finished[kFrames]{};
@@ -88,13 +90,18 @@ struct VkState {
     VkCommandBuffer frame_cmd[kFrames]{};
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
     std::string pipeline_cache_path;
+    std::mutex pipeline_mtx;
     uint32_t frame_index = 0;
     uint32_t image_index = 0;
     bool frame_open = false;
 
-    PFN_vkCmdBeginRendering cmd_begin_rendering = nullptr;
-    PFN_vkCmdEndRendering cmd_end_rendering = nullptr;
-    bool dynamic_rendering = false;
+    uint32_t vendor_id = 0;
+    uint32_t device_id = 0;
+    uint32_t driver_version = 0;
+    bool has_bc6h_uf16 = false;
+    bool has_astc_4x4 = false;
+    VkClearColorValue next_clear_color{{0.0f, 0.0f, 0.0f, 1.0f}};
+    bool has_guest_clear = false;
 
     ManifestTier tier;
     std::unordered_map<uint64_t, TextureMeta> textures;
@@ -510,6 +517,48 @@ bool pick_surface_format(VkFormat& fmt) {
     return true;
 }
 
+bool create_render_pass() {
+    VkAttachmentDescription color{};
+    color.format = g->sc_format;
+    color.samples = VK_SAMPLE_COUNT_1_BIT;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    color.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    color.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    VkAttachmentReference color_ref{};
+    color_ref.attachment = 0;
+    color_ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &color_ref;
+
+    VkSubpassDependency dep{};
+    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep.dstSubpass = 0;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.srcAccessMask = 0;
+    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+    VkRenderPassCreateInfo rpci{};
+    rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpci.attachmentCount = 1;
+    rpci.pAttachments = &color;
+    rpci.subpassCount = 1;
+    rpci.pSubpasses = &subpass;
+    rpci.dependencyCount = 1;
+    rpci.pDependencies = &dep;
+    if (!ok(vkCreateRenderPass(g->device, &rpci, nullptr, &g->render_pass), "vkCreateRenderPass"))
+        return false;
+    VKLOG("classic VkRenderPass ready (Vulkan 1.1, fmt=%d) [REAL]", (int)g->sc_format);
+    return true;
+}
+
 bool create_swapchain() {
     VkSurfaceCapabilitiesKHR caps{};
     if (!ok(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g->physical, g->surface, &caps), "surface caps"))
@@ -557,19 +606,34 @@ bool create_swapchain() {
         if (!ok(vkCreateImageView(g->device, &vi, nullptr, &g->views[i]), "vkCreateImageView"))
             return false;
     }
-    VKLOG("swapchain: %ux%u, %u images, fmt=%d", ext.width, ext.height, count, (int)g->sc_format);
+    if (!create_render_pass()) return false;
+    g->framebuffers.resize(count, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < count; ++i) {
+        VkFramebufferCreateInfo fbi{};
+        fbi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fbi.renderPass = g->render_pass;
+        fbi.attachmentCount = 1;
+        fbi.pAttachments = &g->views[i];
+        fbi.width = ext.width;
+        fbi.height = ext.height;
+        fbi.layers = 1;
+        if (!ok(vkCreateFramebuffer(g->device, &fbi, nullptr, &g->framebuffers[i]), "vkCreateFramebuffer"))
+            return false;
+    }
+    VKLOG("swapchain: %ux%u, %u images, fmt=%d, %u framebuffers [REAL]",
+          ext.width, ext.height, count, (int)g->sc_format, count);
     return true;
 }
 
 bool create_device_and_swapchain() {
-    // Instance
+    // Instance (strict Vulkan 1.1 core floor for stock Adreno + Mali drivers)
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "ACOrigins";
     app.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     app.pEngineName = "AnvilNext2-VK";
     app.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-    app.apiVersion = VK_API_VERSION_1_3;
+    app.apiVersion = VK_API_VERSION_1_1;
 
     const char* inst_ext[] = {
         VK_KHR_SURFACE_EXTENSION_NAME,
@@ -615,9 +679,39 @@ bool create_device_and_swapchain() {
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(g->physical, &props);
     vkGetPhysicalDeviceMemoryProperties(g->physical, &g->mem_props);
-    VKLOG("GPU: %s (API %u.%u.%u)", props.deviceName,
+    g->vendor_id = props.vendorID;
+    g->device_id = props.deviceID;
+    g->driver_version = props.driverVersion;
+    VKLOG("GPU: %s (vendor=%04x device=%04x driver=%08x API %u.%u.%u, floor=1.1)",
+          props.deviceName, props.vendorID, props.deviceID, props.driverVersion,
           VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
           VK_VERSION_PATCH(props.apiVersion));
+
+    VkPhysicalDeviceFeatures supported{};
+    vkGetPhysicalDeviceFeatures(g->physical, &supported);
+    VkPhysicalDeviceFeatures enabled{};
+    if (supported.samplerAnisotropy) enabled.samplerAnisotropy = VK_TRUE;
+    if (supported.fillModeNonSolid) enabled.fillModeNonSolid = VK_TRUE;
+    if (supported.depthClamp) enabled.depthClamp = VK_TRUE;
+    VKLOG("features: aniso=%d nonSolid=%d depthClamp=%d texBC=%d texASTC=%d",
+          (int)enabled.samplerAnisotropy, (int)enabled.fillModeNonSolid,
+          (int)enabled.depthClamp, (int)supported.textureCompressionBC,
+          (int)supported.textureCompressionASTC_LDR);
+
+    auto probe_fmt = [&](VkFormat f) -> VkFormatFeatureFlags {
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(g->physical, f, &fp);
+        return fp.optimalTilingFeatures;
+    };
+    const VkFormatFeatureFlags f_bc6h = probe_fmt(VK_FORMAT_BC6H_UFLOAT_BLOCK);
+    const VkFormatFeatureFlags f_bc1 = probe_fmt(VK_FORMAT_BC1_RGB_UNORM_BLOCK);
+    const VkFormatFeatureFlags f_bc3 = probe_fmt(VK_FORMAT_BC3_UNORM_BLOCK);
+    const VkFormatFeatureFlags f_bc7 = probe_fmt(VK_FORMAT_BC7_UNORM_BLOCK);
+    const VkFormatFeatureFlags f_astc = probe_fmt(VK_FORMAT_ASTC_4x4_UNORM_BLOCK);
+    g->has_bc6h_uf16 = (f_bc6h & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+    g->has_astc_4x4 = (f_astc & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+    VKLOG("fmt-probe: BC6H_UF16=0x%x(ok=%d) BC1=0x%x BC3=0x%x BC7=0x%x ASTC_4x4=0x%x(ok=%d)",
+          f_bc6h, (int)g->has_bc6h_uf16, f_bc1, f_bc3, f_bc7, f_astc, (int)g->has_astc_4x4);
 
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci{};
@@ -626,35 +720,17 @@ bool create_device_and_swapchain() {
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
 
-    VkPhysicalDeviceVulkan13Features f13{};
-    f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-    f13.dynamicRendering = VK_TRUE;
-    f13.synchronization2 = VK_TRUE;
-
-    VkPhysicalDeviceFeatures2 f2{};
-    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    f2.pNext = &f13;
-    f2.features.samplerAnisotropy = VK_TRUE;
-    f2.features.fillModeNonSolid = VK_TRUE;
-    f2.features.depthClamp = VK_TRUE;
-
     const char* dev_ext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dci.pNext = &f2;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = 1;
     dci.ppEnabledExtensionNames = dev_ext;
+    dci.pEnabledFeatures = &enabled;
     if (!ok(vkCreateDevice(g->physical, &dci, nullptr, &g->device), "vkCreateDevice")) return false;
 
     vkGetDeviceQueue(g->device, g->queue_family, 0, &g->queue);
-
-    g->cmd_begin_rendering =
-        reinterpret_cast<PFN_vkCmdBeginRendering>(vkGetDeviceProcAddr(g->device, "vkCmdBeginRendering"));
-    g->cmd_end_rendering =
-        reinterpret_cast<PFN_vkCmdEndRendering>(vkGetDeviceProcAddr(g->device, "vkCmdEndRendering"));
-    g->dynamic_rendering = (g->cmd_begin_rendering && g->cmd_end_rendering);
 
     if (!create_swapchain()) return false;
 
@@ -683,13 +759,16 @@ bool create_device_and_swapchain() {
         vkCreateFence(g->device, &fen, nullptr, &g->in_flight[i]);
     }
 
-    // Adreno forward-compatible pipeline cache keyed by pipelineCacheUUID
+    // Pipeline cache keyed by vendorID, deviceID, driverVersion, and pipelineCacheUUID
     char uuid_hex[33] = {};
     for (int i = 0; i < 16; ++i)
         std::snprintf(uuid_hex + i * 2, 3, "%02x", props.pipelineCacheUUID[i]);
+    char cache_key[96] = {};
+    std::snprintf(cache_key, sizeof(cache_key), "%04x_%04x_%08x_%s.bin",
+                  props.vendorID, props.deviceID, props.driverVersion, uuid_hex);
     const std::string cache_dir = std::string(asset_root()) + "shader_cache";
     mkdir(cache_dir.c_str(), 0770);
-    g->pipeline_cache_path = cache_dir + "/" + uuid_hex + ".bin";
+    g->pipeline_cache_path = cache_dir + "/" + cache_key;
 
     std::vector<char> cache_data;
     {
@@ -756,6 +835,9 @@ void destroy_state() {
             if (g->in_flight[i]) vkDestroyFence(g->device, g->in_flight[i], nullptr);
         }
         if (g->primary_pool) vkDestroyCommandPool(g->device, g->primary_pool, nullptr);
+        for (auto fb : g->framebuffers) if (fb) vkDestroyFramebuffer(g->device, fb, nullptr);
+        g->framebuffers.clear();
+        if (g->render_pass) { vkDestroyRenderPass(g->device, g->render_pass, nullptr); g->render_pass = VK_NULL_HANDLE; }
         for (auto v : g->views) if (v) vkDestroyImageView(g->device, v, nullptr);
         if (g->swapchain) vkDestroySwapchainKHR(g->device, g->swapchain, nullptr);
         vkDestroyDevice(g->device, nullptr);
@@ -787,31 +869,16 @@ bool begin_frame_locked() {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
 
-    image_barrier(cmd, g->images[g->image_index],
-                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-
-    if (g->dynamic_rendering) {
-        VkRenderingAttachmentInfo color{};
-        color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        color.imageView = g->views[g->image_index];
-        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        color.clearValue.color.float32[0] = 0.0f;
-        color.clearValue.color.float32[1] = 0.0f;
-        color.clearValue.color.float32[2] = 0.0f;
-        color.clearValue.color.float32[3] = 1.0f;
-
-        VkRenderingInfo ri{};
-        ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-        ri.renderArea = {{0, 0}, g->extent};
-        ri.layerCount = 1;
-        ri.colorAttachmentCount = 1;
-        ri.pColorAttachments = &color;
-        g->cmd_begin_rendering(cmd, &ri);
-    }
+    VkClearValue clear{};
+    clear.color = g->next_clear_color;
+    VkRenderPassBeginInfo rpbi{};
+    rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.renderPass = g->render_pass;
+    rpbi.framebuffer = g->framebuffers[g->image_index];
+    rpbi.renderArea = {{0, 0}, g->extent};
+    rpbi.clearValueCount = 1;
+    rpbi.pClearValues = &clear;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     g->frame_open = true;
     return true;
 }
@@ -819,13 +886,7 @@ bool begin_frame_locked() {
 void end_frame_locked() {
     if (!g || !g->initialized || !g->frame_open) return;
     VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
-    if (g->dynamic_rendering) g->cmd_end_rendering(cmd);
-
-    image_barrier(cmd, g->images[g->image_index],
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0);
-
+    vkCmdEndRenderPass(cmd);
     vkEndCommandBuffer(cmd);
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
