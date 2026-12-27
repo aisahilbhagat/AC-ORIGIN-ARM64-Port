@@ -19052,6 +19052,30 @@ static void override_00DB0655(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift94: NO_PDATA atomic handle-unregister leaf PE 0x0085AA90..0x0085AB22.
+static void override_0085AA90(CPUContext& c) {
+    uint32_t idx = (l32(c.rdx + 8ull) & 0x1FFFFFu) - 1u;
+    if (idx != 0xFFFFFFFFu) {
+        const uint64_t tbl = l64(c.rcx + 0xD0ull);
+        const uint64_t blk = l64(tbl + (uint64_t)((idx >> 14) << 4));
+        const uint64_t slot = blk + (uint64_t)(idx & 0x3FFFu) * 24ull;
+        const uint64_t obj = l64(slot);
+        if (obj != 0ull) {
+            auto* f1 = reinterpret_cast<uint32_t*>(xlate(obj + 8ull));
+            uint32_t old = __atomic_load_n(f1, __ATOMIC_RELAXED);
+            while (!__atomic_compare_exchange_n(f1, &old, old & 0xFFE00000u,
+                                                false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {}
+            s64(slot, 0ull);
+            __atomic_fetch_and(reinterpret_cast<uint64_t*>(xlate(slot + 8ull)),
+                               0xFFFFFFFF7FFFFFFFull, __ATOMIC_SEQ_CST);
+            old = __atomic_load_n(f1, __ATOMIC_RELAXED);
+            while (!__atomic_compare_exchange_n(f1, &old, old & 0xFFE00000u,
+                                                false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {}
+        }
+    }
+    c.rsp += 8ull;
+}
+
 // postlift93: NO_PDATA leaf PE 0x0091A620..0x0091A69E (bitwise NOT over [rcx+8], len [rcx+0x10]).
 static void override_0091A620(CPUContext& c) {
     const uint64_t base = l64(c.rcx + 8ull);
@@ -20315,6 +20339,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x009F5660u, &override_009F5660},
     {0x009F5A00u, &override_009F5A00},
     {0x0159CD10u, &override_0159CD10},
+    {0x0085AA90u, &override_0085AA90},
     {0x0091A620u, &override_0091A620},
     {0x00DB0542u, &override_00DB0542},
     {0x00DB0570u, &override_00DB0570},
