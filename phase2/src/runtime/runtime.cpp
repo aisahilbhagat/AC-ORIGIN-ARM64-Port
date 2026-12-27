@@ -18922,6 +18922,19 @@ static void epilogue_0065A9F8(CPUContext& c) {
 
 // postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
 // and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+// postlift82: the 3 identical 9-byte NO_PDATA shrink-wrapped guards
+// (test edx, edx; je rel32; ret) sitting outside .pdata before valid targets.
+static void guard_edx_zero_tail(CPUContext& c, uint64_t target) {
+    if ((c.rdx & 0xFFFFFFFFull) == 0ull) {
+        ac_dispatch(c, target);
+        return;
+    }
+    c.rsp += 8ull;
+}
+static void override_009C43C0(CPUContext& c) { guard_edx_zero_tail(c, 0x01388CB0ull); }
+static void override_01025720(CPUContext& c) { guard_edx_zero_tail(c, 0x01024FD0ull); }
+static void override_025002F0(CPUContext& c) { guard_edx_zero_tail(c, 0x02500300ull); }
+
 // postlift81: quarantined epilogues in PE 0x00E10000..0x00E75000
 // (each sits immediately before an embedded switch table).
 static void override_00E1B0C5(CPUContext& c) {
@@ -19577,6 +19590,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0066CCF0u, &override_0066CCF0},
     {0x006FBA3Du, &override_006FBA3D},
     {0x006FFB96u, &override_006FFB96},
+    {0x009C43C0u, &override_009C43C0},
     {0x00D55E9Au, &override_00D55E9A},
     {0x00D567BEu, &override_00D567BE},
     {0x00D56E6Cu, &override_00D56E6C},
@@ -19592,7 +19606,9 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00639810u, &override_00639810},
     {0x00763329u, &override_00763329},
     {0x01036DD0u, &override_01036DD0},
+    {0x01025720u, &override_01025720},
     {0x0111EDD0u, &override_0111EDD0},
+    {0x025002F0u, &override_025002F0},
     {0x00AC60B2u, &override_00AC60B2},
     {0x00AC615Fu, &override_00AC615F},
     {0x00AC61AEu, &override_00AC61AE},
