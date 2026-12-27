@@ -111,7 +111,13 @@ uint64_t g_context_obj = 0;
 uint64_t g_factory_obj = 0;
 uint64_t g_adapter_obj = 0;
 uint64_t g_swapchain_obj = 0;
+uint64_t g_dxgi_device_obj = 0;
+uint32_t g_max_frame_latency = 3;
+int32_t  g_gpu_thread_priority = 0;
 constexpr uint32_t kDxgiErrorNotFound = 0x887A0002u;
+extern uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots];
+extern uint64_t adapter_vtbl[kAdapterSlots];
+void build_vtables();
 
 // ---------------------------------------------------------------------
 // Guest object helpers
@@ -135,6 +141,7 @@ const AcGuid* primary_iid(uint64_t kind) {
         case kObjFactory:      return &IID_IDXGIFactory1_;
         case kObjAdapter:      return &IID_IDXGIAdapter1_;
         case kObjSwapChain:    return &IID_IDXGISwapChain_;
+        case kObjDXGIDevice:   return &IID_IDXGIDevice1_;
         case kObjBuffer:       return &IID_ID3D11Buffer_;
         case kObjTexture:      return &IID_ID3D11Texture2D_;
         case kObjTexture1D:
@@ -157,14 +164,31 @@ HRESULT query_interface_impl(ac::CPUContext& c) {
     auto* ppv = reinterpret_cast<void**>(c.r8 ? xlate(c.r8) : 0);
     if (!ppv) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
     *ppv = nullptr;
+    if (!iid) { c.rax = E_NOINTERFACE; return E_NOINTERFACE; }
     const uint64_t kind = obj_kind(self);
+    if ((kind == kObjDevice || kind == kObjDXGIDevice) &&
+        (std::memcmp(iid, &IID_IDXGIDevice_, sizeof(AcGuid)) == 0 ||
+         std::memcmp(iid, &IID_IDXGIDevice1_, sizeof(AcGuid)) == 0)) {
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        build_vtables();
+        if (!g_dxgi_device_obj)
+            g_dxgi_device_obj = make_obj(reinterpret_cast<uint64_t>(dxgi_dev_vtbl), kObjDXGIDevice);
+        *ppv = reinterpret_cast<void*>(g_dxgi_device_obj);
+        c.rax = g_dxgi_device_obj ? (uint32_t)S_OK : (uint32_t)E_NOINTERFACE;
+        return g_dxgi_device_obj ? S_OK : E_NOINTERFACE;
+    }
+    if (kind == kObjDXGIDevice && std::memcmp(iid, &IID_ID3D11Device_, sizeof(AcGuid)) == 0) {
+        *ppv = reinterpret_cast<void*>(g_device_obj);
+        c.rax = g_device_obj ? (uint32_t)S_OK : (uint32_t)E_NOINTERFACE;
+        return g_device_obj ? S_OK : E_NOINTERFACE;
+    }
     const AcGuid* pid = primary_iid(kind);
     const bool extra_match =
         (kind == kObjFactory && std::memcmp(iid, &IID_IDXGIFactory_, sizeof(AcGuid)) == 0) ||
         (kind == kObjAdapter && std::memcmp(iid, &IID_IDXGIAdapter_, sizeof(AcGuid)) == 0);
-    if (iid && (std::memcmp(iid, &IID_IUnknown_, sizeof(AcGuid)) == 0 ||
-                extra_match ||
-                (pid && std::memcmp(iid, pid, sizeof(AcGuid)) == 0))) {
+    if (std::memcmp(iid, &IID_IUnknown_, sizeof(AcGuid)) == 0 ||
+        extra_match ||
+        (pid && std::memcmp(iid, pid, sizeof(AcGuid)) == 0)) {
         *ppv = reinterpret_cast<void*>(self);
         c.rax = S_OK;
         return S_OK;
@@ -1314,8 +1338,25 @@ HRESULT tramp_getbuffer(ac::CPUContext& c) {
     return S_OK;
 }
 HRESULT tramp_getdesc(ac::CPUContext& c) {
+    // sizeof(DXGI_SWAP_CHAIN_DESC) == 0x48 on Win64 (0x60 overflowed caller's 0x88 obj at rsi+0x30!).
     auto* desc = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
-    if (desc) std::memset(desc, 0, 0x60);
+    if (desc) {
+        std::memset(desc, 0, 0x48);
+        const uint32_t w = (g && g->extent.width) ? g->extent.width : 1920u;
+        const uint32_t h = (g && g->extent.height) ? g->extent.height : 1080u;
+        const uint32_t fmt = 87u; // DXGI_FORMAT_B8G8R8A8_UNORM (matches GetBuffer)
+        const uint32_t samp = 1u;
+        const uint32_t usage = 0x20u; // DXGI_USAGE_RENDER_TARGET_OUTPUT
+        const uint32_t bufs = 2u;
+        const int32_t windowed = 1;
+        std::memcpy(desc + 0x00, &w, 4);
+        std::memcpy(desc + 0x04, &h, 4);
+        std::memcpy(desc + 0x10, &fmt, 4);
+        std::memcpy(desc + 0x1C, &samp, 4);
+        std::memcpy(desc + 0x24, &usage, 4);
+        std::memcpy(desc + 0x28, &bufs, 4);
+        std::memcpy(desc + 0x38, &windowed, 4);
+    }
     c.rax = S_OK;
     return S_OK;
 }
@@ -1477,11 +1518,57 @@ HRESULT tramp_res_get_desc(ac::CPUContext& c) {
 
 // ---------------------------------------------------------------------
 // Vtable construction
+HRESULT tramp_dxgi_get_adapter(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto* pp = reinterpret_cast<uint64_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (!pp) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
+    if (!g_adapter_obj) g_adapter_obj = make_obj(reinterpret_cast<uint64_t>(adapter_vtbl), kObjAdapter);
+    *pp = g_adapter_obj;
+    c.rax = g_adapter_obj ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return g_adapter_obj ? S_OK : E_FAIL;
+}
+HRESULT tramp_dxgi_get_parent(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (!pp) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
+    if (!g_adapter_obj) g_adapter_obj = make_obj(reinterpret_cast<uint64_t>(adapter_vtbl), kObjAdapter);
+    *pp = g_adapter_obj;
+    c.rax = g_adapter_obj ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return g_adapter_obj ? S_OK : E_FAIL;
+}
+HRESULT tramp_dxgi_set_priority(ac::CPUContext& c) {
+    g_gpu_thread_priority = (int32_t)c.rdx;
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_dxgi_get_priority(ac::CPUContext& c) {
+    auto* out = reinterpret_cast<int32_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (out) *out = g_gpu_thread_priority;
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_dxgi_set_max_latency(ac::CPUContext& c) {
+    static std::atomic<bool> logged{false};
+    g_max_frame_latency = (uint32_t)c.rdx;
+    if (!logged.exchange(true)) {
+        VKLOG("IDXGIDevice1::SetMaximumFrameLatency(%u) [REAL]", g_max_frame_latency);
+    }
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_dxgi_get_max_latency(ac::CPUContext& c) {
+    auto* out = reinterpret_cast<uint32_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (out) *out = g_max_frame_latency;
+    c.rax = S_OK;
+    return S_OK;
+}
+
 uint64_t dev_vtbl[kDeviceSlots]{};
 uint64_t ctx_vtbl[kContextSlots]{};
 uint64_t sc_vtbl[kSwapChainSlots]{};
 uint64_t fac_vtbl[kFactorySlots]{};
 uint64_t adapter_vtbl[kAdapterSlots]{};
+uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots]{};
 uint64_t child_vtbl[kChildSlots]{};
 std::once_flag vtbl_once;
 
@@ -1591,6 +1678,17 @@ void build_vtables() {
         child_vtbl[4] = host_stub(tramp_get_private_data);
         child_vtbl[7] = host_stub(tramp_res_get_type);
         child_vtbl[10] = host_stub(tramp_res_get_desc);
+
+        for (auto& s : dxgi_dev_vtbl) s = host_stub(tramp_ok);
+        dxgi_dev_vtbl[0] = host_stub(tramp_qi);
+        dxgi_dev_vtbl[1] = host_stub(tramp_addref);
+        dxgi_dev_vtbl[2] = host_stub(tramp_release);
+        dxgi_dev_vtbl[6] = host_stub(tramp_dxgi_get_parent);
+        dxgi_dev_vtbl[7] = host_stub(tramp_dxgi_get_adapter);
+        dxgi_dev_vtbl[10] = host_stub(tramp_dxgi_set_priority);
+        dxgi_dev_vtbl[11] = host_stub(tramp_dxgi_get_priority);
+        dxgi_dev_vtbl[12] = host_stub(tramp_dxgi_set_max_latency);
+        dxgi_dev_vtbl[13] = host_stub(tramp_dxgi_get_max_latency);
     });
 }
 

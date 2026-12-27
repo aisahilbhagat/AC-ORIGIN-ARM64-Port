@@ -74,6 +74,7 @@ constexpr uint32_t kDeviceSlots      = 43;   // IUnknown + ID3D11Device (0..42)
 constexpr uint32_t kContextSlots     = 134;  // IUnknown + ID3D11DeviceChild + context tail
 constexpr uint32_t kSwapChainSlots   = 36;   // IDXGISwapChain(+1) chain
 constexpr uint32_t kFactorySlots     = 14;   // IDXGIFactory1
+constexpr uint32_t kDxgiDeviceSlots  = 14;   // IDXGIDevice1
 constexpr uint32_t kAdapterSlots     = 11;   // IDXGIAdapter1
 constexpr uint32_t kChildSlots       = 11;   // ID3D11DeviceChild + ID3D11Resource + GetDesc (0..10)
 
@@ -162,7 +163,7 @@ struct GuestObject {
     uint64_t aux;    // kind-specific
 };
 enum GuestKind : uint64_t {
-    kObjDevice = 1, kObjContext, kObjFactory, kObjAdapter, kObjSwapChain,
+    kObjDevice = 1, kObjContext, kObjFactory, kObjAdapter, kObjSwapChain, kObjDXGIDevice,
     kObjBuffer = 10, kObjTexture, kObjTexture1D, kObjTexture3D, kObjSRV, kObjRTV, kObjDSV,
     kObjVertexShader, kObjPixelShader, kObjComputeShader,
     kObjInputLayout, kObjSampler, kObjBlend, kObjRasterizer, kObjDepthStencil
@@ -181,6 +182,10 @@ static const AcGuid IID_IDXGIFactory_ =
     {0x7B7166EC, 0x21C7, 0x44AE, {0xB2,0x1A,0xC9,0xAE,0x32,0x1A,0xE3,0x69}};
 static const AcGuid IID_IDXGIFactory1_ =
     {0x770AAE78, 0xF26F, 0x4DBA, {0xA8,0x29,0x25,0x3C,0x83,0x1A,0x8F,0xD3}};
+static const AcGuid IID_IDXGIDevice_ =
+    {0x54EC77FA, 0x1377, 0x44E6, {0x8C,0x32,0x88,0xFD,0x5F,0x44,0xC8,0x4C}};
+static const AcGuid IID_IDXGIDevice1_ =
+    {0x77DB970F, 0x6276, 0x48BA, {0xBA,0x28,0x07,0x01,0x43,0xB4,0x39,0x2C}};
 static const AcGuid IID_IDXGIAdapter_ =
     {0x2411E7E1, 0x12AC, 0x4CCF, {0xBD,0x14,0x97,0x98,0xE8,0x53,0x4D,0xC0}};
 static const AcGuid IID_IDXGIAdapter1_ =
