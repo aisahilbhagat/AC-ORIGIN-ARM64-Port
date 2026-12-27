@@ -20250,6 +20250,81 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
+        // SSE2 integer bitwise / compare / add / sub cluster (postlift66)
+        if (p66 && (op2 == 0xDB || op2 == 0xDF || op2 == 0xEB || op2 == 0xEF)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                __m128i src = m.is_reg ? c.xmm[m.rm].i : ldq(resolve_ea(m, i, total));
+                if (op2 == 0xDB)      c.xmm[m.reg].i = _mm_and_si128(c.xmm[m.reg].i, src);
+                else if (op2 == 0xDF) c.xmm[m.reg].i = _mm_andnot_si128(c.xmm[m.reg].i, src);
+                else if (op2 == 0xEB) c.xmm[m.reg].i = _mm_or_si128(c.xmm[m.reg].i, src);
+                else                  c.xmm[m.reg].i = _mm_xor_si128(c.xmm[m.reg].i, src);
+            }
+            return fin(total, 0);
+        }
+        if (p66 && (op2 == 0x64 || op2 == 0x65 || op2 == 0x66 ||
+                    op2 == 0x74 || op2 == 0x75 || op2 == 0x76)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                AcXMM dst = c.xmm[m.reg];
+                const bool is_eq = (op2 >= 0x74);
+                const int lane = (int)(op2 & 3u); // 0=b, 1=w, 2=d
+                if (lane == 0) {
+                    const auto* dp = reinterpret_cast<const int8_t*>(&dst);
+                    const auto* sp = reinterpret_cast<const int8_t*>(&src);
+                    auto* op = reinterpret_cast<uint8_t*>(&c.xmm[m.reg]);
+                    for (int k = 0; k < 16; ++k) op[k] = (is_eq ? (dp[k] == sp[k]) : (dp[k] > sp[k])) ? 0xFFu : 0u;
+                } else if (lane == 1) {
+                    const auto* dp = reinterpret_cast<const int16_t*>(&dst);
+                    const auto* sp = reinterpret_cast<const int16_t*>(&src);
+                    auto* op = reinterpret_cast<uint16_t*>(&c.xmm[m.reg]);
+                    for (int k = 0; k < 8; ++k) op[k] = (is_eq ? (dp[k] == sp[k]) : (dp[k] > sp[k])) ? 0xFFFFu : 0u;
+                } else {
+                    for (int k = 0; k < 4; ++k) {
+                        int32_t d = (int32_t)dst.u32[k], s = (int32_t)src.u32[k];
+                        c.xmm[m.reg].u32[k] = (is_eq ? (d == s) : (d > s)) ? 0xFFFFFFFFu : 0u;
+                    }
+                }
+            }
+            return fin(total, 0);
+        }
+        if (p66 && (op2 == 0xFC || op2 == 0xFD || op2 == 0xFE || op2 == 0xD4 ||
+                    op2 == 0xF8 || op2 == 0xF9 || op2 == 0xFA || op2 == 0xFB)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                AcXMM dst = c.xmm[m.reg];
+                const bool is_add = (op2 >= 0xFC || op2 == 0xD4);
+                const int esz = (op2 == 0xFC || op2 == 0xF8) ? 1 :
+                                (op2 == 0xFD || op2 == 0xF9) ? 2 :
+                                (op2 == 0xFE || op2 == 0xFA) ? 4 : 8;
+                if (esz == 1) {
+                    const auto* dp = reinterpret_cast<const uint8_t*>(&dst);
+                    const auto* sp = reinterpret_cast<const uint8_t*>(&src);
+                    auto* op = reinterpret_cast<uint8_t*>(&c.xmm[m.reg]);
+                    for (int k = 0; k < 16; ++k) op[k] = is_add ? (uint8_t)(dp[k] + sp[k]) : (uint8_t)(dp[k] - sp[k]);
+                } else if (esz == 2) {
+                    const auto* dp = reinterpret_cast<const uint16_t*>(&dst);
+                    const auto* sp = reinterpret_cast<const uint16_t*>(&src);
+                    auto* op = reinterpret_cast<uint16_t*>(&c.xmm[m.reg]);
+                    for (int k = 0; k < 8; ++k) op[k] = is_add ? (uint16_t)(dp[k] + sp[k]) : (uint16_t)(dp[k] - sp[k]);
+                } else if (esz == 4) {
+                    for (int k = 0; k < 4; ++k) c.xmm[m.reg].u32[k] = is_add ? (dst.u32[k] + src.u32[k]) : (dst.u32[k] - src.u32[k]);
+                } else {
+                    for (int k = 0; k < 2; ++k) c.xmm[m.reg].u64[k] = is_add ? (dst.u64[k] + src.u64[k]) : (dst.u64[k] - src.u64[k]);
+                }
+            }
+            return fin(total, 0);
+        }
         // SSE1/SSE2 float unpack + movlps/movhlps/movhps/movlhps cluster (postlift65)
         if (!pf3 && !pf2 && (op2 == 0x14 || op2 == 0x15)) {
             LeafModRM m{};
