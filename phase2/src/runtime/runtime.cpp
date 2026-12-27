@@ -15741,10 +15741,10 @@ static void override_00771360(CPUContext& c) {
                         if ((int32_t)c.eax == -1) {
                             set_err((uint32_t)(int32_t)(int8_t)l8(bt + 0x3Aull), l32(bt + 0x3Cull));
                         } else {
+                            s64(map_ptr, bt | 3ull);
                             c.rcx = node;
                             c.rdx = l8(0x034E688Full);
                             push64(c, 0x007716A9ull); ac_dispatch(c, 0x00820020ull);
-                            s64(map_ptr, bt | 3ull);
                             ret = btree_ins(bt);
                         }
                     }
@@ -15779,10 +15779,10 @@ static void override_00771360(CPUContext& c) {
                         for (uint64_t j = 0ull; j < pos; ++j) s64(new_vals + j * 8ull, l64(vals + j * 8ull));
                         s64(new_vals + pos * 8ull, 0ull);
                         for (uint64_t j = pos; j < count; ++j) s64(new_vals + (j + 1ull) * 8ull, l64(vals + j * 8ull));
+                        s64(map_ptr, new_node | 1ull);
                         c.rcx = node;
                         c.rdx = l8(0x034E6870ull + count);
                         push64(c, 0x00771633ull); ac_dispatch(c, 0x00820020ull);
-                        s64(map_ptr, new_node | 1ull);
                         ret = new_vals + pos * 8ull;
                     }
                 }
@@ -18614,8 +18614,26 @@ static void override_00AC645D(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift64: NO_PDATA lock-free 48-bit tagged freelist push PE 0x01036DD0..0x01036E21.
+static void override_01036DD0(CPUContext& c) {
+    auto* head = reinterpret_cast<uint64_t*>(xlate(c.rcx));
+    const uint64_t node_va = c.rdx;
+    uint64_t expected = __atomic_load_n(head, __ATOMIC_ACQUIRE);
+    for (;;) {
+        const uint16_t ver = (uint16_t)((expected >> 48) + 1u);
+        s64(node_va, expected & 0x0000FFFFFFFFFFFFull);
+        const uint64_t desired = ((uint64_t)ver << 48) | (node_va & 0x0000FFFFFFFFFFFFull);
+        if (__atomic_compare_exchange_n(head, &expected, desired, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            break;
+        }
+    }
+    c.rax = expected;
+    c.rsp += 8ull;
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
     {0x00763329u, &override_00763329},
+    {0x01036DD0u, &override_01036DD0},
     {0x00AC60B2u, &override_00AC60B2},
     {0x00AC615Fu, &override_00AC615F},
     {0x00AC61AEu, &override_00AC61AE},
@@ -19762,7 +19780,7 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(i, 0);
         }
-        if (op2 == 0x18 || op2 == 0x19 || op2 == 0x1F) {
+        if (op2 == 0x0D || op2 == 0x18 || op2 == 0x19 || op2 == 0x1F) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, false, m)) return false;
             return fin(i + m.len, 0);
@@ -21274,6 +21292,7 @@ void sub_00AC6378(CPUContext& c) { ac::override_00AC6378(c); }
 void sub_00AC63C3(CPUContext& c) { ac::override_00AC63C3(c); }
 void sub_00AC6412(CPUContext& c) { ac::override_00AC6412(c); }
 void sub_00AC645D(CPUContext& c) { ac::override_00AC645D(c); }
+void sub_01036DD0(CPUContext& c) { ac::override_01036DD0(c); }
 void sub_0088288C(CPUContext& c) { ac::override_0088288C(c); }
 void sub_008828BD(CPUContext& c) { ac::override_008828BD(c); }
 void sub_008828EE(CPUContext& c) { ac::override_008828EE(c); }

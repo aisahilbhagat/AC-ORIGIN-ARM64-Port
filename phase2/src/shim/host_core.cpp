@@ -579,12 +579,18 @@ extern "C" uint64_t sh_DeleteCriticalSection(CPUContext&, uint64_t* a) {
     return 0;
 }
 static std::shared_mutex* find_srw(uint64_t addr) {
+    if (!addr) return nullptr;
     std::lock_guard<std::mutex> g(g_srw_mutex);
     for (auto& e : g_srw) if (e.first == addr) return e.second;
-    return nullptr;
+    // Win32 SRWLOCK is valid when zero-initialized (SRWLOCK_INIT) without InitializeSRWLock.
+    auto* m = new std::shared_mutex();
+    g_srw.push_back({addr, m});
+    return m;
 }
 extern "C" uint64_t sh_InitializeSRWLock(CPUContext&, uint64_t* a) {
+    if (!a[0]) return 0;
     std::lock_guard<std::mutex> g(g_srw_mutex);
+    for (auto& e : g_srw) if (e.first == a[0]) return 0;
     g_srw.push_back({a[0], new std::shared_mutex()});
     return 0;
 }
