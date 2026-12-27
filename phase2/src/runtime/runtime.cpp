@@ -19713,6 +19713,48 @@ static void override_02C92840(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift124: PE 0x02C2F6E0..0x02C2F735 (CAkCompressorFXParams::SetParamsBlock, NO_PDATA).
+// leaf_step rejects `sub rsp, 0x20`; faithful bitwise copy of all fields, returns AK_Success (1).
+static void override_02C2F6E0(CPUContext& c) {
+    const uint64_t dst = c.rcx, src = c.rdx;
+    s32(dst + 0x08ull, l32(src + 0x00ull));
+    s32(dst + 0x0Cull, l32(src + 0x04ull));
+    s32(dst + 0x10ull, l32(src + 0x08ull));
+    s32(dst + 0x14ull, l32(src + 0x0Cull));
+    s32(dst + 0x18ull, l32(src + 0x10ull));
+    s8(dst + 0x1Cull, l8(src + 0x14ull));
+    s8(dst + 0x20ull, l8(src + 0x15ull));
+    s32(dst + 0x24ull, l32(src + 0x16ull));
+    c.rax = 1ull;
+    c.rsp += 8ull;
+}
+
+// postlift124: PE 0x02C46FB0..0x02C47055 (CAkParametricEQFXParams::SetParamsBlock, NO_PDATA).
+static void override_02C46FB0(CPUContext& c) {
+    const uint64_t dst = c.rcx, src = c.rdx;
+    s32(dst + 0x08ull, l32(src + 0x00ull));
+    s32(dst + 0x0Cull, l32(src + 0x04ull));
+    s32(dst + 0x10ull, l32(src + 0x08ull));
+    s32(dst + 0x14ull, l32(src + 0x0Cull));
+    s8(dst + 0x18ull, l8(src + 0x10ull));
+    s32(dst + 0x1Cull, l32(src + 0x11ull));
+    s32(dst + 0x20ull, l32(src + 0x15ull));
+    s32(dst + 0x24ull, l32(src + 0x19ull));
+    s32(dst + 0x28ull, l32(src + 0x1Dull));
+    s8(dst + 0x2Cull, l8(src + 0x21ull));
+    s32(dst + 0x30ull, l32(src + 0x22ull));
+    s32(dst + 0x34ull, l32(src + 0x26ull));
+    s32(dst + 0x38ull, l32(src + 0x2Aull));
+    s32(dst + 0x3Cull, l32(src + 0x2Eull));
+    s8(dst + 0x40ull, l8(src + 0x32ull));
+    s32(dst + 0x44ull, l32(src + 0x33ull));
+    s8(dst + 0x48ull, l8(src + 0x37ull));
+    s16(dst + 0x4Cull, 0x0101u);
+    s8(dst + 0x4Eull, 1u);
+    c.rax = 1ull;
+    c.rsp += 8ull;
+}
+
 // postlift87: PE 0x014EFAA0..0x014EFB1C (SoundSystem startup bank load).
 // When Init.bnk is missing, original tears down Wwise ([0x05283240]=0, [0x04279980]=0)
 // while leaving static [0x04278FF0]=1, causing 0x014F1FC0->0x014ECDD0->0x02CA6800(NULL).
@@ -21001,6 +21043,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0173DA89u, &override_0173DA89},
     {0x0201F6F2u, &override_0201F6F2},
     {0x020A4BF4u, &override_020A4BF4},
+    {0x02C2F6E0u, &override_02C2F6E0},
+    {0x02C46FB0u, &override_02C46FB0},
     {0x02C92840u, &override_02C92840},
     {0x02CE0D00u, &override_02CE0D00},
     {0x0159CE70u, &override_0159CE70},
@@ -23400,6 +23444,8 @@ void sub_014EFAA0(CPUContext& c) { ac::override_014EFAA0(c); }
 void sub_0173DA89(CPUContext& c) { ac::override_0173DA89(c); }
 void sub_0201F6F2(CPUContext& c) { ac::override_0201F6F2(c); }
 void sub_020A4BF4(CPUContext& c) { ac::override_020A4BF4(c); }
+void sub_02C2F6E0(CPUContext& c) { ac::override_02C2F6E0(c); }
+void sub_02C46FB0(CPUContext& c) { ac::override_02C46FB0(c); }
 void sub_02C92840(CPUContext& c) { ac::override_02C92840(c); }
 void sub_02CE0D00(CPUContext& c) { ac::override_02CE0D00(c); }
 void sub_0159CE70(CPUContext& c) { ac::override_0159CE70(c); }
