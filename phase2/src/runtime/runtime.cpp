@@ -18307,7 +18307,43 @@ done:
     c.rsp += 8ull;
 }
 
+// postlift57: complete chained Judy1Test fragment PE 0x00763329..0x007633C9
+// (parent 0x00762D00 jumped here after push rbx; sub rsp, 0x30).
+static void override_00763329(CPUContext& c) {
+    uint64_t rcx = c.rcx;
+    const uint64_t r9 = c.r9;
+    if ((uint8_t)c.rax == 6u) {
+        rcx &= ~7ull;
+        uint64_t rdx = l64(rcx) + 1ull;
+        const uint64_t r8 = rcx + 8ull;
+        if (r9 > l64(r8 + rdx * 8ull - 8ull)) {
+            const uint32_t nd = ~((uint32_t)rdx);
+            c.rdx = (uint64_t)nd;
+            c.rax = ((int32_t)nd >= 0) ? 1ull : 0ull;
+        } else {
+            uint64_t p = r8;
+            while (r9 > l64(p)) p += 8ull;
+            int32_t idx = (int32_t)((int64_t)(p - r8) >> 3);
+            if (r9 != l64(p)) idx = ~idx;
+            c.rdx = (uint64_t)(uint32_t)idx;
+            c.rax = (idx >= 0) ? 1ull : 0ull;
+        }
+    } else if (rcx == 0ull) {
+        c.rax = 0ull;
+    } else {
+        if (c.r11 != 0ull) {
+            s32(c.r8, 5u);
+            s32(c.r8 + 4ull, 0xA6u);
+        }
+        c.rax = 0xFFFFFFFFull;
+    }
+    c.rsp += 0x30ull;
+    c.rbx = pop64(c);
+    c.rsp += 8ull;
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x00763329u, &override_00763329},
     {0x007EF850u, &override_007EF850},
     {0x009B8250u, &override_009B8250},
     {0x009C3BE0u, &override_009C3BE0},
@@ -20900,6 +20936,7 @@ void sub_03255940(CPUContext& c) { ac::override_03255940(c); }
 void sub_0325B0C0(CPUContext& c) { ac::override_0325B0C0(c); }
 void sub_0325F350(CPUContext& c) { ac::override_0325F350(c); }
 void sub_03267000(CPUContext& c) { ac::override_03267000(c); }
+void sub_00763329(CPUContext& c) { ac::override_00763329(c); }
 void sub_007EF850(CPUContext& c) { ac::override_007EF850(c); }
 void sub_009B8250(CPUContext& c) { ac::override_009B8250(c); }
 void sub_009C3BE0(CPUContext& c) { ac::override_009C3BE0(c); }
