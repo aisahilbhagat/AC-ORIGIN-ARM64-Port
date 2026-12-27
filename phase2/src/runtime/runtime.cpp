@@ -19043,6 +19043,15 @@ static void override_005D1052(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift88: quarantined pure epilogue preceding jump table PE 0x00DB0655..0x00DB0660.
+static void override_00DB0655(CPUContext& c) {
+    c.rax = 0ull;
+    s64(c.rbx + 8ull, 0ull);
+    c.rsp += 0x20ull;
+    c.rbx = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift87: PE 0x014EFAA0..0x014EFB1C (SoundSystem startup bank load).
 // When Init.bnk is missing, original tears down Wwise ([0x05283240]=0, [0x04279980]=0)
 // while leaving static [0x04278FF0]=1, causing 0x014F1FC0->0x014ECDD0->0x02CA6800(NULL).
@@ -20193,6 +20202,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x009F5660u, &override_009F5660},
     {0x009F5A00u, &override_009F5A00},
     {0x0159CD10u, &override_0159CD10},
+    {0x00DB0655u, &override_00DB0655},
     {0x014EFAA0u, &override_014EFAA0},
     {0x0159CE70u, &override_0159CE70},
     {0x0006EBA0u, &override_0006EBA0},
@@ -22538,6 +22548,7 @@ void sub_009F4470(CPUContext& c) { ac::override_009F4470(c); }
 void sub_009F5660(CPUContext& c) { ac::override_009F5660(c); }
 void sub_009F5A00(CPUContext& c) { ac::override_009F5A00(c); }
 void sub_0159CD10(CPUContext& c) { ac::override_0159CD10(c); }
+void sub_00DB0655(CPUContext& c) { ac::override_00DB0655(c); }
 void sub_014EFAA0(CPUContext& c) { ac::override_014EFAA0(c); }
 void sub_0159CE70(CPUContext& c) { ac::override_0159CE70(c); }
 void sub_03242BB4(CPUContext& c) { ac::override_03242BB4(c); }

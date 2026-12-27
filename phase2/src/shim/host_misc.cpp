@@ -51,16 +51,30 @@ static void cs_init_tramp(ac::CPUContext& c) {
     uint64_t a[2] = { c.rcx, c.rdx };
     c.rax = sh_InitializeCriticalSectionEx(c, a);  // must land in guest rax (BOOL success)
 }
+static void get_product_info_tramp(ac::CPUContext& c) {
+    // BOOL GetProductInfo(major, minor, spMajor, spMinor, PDWORD outType)
+    uint64_t out_ptr = 0;
+    std::memcpy(&out_ptr, (const void*)xlate(c.rsp + 0x28ull), 8);
+    if (out_ptr) {
+        uint32_t product = 0x30u; // PRODUCT_PROFESSIONAL (Windows Pro)
+        std::memcpy((void*)xlate(out_ptr), &product, 4);
+    }
+    c.rax = 1ull; // TRUE
+}
 extern "C" uint64_t sh_GetProcAddress(CPUContext&, uint64_t* a) {
     if (a[1] >= 0x10000ull) {               // named lookup (not MAKEINTRESOURCE ordinal)
         const char* name = guest_cstr(a[1]);
         static uint64_t cs_tramp = 0;
+        static uint64_t gpi_tramp = 0;
         if (!cs_tramp) cs_tramp = ac_host_tramp_alloc(&cs_init_tramp);
+        if (!gpi_tramp) gpi_tramp = ac_host_tramp_alloc(&get_product_info_tramp);
         if (cs_tramp && name &&
             (std::strcmp(name, "InitializeCriticalSectionEx") == 0 ||
              std::strcmp(name, "InitializeCriticalSectionAndSpinCount") == 0 ||
              std::strcmp(name, "InitializeCriticalSection") == 0))
             return cs_tramp;
+        if (gpi_tramp && name && std::strcmp(name, "GetProductInfo") == 0)
+            return gpi_tramp;
     }
     set_last_error(127);
     return 0;
