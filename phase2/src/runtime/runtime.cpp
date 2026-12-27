@@ -19031,6 +19031,18 @@ static void override_02C705C0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift86: quarantined epilogue preceding jump table PE 0x005D1052..0x005D106D.
+static void override_005D1052(CPUContext& c) {
+    s64(l64(c.rsp + 0x40ull), c.r11);
+    s64(l64(c.rsp + 0x50ull), c.r10);
+    c.rax = (uint64_t)(uint32_t)c.rbx;
+    c.rsp += 0x20ull;
+    c.r13 = pop64(c);
+    c.r12 = pop64(c);
+    c.rbx = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift80: the only 3 quarantined epilogues in PE 0x00D40000..0x00D70000
 // (each sits immediately before an embedded switch table).
 static void override_00D55E9A(CPUContext& c) {
@@ -19663,6 +19675,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00E1B0C5u, &override_00E1B0C5},
     {0x00E32EF7u, &override_00E32EF7},
     {0x00E45E83u, &override_00E45E83},
+    {0x005D1052u, &override_005D1052},
     {0x02C705C0u, &override_02C705C0},
     {0x02CA62EFu, &override_02CA62EF},
     {0x02D715F0u, &override_02D715F0},
@@ -22546,5 +22559,6 @@ void sub_00D56E6C(CPUContext& c) { ac::override_00D56E6C(c); }
 void sub_00E1B0C5(CPUContext& c) { ac::override_00E1B0C5(c); }
 void sub_00E32EF7(CPUContext& c) { ac::override_00E32EF7(c); }
 void sub_00E45E83(CPUContext& c) { ac::override_00E45E83(c); }
+void sub_005D1052(CPUContext& c) { ac::override_005D1052(c); }
 void sub_02C705C0(CPUContext& c) { ac::override_02C705C0(c); }
 void sub_02CA62EF(CPUContext& c) { ac::override_02CA62EF(c); }
