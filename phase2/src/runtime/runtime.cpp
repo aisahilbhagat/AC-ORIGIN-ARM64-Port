@@ -19052,6 +19052,37 @@ static void override_00DB0655(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift89: mid-chunk switch target PE 0x00DB0625..0x00DB0660 (falls into 0x00DB0655)
+// and pure epilogue PE 0x0201F6F2..0x0201F706.
+static void override_00DB0625(CPUContext& c) {
+    if (l64(c.rbx + 8ull) != 0ull) {
+        c.rcx = c.rsp + 0x30ull;
+        c.rdx = 1ull;
+        push64(c, 0x00DB0638ull);
+        ac_dispatch(c, 0x00D92430ull);
+        c.rcx = l64(c.rbx + 8ull);
+        c.rdx = 0ull;
+        c.r8 = 0ull;
+        push64(c, 0x00DB0646ull);
+        ac_dispatch(c, 0x00DA6340ull);
+        c.rcx = c.rsp + 0x30ull;
+        push64(c, 0x00DB0650ull);
+        ac_dispatch(c, 0x00D93020ull);
+    }
+    c.rdi = l64(c.rsp + 0x38ull);
+    override_00DB0655(c);
+}
+
+static void override_0201F6F2(CPUContext& c) {
+    c.rbx = l64(c.rsp + 0xF0ull);
+    c.rsp += 0xC8ull;
+    c.r12 = pop64(c);
+    c.rdi = pop64(c);
+    c.rsi = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift87: PE 0x014EFAA0..0x014EFB1C (SoundSystem startup bank load).
 // When Init.bnk is missing, original tears down Wwise ([0x05283240]=0, [0x04279980]=0)
 // while leaving static [0x04278FF0]=1, causing 0x014F1FC0->0x014ECDD0->0x02CA6800(NULL).
@@ -20202,8 +20233,10 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x009F5660u, &override_009F5660},
     {0x009F5A00u, &override_009F5A00},
     {0x0159CD10u, &override_0159CD10},
+    {0x00DB0625u, &override_00DB0625},
     {0x00DB0655u, &override_00DB0655},
     {0x014EFAA0u, &override_014EFAA0},
+    {0x0201F6F2u, &override_0201F6F2},
     {0x0159CE70u, &override_0159CE70},
     {0x0006EBA0u, &override_0006EBA0},
     {0x0006EC70u, &override_0006EC70},
@@ -22548,8 +22581,10 @@ void sub_009F4470(CPUContext& c) { ac::override_009F4470(c); }
 void sub_009F5660(CPUContext& c) { ac::override_009F5660(c); }
 void sub_009F5A00(CPUContext& c) { ac::override_009F5A00(c); }
 void sub_0159CD10(CPUContext& c) { ac::override_0159CD10(c); }
+void sub_00DB0625(CPUContext& c) { ac::override_00DB0625(c); }
 void sub_00DB0655(CPUContext& c) { ac::override_00DB0655(c); }
 void sub_014EFAA0(CPUContext& c) { ac::override_014EFAA0(c); }
+void sub_0201F6F2(CPUContext& c) { ac::override_0201F6F2(c); }
 void sub_0159CE70(CPUContext& c) { ac::override_0159CE70(c); }
 void sub_03242BB4(CPUContext& c) { ac::override_03242BB4(c); }
 void sub_03248460(CPUContext& c) { ac::override_03248460(c); }
