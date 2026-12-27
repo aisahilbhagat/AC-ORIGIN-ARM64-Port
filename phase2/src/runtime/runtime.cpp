@@ -22398,6 +22398,39 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
+        // postlift127: SSE2 double/int32 conversions (F3 cvtdq2pd, F2 cvtpd2dq, 66 cvttpd2dq).
+        if ((pf3 || pf2 || p66) && op2 == 0xE6) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) {
+                    src = c.xmm[m.rm];
+                } else if (pf3) {
+                    src.u64[0] = l64(resolve_ea(m, i, total));
+                } else {
+                    src.i = ldq(resolve_ea(m, i, total));
+                }
+                if (pf3) {
+                    for (int k = 0; k < 2; ++k) {
+                        const double dv = (double)(int32_t)src.u32[k];
+                        std::memcpy(&c.xmm[m.reg].u64[k], &dv, 8);
+                    }
+                } else {
+                    for (int k = 0; k < 2; ++k) {
+                        double dv;
+                        std::memcpy(&dv, &src.u64[k], 8);
+                        if (pf2) dv = std::nearbyint(dv);
+                        const uint32_t r = (std::isnan(dv) || dv >= 2147483648.0 || dv < -2147483648.0)
+                                         ? 0x80000000u : (uint32_t)(int32_t)dv;
+                        c.xmm[m.reg].u32[k] = r;
+                    }
+                    c.xmm[m.reg].u64[1] = 0;
+                }
+            }
+            return fin(total, 0);
+        }
         // SSE2 integer bitwise / compare / add / sub cluster (postlift66)
         if (p66 && (op2 == 0xDB || op2 == 0xDF || op2 == 0xEB || op2 == 0xEF)) {
             LeafModRM m{};
