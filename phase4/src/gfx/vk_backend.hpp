@@ -125,7 +125,8 @@ enum ContextSlot : uint32_t {
     kCtxUpdateSubresource = 48, kCtxCopyStructureCount = 49,
     kCtxClearRenderTargetView = 50, kCtxClearUAVUint = 51,
     kCtxClearUAVFloat = 52, kCtxClearDepthStencilView = 53,
-    kCtxGenerateMips = 54, kCtxResolveSubresource = 55
+    kCtxGenerateMips = 54, kCtxResolveSubresource = 55,
+    kCtxExecuteCommandList = 58, kCtxFinishCommandList = 114
 };
 
 // IDXGISwapChain indices (0..2 IUnknown, 3..5 IDXGIObject, 6 GetParent, 7 GetDevice, 8 Present...)
@@ -166,7 +167,8 @@ enum GuestKind : uint64_t {
     kObjDevice = 1, kObjContext, kObjFactory, kObjAdapter, kObjSwapChain, kObjDXGIDevice,
     kObjBuffer = 10, kObjTexture, kObjTexture1D, kObjTexture3D, kObjSRV, kObjRTV, kObjDSV,
     kObjVertexShader, kObjPixelShader, kObjComputeShader,
-    kObjInputLayout, kObjSampler, kObjBlend, kObjRasterizer, kObjDepthStencil
+    kObjInputLayout, kObjSampler, kObjBlend, kObjRasterizer, kObjDepthStencil,
+    kObjCommandList
 };
 
 // Interface IIDs used by QueryInterface
@@ -210,6 +212,8 @@ static const AcGuid IID_ID3D11InputLayout_ =
     {0xE4819DDC, 0x4CF0, 0x4025, {0xBD,0x26,0x5D,0xE8,0xE6,0x69,0x0B,0x46}};
 static const AcGuid IID_ID3D11SamplerState_ =
     {0xDA6FE154, 0xBB90, 0x4B90, {0xA4,0x9A,0xE8,0x0F,0x2B,0x22,0x8C,0x2A}};
+static const AcGuid IID_ID3D11CommandList_ =
+    {0xA24BC4D1, 0x769E, 0x43F7, {0x80,0x13,0x98,0xFF,0x56,0x6C,0x18,0x9F}};
 
 // ---------------------------------------------------------------------
 // Bridge API (implemented in vk_backend.cpp, called by host shims/JNI)

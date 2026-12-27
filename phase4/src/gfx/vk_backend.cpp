@@ -154,6 +154,7 @@ const AcGuid* primary_iid(uint64_t kind) {
         case kObjComputeShader:return &IID_ID3D11ComputeShader_;
         case kObjInputLayout:  return &IID_ID3D11InputLayout_;
         case kObjSampler:      return &IID_ID3D11SamplerState_;
+        case kObjCommandList:  return &IID_ID3D11CommandList_;
         default:               return nullptr;
     }
 }
@@ -1290,6 +1291,26 @@ HRESULT tramp_clear_rtv(ac::CPUContext& c) {
 HRESULT tramp_clear_dsv(ac::CPUContext& c) { (void)c; return S_OK; }
 HRESULT tramp_om_set_rt(ac::CPUContext& c) { (void)c; return S_OK; }
 HRESULT tramp_rs_set_viewports(ac::CPUContext& c) { (void)c; return S_OK; }
+HRESULT tramp_execute_command_list(ac::CPUContext& c) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) {
+        VKLOG("first ExecuteCommandList(cmd=0x%llx, restore=%u) [STUB:no-op]",
+              (unsigned long long)c.rdx, (uint32_t)c.r8);
+    }
+    c.rax = 0;
+    return S_OK;
+}
+HRESULT tramp_finish_command_list(ac::CPUContext& c) {
+    static std::atomic<bool> logged{false};
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjCommandList);
+    if (!logged.exchange(true)) {
+        VKLOG("first FinishCommandList(restore=%u) [STUB:empty-cmdlist]", (uint32_t)c.rdx);
+    }
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return *pp ? S_OK : E_FAIL;
+}
 
 // Swapchain trampolines
 HRESULT tramp_present(ac::CPUContext& c) {
@@ -1634,6 +1655,8 @@ void build_vtables() {
         ctx_vtbl[kCtxClearDepthStencilView] = host_stub(tramp_clear_dsv);
         ctx_vtbl[kCtxOMSetRenderTargets] = host_stub(tramp_om_set_rt);
         ctx_vtbl[kCtxRSSetViewports] = host_stub(tramp_rs_set_viewports);
+        ctx_vtbl[kCtxExecuteCommandList] = host_stub(tramp_execute_command_list);
+        ctx_vtbl[kCtxFinishCommandList] = host_stub(tramp_finish_command_list);
 
         for (auto& s : sc_vtbl) s = host_stub(tramp_ok);
         sc_vtbl[kScQueryInterface] = host_stub(tramp_qi);
