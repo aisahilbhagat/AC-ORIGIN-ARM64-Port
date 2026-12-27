@@ -70,6 +70,8 @@ extern "C" {
     int BinkOpenXAudio28(uint64_t handle, void* xaudio2);
     bool is_xaudio2_clsid(const void* clsid);
     HRESULT xaudio2_cocreate(const void* clsid, const void* iid, void** ppv);
+    bool is_wasapi_clsid(const void* clsid);
+    HRESULT wasapi_cocreate(const void* clsid, const void* iid, uint64_t* ppv);
 }
 
 namespace acshim {
@@ -841,18 +843,26 @@ extern "C" uint64_t sh_CoUninitialize(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_CoCreateInstance(CPUContext&, uint64_t* a) {
     // args: rclsid, pUnkOuter, dwClsContext, riid, ppv
     const void* clsid = (void*)xlate(a[0]);
-    void* ppv = (void*)xlate(a[4]);
+    const void* iid = (void*)xlate(a[3]);
+
+    // Intercept WASAPI MMDeviceEnumerator -> AAudio shim (Wwise audio sink)
+    if (is_wasapi_clsid(clsid)) {
+        uint64_t out_obj = 0;
+        HRESULT hr = wasapi_cocreate(clsid, iid, &out_obj);
+        if (a[4]) s64(a[4], out_obj);
+        return (uint64_t)(uint32_t)hr;
+    }
 
     // Intercept XAudio2 CLSIDs
     if (is_xaudio2_clsid(clsid)) {
-        const void* iid = (void*)xlate(a[3]);
+        void* ppv = nullptr;
         HRESULT hr = xaudio2_cocreate(clsid, iid, &ppv);
-        if (ppv) s64(a[4], (uint64_t)ppv);
-        return (uint64_t)hr;
+        if (a[4]) s64(a[4], (uint64_t)ppv);
+        return (uint64_t)(uint32_t)hr;
     }
 
-    if (ppv) s64(a[4], 0);
-    return 0x80004002u; // CLASS_E_CLASSNOTAVAILABLE
+    if (a[4]) s64(a[4], 0);
+    return 0x80004002u; // E_NOINTERFACE
 }
 extern "C" uint64_t sh_CoTaskMemAlloc(CPUContext&, uint64_t* a) { return (uint64_t)guest_alloc(a[0]); }
 extern "C" uint64_t sh_CoTaskMemFree(CPUContext&, uint64_t* a) { guest_free((void*)a[0]); return 0; }

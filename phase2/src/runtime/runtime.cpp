@@ -19630,6 +19630,52 @@ static void override_0201F6F2(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift121: PE 0x014E82F0..0x014E8404 (CAkDefaultIOHookBlocking::GetBlockSize, NO_PDATA).
+static void override_014E82F0(CPUContext& c) {
+    const uint64_t self = c.rcx;
+    const uint64_t fdesc = c.rdx;
+    const uint32_t dev_custom = l32(fdesc + 0xCull);
+    if (dev_custom != 0u) {
+        c.rax = dev_custom;
+        c.rsp += 8ull;
+        return;
+    }
+    const uint64_t lock = self + 0x848ull;
+    const uint64_t saved_rbx = c.rbx;
+    c.rcx = lock;
+    push64(c, 0x014E836Aull);
+    ac_dispatch(c, 0x005D45B0ull);
+    uint32_t blk = 0x800u;
+    const uint32_t cnt = l32(self + 0x83Dull) >> 17;
+    const uint64_t arr = l64(self + 0x835ull);
+    const uint64_t hfile = l64(fdesc + 0x18ull);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const uint64_t entry = arr + (uint64_t)i * 16ull;
+        if (l64(entry) == hfile) {
+            const uint64_t fobj = l64(entry + 8ull);
+            if (fobj) {
+                c.rcx = fobj;
+                push64(c, 0x014E83E9ull);
+                ac_dispatch(c, 0x00617470ull);
+                blk = (uint32_t)c.rax;
+            }
+            break;
+        }
+    }
+    c.rcx = lock;
+    push64(c, 0x014E83F8ull);
+    ac_dispatch(c, 0x005D7E80ull);
+    c.rbx = saved_rbx;
+    c.rax = blk;
+    c.rsp += 8ull;
+}
+
+// postlift121: PE 0x014E8C40..0x014E8C4C (NO_PDATA sibling in vtbl 0x35EB720).
+static void override_014E8C40(CPUContext& c) {
+    c.rax = (l8(c.rcx + 0x834ull) != 0u) ? 1ull : 0ull;
+    c.rsp += 8ull;
+}
+
 // postlift87: PE 0x014EFAA0..0x014EFB1C (SoundSystem startup bank load).
 // When Init.bnk is missing, original tears down Wwise ([0x05283240]=0, [0x04279980]=0)
 // while leaving static [0x04278FF0]=1, causing 0x014F1FC0->0x014ECDD0->0x02CA6800(NULL).
@@ -20912,6 +20958,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00DB05A9u, &override_00DB05A9},
     {0x00DB0625u, &override_00DB0625},
     {0x00DB0655u, &override_00DB0655},
+    {0x014E82F0u, &override_014E82F0},
+    {0x014E8C40u, &override_014E8C40},
     {0x014EFAA0u, &override_014EFAA0},
     {0x0173DA89u, &override_0173DA89},
     {0x0201F6F2u, &override_0201F6F2},
@@ -23307,6 +23355,8 @@ void sub_00DB0570(CPUContext& c) { ac::override_00DB0570(c); }
 void sub_00DB05A9(CPUContext& c) { ac::override_00DB05A9(c); }
 void sub_00DB0625(CPUContext& c) { ac::override_00DB0625(c); }
 void sub_00DB0655(CPUContext& c) { ac::override_00DB0655(c); }
+void sub_014E82F0(CPUContext& c) { ac::override_014E82F0(c); }
+void sub_014E8C40(CPUContext& c) { ac::override_014E8C40(c); }
 void sub_014EFAA0(CPUContext& c) { ac::override_014EFAA0(c); }
 void sub_0173DA89(CPUContext& c) { ac::override_0173DA89(c); }
 void sub_0201F6F2(CPUContext& c) { ac::override_0201F6F2(c); }
