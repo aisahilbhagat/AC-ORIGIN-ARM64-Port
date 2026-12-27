@@ -44,6 +44,7 @@ struct TextureMeta {
     uint64_t bytes = 0;
     uint8_t desc_bytes[44]{}; // D3D11_TEXTURE2D_DESC
     bool has_desc = false;
+    std::unordered_map<uint32_t, std::vector<uint8_t>> cpu_staging;
 };
 
 struct BufferMeta {
@@ -288,6 +289,12 @@ uint32_t dxgi_uncompressed_bpp(uint32_t fmt) {
 
 bool dxgi_is_bcn(uint32_t fmt) {
     return (fmt >= 70u && fmt <= 84u) || (fmt >= 94u && fmt <= 99u);
+}
+
+uint32_t dxgi_bcn_block_bytes(uint32_t fmt) {
+    if ((fmt >= 70u && fmt <= 72u) || (fmt >= 79u && fmt <= 81u)) return 8u;
+    if ((fmt >= 73u && fmt <= 78u) || (fmt >= 82u && fmt <= 84u) || (fmt >= 94u && fmt <= 99u)) return 16u;
+    return 0u;
 }
 
 uint64_t astc_payload_size(uint32_t w, uint32_t h, int block) {
@@ -1125,7 +1132,17 @@ HRESULT tramp_create_texture_nd(ac::CPUContext& c, uint64_t kind, size_t desc_sz
         TextureMeta tm{};
         std::memcpy(tm.desc_bytes, reinterpret_cast<const void*>(xlate(c.rdx)), desc_sz);
         tm.has_desc = true;
-        g->textures[h] = tm;
+        tm.width = *reinterpret_cast<const uint32_t*>(tm.desc_bytes + 0);
+        if (kind == kObjTexture1D) {
+            tm.height = 1u;
+            tm.mip_levels = std::max(1u, std::min(*reinterpret_cast<const uint32_t*>(tm.desc_bytes + 4), 16u));
+            tm.dxgi_format = (int)*reinterpret_cast<const uint32_t*>(tm.desc_bytes + 12);
+        } else {
+            tm.height = *reinterpret_cast<const uint32_t*>(tm.desc_bytes + 4);
+            tm.mip_levels = std::max(1u, std::min(*reinterpret_cast<const uint32_t*>(tm.desc_bytes + 12), 16u));
+            tm.dxgi_format = (int)*reinterpret_cast<const uint32_t*>(tm.desc_bytes + 16);
+        }
+        g->textures[h] = std::move(tm);
     }
     *pp = h;
     c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL;
@@ -1220,19 +1237,95 @@ HRESULT tramp_create_depthstencil(ac::CPUContext& c) { return tramp_create_state
 HRESULT tramp_map(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     const uint64_t res = c.rdx;
+    const uint32_t subres = (uint32_t)c.r8;
+    const uint32_t map_type = (uint32_t)c.r9;
+    const uint32_t map_flags = (uint32_t)host_arg(c, 4);
     uint64_t arg5 = host_arg(c, 5);
     auto* mapped = reinterpret_cast<uint8_t*>(arg5 ? xlate(arg5) : 0);
     if (!mapped) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
     std::memset(mapped, 0, 16);
     if (g) {
         auto it = g->buffers.find(res);
-        if (it != g->buffers.end() && it->second.mapped) {
-            *reinterpret_cast<void**>(mapped) = it->second.mapped;
-            *reinterpret_cast<uint32_t*>(mapped + 8) = 0;
-            *reinterpret_cast<uint32_t*>(mapped + 12) = 0;
+        if (it != g->buffers.end()) {
+            if (it->second.mapped) {
+                *reinterpret_cast<void**>(mapped) = it->second.mapped;
+                *reinterpret_cast<uint32_t*>(mapped + 8) = 0;
+                *reinterpret_cast<uint32_t*>(mapped + 12) = 0;
+                c.rax = S_OK;
+                return S_OK;
+            }
+            static uint32_t s_bfail = 0;
+            if (s_bfail++ < 8u) {
+                VKWARN("Map fail: buffer 0x%llx size=%llu bind=0x%llx mapped=null subres=%u type=%u flags=0x%x",
+                       (unsigned long long)res, (unsigned long long)it->second.size,
+                       (unsigned long long)it->second.bind_flags, subres, map_type, map_flags);
+            }
+            c.rax = E_FAIL;
+            return E_FAIL;
+        }
+        auto tit = g->textures.find(res);
+        if (tit != g->textures.end() && tit->second.has_desc) {
+            const uint64_t kind = obj_kind(res);
+            const uint8_t* d = tit->second.desc_bytes;
+            uint32_t w = *reinterpret_cast<const uint32_t*>(d + 0);
+            uint32_t h = 1u, dep = 1u, mips = 1u, fmt = 0u;
+            if (kind == kObjTexture1D) {
+                mips = *reinterpret_cast<const uint32_t*>(d + 4);
+                fmt = *reinterpret_cast<const uint32_t*>(d + 12);
+            } else if (kind == kObjTexture3D) {
+                h = *reinterpret_cast<const uint32_t*>(d + 4);
+                dep = *reinterpret_cast<const uint32_t*>(d + 8);
+                mips = *reinterpret_cast<const uint32_t*>(d + 12);
+                fmt = *reinterpret_cast<const uint32_t*>(d + 16);
+            } else {
+                h = *reinterpret_cast<const uint32_t*>(d + 4);
+                mips = *reinterpret_cast<const uint32_t*>(d + 8);
+                fmt = *reinterpret_cast<const uint32_t*>(d + 16);
+            }
+            mips = std::max(1u, std::min(mips ? mips : 1u, 16u));
+            const uint32_t mip = subres % mips;
+            const uint32_t mw = std::max(1u, w >> mip);
+            const uint32_t mh = std::max(1u, h >> mip);
+            const uint32_t md = std::max(1u, dep >> mip);
+            uint32_t row_pitch = 0u, depth_pitch = 0u;
+            const uint32_t blk = dxgi_bcn_block_bytes(fmt);
+            const uint32_t bpp = dxgi_uncompressed_bpp(fmt);
+            if (blk) {
+                row_pitch = ((mw + 3u) / 4u) * blk;
+                depth_pitch = row_pitch * ((mh + 3u) / 4u);
+            } else if (bpp) {
+                row_pitch = mw * bpp;
+                depth_pitch = row_pitch * mh;
+            }
+            const uint64_t total = (uint64_t)depth_pitch * (uint64_t)md;
+            if (total == 0u || total > (256ull << 20)) {
+                static uint32_t s_tfail = 0;
+                if (s_tfail++ < 8u) {
+                    VKWARN("Map fail: tex kind=%llu %ux%ux%u mip=%u dxgi=%u total=%llu subres=%u type=%u flags=0x%x",
+                           (unsigned long long)kind, w, h, dep, mip, fmt,
+                           (unsigned long long)total, subres, map_type, map_flags);
+                }
+                c.rax = E_FAIL;
+                return E_FAIL;
+            }
+            auto& buf = tit->second.cpu_staging[subres];
+            if (buf.size() < total) buf.assign((size_t)total, 0u);
+            static uint32_t s_tok = 0;
+            if (s_tok++ == 0u) {
+                VKLOG("first Map(tex kind=%llu %ux%ux%u mip=%u dxgi=%u row=%u depth=%u type=%u) [STUB:tex-cpu-staging]",
+                      (unsigned long long)kind, w, h, dep, mip, fmt, row_pitch, depth_pitch, map_type);
+            }
+            *reinterpret_cast<void**>(mapped) = buf.data();
+            *reinterpret_cast<uint32_t*>(mapped + 8) = row_pitch;
+            *reinterpret_cast<uint32_t*>(mapped + 12) = depth_pitch;
             c.rax = S_OK;
             return S_OK;
         }
+    }
+    static uint32_t s_ufail = 0;
+    if (s_ufail++ < 8u) {
+        VKWARN("Map fail: unknown res=0x%llx kind=%llu subres=%u type=%u flags=0x%x",
+               (unsigned long long)res, (unsigned long long)obj_kind(res), subres, map_type, map_flags);
     }
     c.rax = E_FAIL;
     return E_FAIL;
