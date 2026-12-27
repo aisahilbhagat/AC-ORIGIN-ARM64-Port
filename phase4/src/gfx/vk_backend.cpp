@@ -90,11 +90,18 @@ struct ShaderReflection {
     std::vector<ReflectedInput> inputs;
 };
 
+struct IsgnParam {
+    std::string semantic_name;
+    uint32_t semantic_index = 0;
+    uint32_t reg = 0;
+};
+
 struct ShaderMeta {
     VkShaderModule module = VK_NULL_HANDLE;
     uint32_t stage = 0;
     bool is_real = false;
     ShaderReflection refl;
+    std::vector<IsgnParam> isgn;
 };
 
 struct BufferMeta {
@@ -1931,6 +1938,19 @@ HRESULT tramp_create_rtv(ac::CPUContext& c) {
             rm.sc_index = (uint32_t)obj(c.rdx)->aux;
         }
         g->rtvs[h] = rm;
+        static uint32_t s_rtv_logs = 0;
+        if (s_rtv_logs < 8u) {
+            s_rtv_logs++;
+            uint32_t rw = 0, rh = 0, rfmt = 0, rbf = 0;
+            auto tit = g->textures.find(c.rdx);
+            if (tit != g->textures.end()) {
+                rw = tit->second.width; rh = tit->second.height;
+                rfmt = (uint32_t)tit->second.dxgi_format; rbf = tit->second.bind_flags;
+            }
+            VKLOG("CreateRTV #%u: rtv=0x%llx res=0x%llx(sc=%d %ux%u fmt=%u bind=0x%x) desc_fmt=%u",
+                  s_rtv_logs, (unsigned long long)h, (unsigned long long)c.rdx,
+                  (int)rm.is_swapchain, rw, rh, rfmt, rbf, rm.dxgi_format);
+        }
     }
     *pp = h;
     c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
@@ -1950,7 +1970,8 @@ HRESULT tramp_create_dsv(ac::CPUContext& c) {
     c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL; return h ? S_OK : E_FAIL;
 }
 
-void parse_dxbc_isgn(const uint8_t* p, uint64_t n, std::vector<InputElementMeta>& elems) {
+void extract_dxbc_isgn_params(const uint8_t* p, uint64_t n, std::vector<IsgnParam>& out) {
+    out.clear();
     if (!p || n < 36 || p[0] != 'D' || p[1] != 'X' || p[2] != 'B' || p[3] != 'C') return;
     uint32_t nc = 0;
     std::memcpy(&nc, p + 28, 4);
@@ -1960,8 +1981,7 @@ void parse_dxbc_isgn(const uint8_t* p, uint64_t n, std::vector<InputElementMeta>
         if (co + 16u > n) continue;
         if (std::memcmp(p + co, "ISGN", 4) != 0 && std::memcmp(p + co, "ISG1", 4) != 0) continue;
         const bool isg1 = (p[co + 3] == '1');
-        uint32_t csz = 0, cnt = 0;
-        std::memcpy(&csz, p + co + 4, 4);
+        uint32_t cnt = 0;
         std::memcpy(&cnt, p + co + 8, 4);
         const uint32_t esz = isg1 ? 32u : 24u;
         const uint32_t data_base = co + 8u;
@@ -1974,13 +1994,22 @@ void parse_dxbc_isgn(const uint8_t* p, uint64_t n, std::vector<InputElementMeta>
             std::memcpy(&reg, p + eo + 16, 4);
             if (data_base + name_off >= n) continue;
             const char* sname = reinterpret_cast<const char*>(p + data_base + name_off);
-            for (auto& el : elems) {
-                if (el.semantic_index == sem_idx && strcasecmp(el.semantic_name.c_str(), sname) == 0) {
-                    el.location = (int32_t)reg;
-                }
-            }
+            out.push_back({std::string(sname, strnlen(sname, 63)), sem_idx, reg});
         }
         break;
+    }
+}
+
+void parse_dxbc_isgn(const uint8_t* p, uint64_t n, std::vector<InputElementMeta>& elems) {
+    std::vector<IsgnParam> params;
+    extract_dxbc_isgn_params(p, n, params);
+    for (const auto& ip : params) {
+        for (auto& el : elems) {
+            if (el.semantic_index == ip.semantic_index &&
+                strcasecmp(el.semantic_name.c_str(), ip.semantic_name.c_str()) == 0) {
+                el.location = (int32_t)ip.reg;
+            }
+        }
     }
 }
 
@@ -2075,7 +2104,15 @@ HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind, uint32_t stage) {
         } else {
             g->shader_stats.non_dxbc++;
         }
-        if (g->initialized) vk_get_shader_module(hash, stage);
+        if (g->initialized) {
+            vk_get_shader_module(hash, stage);
+            if (stage == 0 && p && n >= 36) {
+                auto sit = g->shaders.find(hash);
+                if (sit != g->shaders.end() && sit->second.isgn.empty()) {
+                    extract_dxbc_isgn_params(p, n, sit->second.isgn);
+                }
+            }
+        }
     }
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kind, hash);
     c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
@@ -2618,11 +2655,22 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
                 const uint32_t sl = el.input_slot < 8u ? el.input_slot : 0u;
                 if (off == 0xFFFFFFFFu) off = running_off[sl];
                 running_off[sl] = off + bsz;
-                if (el.location < 0 || vf == VK_FORMAT_UNDEFINED) continue;
+                int32_t loc = el.location;
+                // Prefer the live VS DXBC ISGN (works even if CreateInputLayout used dummy bytecode).
+                if (loc < 0 && !vs.isgn.empty()) {
+                    for (const auto& ip : vs.isgn) {
+                        if (ip.semantic_index == el.semantic_index &&
+                            strcasecmp(ip.semantic_name.c_str(), el.semantic_name.c_str()) == 0) {
+                            loc = (int32_t)ip.reg;
+                            break;
+                        }
+                    }
+                }
+                if (loc < 0 || vf == VK_FORMAT_UNDEFINED) continue;
                 bool needed = false;
-                for (const auto& ri : vs.refl.inputs) if (ri.location == (uint32_t)el.location) { needed = true; break; }
+                for (const auto& ri : vs.refl.inputs) if (ri.location == (uint32_t)loc) { needed = true; break; }
                 if (!needed) continue;
-                vattrs.push_back({(uint32_t)el.location, sl, vf, off});
+                vattrs.push_back({(uint32_t)loc, sl, vf, off});
                 used_slot[sl] = true;
             }
             for (uint32_t sl = 0; sl < 8u; ++sl) {
@@ -2819,6 +2867,21 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
         VKLOG("REAL DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) vp=(%.0f,%.0f %.0fx%.0f) -> sc=%ux%u [REAL]",
               (unsigned long long)g->counters.real_draws, (unsigned long long)vsh, (unsigned long long)psh,
               u0, u1, u2, vx, vy, vw, vh, g->extent.width, g->extent.height);
+        if (st.vertex_bufs[0]) {
+            auto bit = g->buffers.find(st.vertex_bufs[0]);
+            if (bit != g->buffers.end() && bit->second.mapped && bit->second.size >= 24) {
+                const auto* f = reinterpret_cast<const float*>(static_cast<const uint8_t*>(bit->second.mapped) + st.vb_offsets[0]);
+                const uint32_t col = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(bit->second.mapped) + st.vb_offsets[0] + 12);
+                VKLOG("  vb0[0]: pos=(%.2f,%.2f,%.2f) col=0x%08x uv=(%.2f,%.2f)", f[0], f[1], f[2], col, f[4], f[5]);
+            }
+        }
+        if (st.vs_cb[3]) {
+            auto bit = g->buffers.find(st.vs_cb[3]);
+            if (bit != g->buffers.end() && bit->second.mapped && bit->second.size >= 16) {
+                const auto* f = reinterpret_cast<const float*>(bit->second.mapped);
+                VKLOG("  vs_cb3[0..3]: %.3f %.3f %.3f %.3f", f[0], f[1], f[2], f[3]);
+            }
+        }
     }
     return true;
 }
@@ -3055,6 +3118,17 @@ HRESULT tramp_om_set_rt(ac::CPUContext& c) {
     op.obj1 = c.r9;
     const auto* arr = (n > 0 && c.r8) ? reinterpret_cast<const uint64_t*>(xlate(c.r8)) : nullptr;
     if (arr) op.obj0 = arr[0];
+    if (arr && arr[0] == 0 && n > 0) {
+        static uint32_t s_null_rt = 0;
+        if (s_null_rt++ < 4u) {
+            VKLOG("OMSetRT null0 #%u: n=%u arr=(0x%llx,0x%llx,0x%llx,0x%llx) dsv=0x%llx",
+                  s_null_rt, n, (unsigned long long)arr[0],
+                  (unsigned long long)(n > 1 ? arr[1] : 0),
+                  (unsigned long long)(n > 2 ? arr[2] : 0),
+                  (unsigned long long)(n > 3 ? arr[3] : 0),
+                  (unsigned long long)c.r9);
+        }
+    }
     submit_cmd_op(c.rcx, op);
     for (uint32_t i = 1; arr && i < n; ++i) {
         CmdOp s{}; s.kind = kCmdOMSetRTSlot; s.u0 = i; s.obj0 = arr[i];
