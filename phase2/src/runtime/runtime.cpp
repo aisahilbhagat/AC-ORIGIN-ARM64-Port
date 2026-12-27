@@ -20270,6 +20270,32 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
+        if (p66 && op2 == 0xC4) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            if (avail - i - m.len < 1) return false;
+            uint32_t total = i + m.len + 1;
+            if (commit) {
+                uint8_t lane = p[i + m.len] & 7u;
+                uint16_t val = m.is_reg ? (uint16_t)leaf_gpr_rd(c, m.rm, 4, has_rex)
+                                        : (uint16_t)leaf_mem_rd(resolve_ea(m, i, total), 2);
+                std::memcpy(((uint8_t*)&c.xmm[m.reg]) + lane * 2, &val, 2);
+            }
+            return fin(total, 1);
+        }
+        if (p66 && op2 == 0xD7) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || !m.is_reg) return false;
+            if (reject_rsp_wr(m.reg, (rex & 8) ? 8 : 4)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                uint32_t mask = 0u;
+                const auto* sp = reinterpret_cast<const uint8_t*>(&c.xmm[m.rm]);
+                for (int k = 0; k < 16; ++k) mask |= (uint32_t)((sp[k] >> 7) & 1u) << k;
+                leaf_gpr_wr(c, m.reg, mask, (rex & 8) ? 8 : 4, has_rex);
+            }
+            return fin(total, 0);
+        }
         if (p66 && op2 == 0xC5) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || !m.is_reg) return false;
