@@ -19819,6 +19819,52 @@ static void override_02C46FB0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift134: PE 0x014F5330..0x014F5438 (sparsehash::erase(iterator) returning next iterator).
+// Bypasses systemic emitter.py:841 bug (movq [mem], xmm emits s64(..., u32[0]) instead of u64[0]).
+static void override_014F5330(CPUContext& c) {
+    const uint64_t self = c.rcx;
+    const uint64_t out_it = c.rdx;
+    const uint64_t in_it = c.r8;
+    const uint64_t saved_rsp = c.rsp;
+    uint8_t copy[0x48];
+    std::memcpy(copy, reinterpret_cast<const void*>(xlate(in_it)), 0x48);
+    std::memcpy(reinterpret_cast<void*>(xlate(out_it)), copy, 0x48);
+    c.rsp = saved_rsp - 0x88ull; // keeps callee entry rsp % 16 == 8 after push64
+    c.rcx = out_it;
+    push64(c, 0x014F538Aull);
+    ac_dispatch(c, 0x014D5690ull);
+    const uint64_t tmp = saved_rsp - 0x68ull; // c.rsp + 0x20 (above shadow space)
+    std::memcpy(reinterpret_cast<void*>(xlate(tmp)), copy, 0x48);
+    c.rcx = self;
+    c.rdx = tmp;
+    push64(c, 0x014F541Dull);
+    ac_dispatch(c, 0x01501E90ull);
+    c.rax = out_it;
+    c.rsp = saved_rsp + 8ull;
+}
+
+// postlift134: PE 0x02C85F80..0x02C85FD8 (NO_PDATA Wwise refcount decrement -> tail-jmp 0x02C861A0).
+static void override_02C85F80(CPUContext& c) {
+    const uint64_t p = l64(c.rcx + 0x60ull);
+    if (p != 0ull) {
+        s16(p + 0x9Cull, (uint16_t)(l16(p + 0x9Cull) - 1u));
+        if ((c.rdx & 0xFFu) != 0u) {
+            s16(p + 0x9Eull, (uint16_t)(l16(p + 0x9Eull) - 1u));
+        }
+        const uint64_t p2 = l64(c.rcx + 0x60ull);
+        if ((int16_t)l16(p2 + 0x98ull) <= 0 &&
+            (int16_t)l16(p2 + 0x9Cull) <= 0 &&
+            l16(p2 + 0x90ull) == 0u &&
+            l16(p2 + 0x92ull) == 0u &&
+            l64(p2 + 0x18ull) == 0ull &&
+            l32(p2 + 0x08ull) == 0u) {
+            ac_dispatch(c, 0x02C861A0ull);
+            return;
+        }
+    }
+    c.rsp += 8ull;
+}
+
 // postlift129: PE 0x02CD8CE0..0x02CD8CF5 (NO_PDATA tail-jump to sub_02CD8D00).
 static void override_02CD8CE0(CPUContext& c) {
     if (c.rdx && l64(c.rdx) != 0ull) {
@@ -21211,6 +21257,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02C46FB0u, &override_02C46FB0},
     {0x02C48DD0u, &override_02C48DD0},
     {0x00760170u, &override_00760170},
+    {0x014F5330u, &override_014F5330},
+    {0x02C85F80u, &override_02C85F80},
     {0x02C92840u, &override_02C92840},
     {0x02CD8CE0u, &override_02CD8CE0},
     {0x02CEAC80u, &override_02CEAC80},
@@ -23651,6 +23699,8 @@ void sub_02C2F6E0(CPUContext& c) { ac::override_02C2F6E0(c); }
 void sub_02C46FB0(CPUContext& c) { ac::override_02C46FB0(c); }
 void sub_02C48DD0(CPUContext& c) { ac::override_02C48DD0(c); }
 void sub_00760170(CPUContext& c) { ac::override_00760170(c); }
+void sub_014F5330(CPUContext& c) { ac::override_014F5330(c); }
+void sub_02C85F80(CPUContext& c) { ac::override_02C85F80(c); }
 void sub_02C92840(CPUContext& c) { ac::override_02C92840(c); }
 void sub_02CD8CE0(CPUContext& c) { ac::override_02CD8CE0(c); }
 void sub_02CEAC80(CPUContext& c) { ac::override_02CEAC80(c); }
