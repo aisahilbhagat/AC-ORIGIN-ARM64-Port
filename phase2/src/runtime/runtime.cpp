@@ -19649,11 +19649,51 @@ static void override_014EFAA0(CPUContext& c) {
     c.rcx = c.rdi;
     push64(c, 0x014EFABCull);
     ac_dispatch(c, 0x014DDB00ull);
+    // postlift120: VFS device [0x0479FBC8]+0x328 only matches "\\" or "C:\";
+    // Wwise sets m_szBasePath (io+0x20) to "sounddata/PC/" without a drive prefix.
+    {
+        const uint64_t io = l64(c.rdi + 0x38ull);
+        if (io) {
+            uint16_t w[260]{};
+            size_t len = 0;
+            bool has_colon = false;
+            for (; len < 259; ++len) {
+                w[len] = l16(io + 0x20ull + len * 2ull);
+                if (w[len] == 0) break;
+                if (w[len] == (uint16_t)':') has_colon = true;
+            }
+            const bool is_sounddata =
+                len >= 10 &&
+                (w[0] == 's' || w[0] == 'S') && w[1] == 'o' && w[2] == 'u' &&
+                w[3] == 'n' && w[4] == 'd' && w[5] == 'd' && w[6] == 'a' &&
+                w[7] == 't' && w[8] == 'a' && (w[9] == '/' || w[9] == '\\');
+            if (is_sounddata && !has_colon && len + 3 < 260) {
+                s16(io + 0x20ull, (uint16_t)'C');
+                s16(io + 0x22ull, (uint16_t)':');
+                s16(io + 0x24ull, (uint16_t)'/');
+                for (size_t k = 0; k <= len; ++k) {
+                    s16(io + 0x26ull + k * 2ull, w[k]);
+                }
+                char orig[128]{};
+                for (size_t k = 0; k < len && k < 127; ++k) orig[k] = (w[k] < 128) ? (char)w[k] : '?';
+                __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                    "audio-p120: base20 '%s' -> 'C:/%s'", orig, orig);
+            }
+        }
+    }
     for (uint32_t i = 0; i < 2u; ++i) {
         c.rcx = c.rdi;
         c.rdx = (uint64_t)i;
         push64(c, 0x014EFACAull);
         ac_dispatch(c, 0x014F0FC0ull);
+    }
+    uint32_t pck_total = l32(c.rdi + 0x120ull) >> 17;
+    uint32_t pck_ok = 0;
+    const uint64_t pck_arr = l64(c.rdi + 0x118ull);
+    if (pck_arr) {
+        for (uint32_t i = 0; i < pck_total && i < 256u; ++i) {
+            if (l32(pck_arr + (uint64_t)i * 0x18ull + 8ull) != 0xFFFFFFFFu) ++pck_ok;
+        }
     }
     c.rbx = saved_rbx;
     if (l8(c.rdi + 0x30ull) == 0u) {
@@ -19661,19 +19701,24 @@ static void override_014EFAA0(CPUContext& c) {
         c.rdx = kImageBase + 0x035EB610ull; // L"Init.bnk"
         push64(c, 0x014EFAEBull);
         ac_dispatch(c, 0x014F0800ull);
-        if ((uint8_t)c.rax == 0u) {
+        const uint8_t init_ok = (uint8_t)c.rax;
+        if (init_ok == 0u) {
             c.rcx = c.rdi;
             push64(c, 0x014EFB10ull);
             ac_dispatch(c, 0x014FA680ull);
             s8(kImageBase + 0x04279980ull, 0u);
             s8(kImageBase + 0x04278FF0ull, 0u);
             __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                                "[STUB:headless-audio] Init.bnk missing -> [0x04278FF0]=0");
+                                "[STUB:headless-audio] Init.bnk missing (pck_mounted=%u/%u) -> [0x04278FF0]=0",
+                                pck_ok, pck_total);
             c.rsp += 0x20ull;
             c.rdi = pop64(c);
             c.rsp += 8ull;
             return;
         }
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "audio-p120: [REAL] Init.bnk loaded! pck_mounted=%u/%u flag_4278FF0=%u",
+                            pck_ok, pck_total, (unsigned)l8(kImageBase + 0x04278FF0ull));
         s8(c.rdi + 0x30ull, 1u);
     }
     c.rcx = c.rdi;
