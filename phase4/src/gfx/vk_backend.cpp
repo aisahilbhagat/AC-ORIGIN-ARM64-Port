@@ -114,6 +114,8 @@ uint64_t g_swapchain_obj = 0;
 uint64_t g_dxgi_device_obj = 0;
 uint32_t g_max_frame_latency = 3;
 int32_t  g_gpu_thread_priority = 0;
+uint64_t g_shader_fallback_total = 0;
+uint64_t g_shader_fallback_last_present_logged = 0;
 constexpr uint32_t kDxgiErrorNotFound = 0x887A0002u;
 extern uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots];
 extern uint64_t adapter_vtbl[kAdapterSlots];
@@ -1332,6 +1334,12 @@ HRESULT tramp_present(ac::CPUContext& c) {
     static uint64_t frame = 0;
     if (frame == 0 || (frame % 60) == 0) {
         VKLOG("Present(frame=%llu) [REAL swapchain]", (unsigned long long)frame);
+        std::lock_guard<std::recursive_mutex> lk(g_mtx);
+        if (g_shader_fallback_total != g_shader_fallback_last_present_logged) {
+            g_shader_fallback_last_present_logged = g_shader_fallback_total;
+            VKWARN("shader fallback summary @Present(frame=%llu): %llu unique shaders using builtin fallback",
+                   (unsigned long long)frame, (unsigned long long)g_shader_fallback_total);
+        }
     }
     ++frame;
     vk_backend_present();
@@ -1768,6 +1776,10 @@ void vk_backend_init(ANativeWindow* window, int profile) {
 
 void vk_backend_shutdown() {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    if (g_shader_fallback_total > 0) {
+        VKWARN("shader fallback summary @shutdown: %llu unique shaders using builtin fallback",
+               (unsigned long long)g_shader_fallback_total);
+    }
     destroy_state();
 }
 
@@ -1834,8 +1846,14 @@ VkShaderModule vk_get_shader_module(uint64_t dxbc_hash, uint32_t stage) {
     std::vector<uint32_t> spirv;
     if (!load_spirv_from_pack(dxbc_hash, stage, spirv)) {
         spirv = builtin_spirv(stage);
-        VKWARN("shader %016llx not in shaders.pack; using builtin fallback",
-               (unsigned long long)dxbc_hash);
+        const uint64_t n = ++g_shader_fallback_total;
+        if (n <= 5) {
+            VKWARN("shader %016llx not in shaders.pack; using builtin fallback (sample %llu/5)",
+                   (unsigned long long)dxbc_hash, (unsigned long long)n);
+        } else if ((n % 1000) == 0) {
+            VKWARN("shader fallback summary: %llu unique shaders using builtin fallback",
+                   (unsigned long long)n);
+        }
     }
     VkShaderModule m = create_module(spirv.data(), spirv.size());
     if (m != VK_NULL_HANDLE) g->shader_modules[dxbc_hash] = m;

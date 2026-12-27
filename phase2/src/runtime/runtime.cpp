@@ -19052,6 +19052,76 @@ static void override_00DB0655(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift103: 68 strictly proven pure-epilogue overrides from quarantine.json (verified vs E:\ACOrigins.exe + UNW_FLAG_CHAININFO).
+static void override_006B167D(CPUContext& c) { c.rbx = l64(c.rsp + 0x48ull); c.rsi = l64(c.rsp + 0x50ull); c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_006C6E2C(CPUContext& c) { c.rsp += 0x20ull; c.r15 = pop64(c); c.r14 = pop64(c); c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_006C8637(CPUContext& c) { c.rbx = l64(c.rsp + 0x68ull); c.rsi = l64(c.rsp + 0x70ull); c.rsp += 0x50ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_00740C00(CPUContext& c) { c.rsp += 0x50ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_0078156E(CPUContext& c) { c.rsp += 0x28ull; c.rdi = pop64(c); c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_0078C8F4(CPUContext& c) { c.rsp += 0x130ull; c.r14 = pop64(c); c.rdi = pop64(c); c.rsi = pop64(c); c.rbx = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_007ACA29(CPUContext& c) { c.rsp += 0x68ull; c.r14 = pop64(c); c.r13 = pop64(c); c.rdi = pop64(c); c.rbx = pop64(c); c.rsp += 8ull; }
+static void override_007D565E(CPUContext& c) { c.rsp += 0x268ull; c.r15 = pop64(c); c.r14 = pop64(c); c.r12 = pop64(c); c.rdi = pop64(c); c.rbx = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_007D6120(CPUContext& c) { c.rsp += 0x20ull; c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_00A4B280(CPUContext& c) { c.rbx = l64(c.rsp + 0x38ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_00A4C82F(CPUContext& c) { c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_00B25C2D(CPUContext& c) { c.rsp += 0x288ull; c.r14 = pop64(c); c.r12 = pop64(c); c.rdi = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_00B88381(CPUContext& c) { c.rsp += 0x148ull; c.r12 = pop64(c); c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_00D962BF(CPUContext& c) { c.rsp += 0xD0ull; c.rsi = pop64(c); c.rbx = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_00D9FD73(CPUContext& c) { c.rsp += 0xB0ull; c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_00E98CDE(CPUContext& c) { c.rsp += 0x60ull; c.rsi = pop64(c); c.rbx = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_00EE47A1(CPUContext& c) { c.rsp += 0x28ull; c.rdi = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_011C2FE9(CPUContext& c) { c.rsp += 8ull; }
+static void override_0126D514(CPUContext& c) { c.rbx = l64(c.rsp + 0x40ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_015787E5(CPUContext& c) { c.rbx = l64(c.rsp + 0x38ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_01585D86(CPUContext& c) { c.rsp += 0x80ull; c.rbx = pop64(c); c.rsp += 8ull; }
+static void override_017CC7DE(CPUContext& c) { c.rbx = l64(c.rsp + 0x50ull); c.rsp += 0x30ull; c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_017F7BB8(CPUContext& c) { c.rsp += 0x20ull; c.rdi = pop64(c); c.rbp = pop64(c); c.rbx = pop64(c); c.rsp += 8ull; }
+static void override_019E2093(CPUContext& c) { c.rsp += 0x70ull; c.rbx = pop64(c); c.rsp += 8ull; }
+static void override_01A19D94(CPUContext& c) { c.rsp += 0x20ull; c.rdi = pop64(c); c.rsi = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_01BF7F82(CPUContext& c) { c.rsp += 8ull; }
+static void override_01C9991C(CPUContext& c) { c.rsp += 0x20ull; c.rbx = pop64(c); c.rsp += 8ull; }
+static void override_01D29F9D(CPUContext& c) { c.rbx = l64(c.rsp + 0x58ull); c.rbp = l64(c.rsp + 0x60ull); c.rsp += 0x30ull; c.r14 = pop64(c); c.rdi = pop64(c); c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_01F792B6(CPUContext& c) { c.rsp += 0x40ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_01FEE93B(CPUContext& c) { c.rbx = l64(c.rsp + 0x40ull); c.rbp = l64(c.rsp + 0x48ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_0209C419(CPUContext& c) { c.rbx = l64(c.rsp + 0x70ull); c.rdi = l64(c.rsp + 0x78ull); c.rsp += 0x50ull; c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_020A25C0(CPUContext& c) { c.rbx = l64(c.rsp + 0x40ull); c.rsp += 0x20ull; c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_02153059(CPUContext& c) { c.rsp += 0x28ull; c.rsp += 8ull; }
+static void override_0215E68C(CPUContext& c) { c.rbx = l64(c.rsp + 0xA8ull); c.rsp += 0x90ull; c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_023835B7(CPUContext& c) { c.rsp += 0x20ull; c.rbx = pop64(c); c.rsp += 8ull; }
+static void override_023A4BEE(CPUContext& c) { c.rsp += 0xA0ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_02580748(CPUContext& c) { c.rbx = l64(c.rsp + 0x38ull); c.rsp += 0x20ull; c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_026CC875(CPUContext& c) { c.rsi = l64(c.rsp + 0x270ull); c.rsp += 0x250ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_027DB2C9(CPUContext& c) { c.rsi = l64(c.rsp + 0x68ull); c.rdi = l64(c.rsp + 0x70ull); c.rsp += 0x50ull; c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_027FE5EC(CPUContext& c) { c.rsp += 0x98ull; c.rdi = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_0280D50D(CPUContext& c) { c.rbx = l64(c.rsp + 0x78ull); c.rsp += 0x50ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_028AB8F5(CPUContext& c) { c.rsp += 0x178ull; c.rbx = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_029E852D(CPUContext& c) { c.rbx = l64(c.rsp + 0x80ull); c.rsp += 0x70ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_02D6043B(CPUContext& c) { c.rsi = l64(c.rsp + 0x40ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_02D8666D(CPUContext& c) { c.rsp += 0x128ull; c.r14 = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_02DB7E7C(CPUContext& c) { c.rsp += 0x98ull; c.r15 = pop64(c); c.r14 = pop64(c); c.r13 = pop64(c); c.r12 = pop64(c); c.rsi = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_02E04357(CPUContext& c) { c.rsp += 0x58ull; c.r14 = pop64(c); c.rsi = pop64(c); c.rbx = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_02EEE1A5(CPUContext& c) { c.rsp += 0x88ull; c.rsp += 8ull; }
+static void override_02F2E269(CPUContext& c) { c.rsp += 0x868ull; c.r14 = pop64(c); c.r13 = pop64(c); c.r12 = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_02F9D2C0(CPUContext& c) { c.rsp += 0x40ull; c.r14 = pop64(c); c.rsp += 8ull; }
+static void override_02F9E426(CPUContext& c) { c.rsp += 0x20ull; c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_02FFEFD5(CPUContext& c) { c.rbx = l64(c.rsp + 0x38ull); c.rsi = l64(c.rsp + 0x40ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_02FFF14B(CPUContext& c) { c.rbx = l64(c.rsp + 0x38ull); c.rsi = l64(c.rsp + 0x40ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_0300DE29(CPUContext& c) { c.rsp += 0x20ull; c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_03051C11(CPUContext& c) { c.rbx = l64(c.rsp + 0x40ull); c.rsp += 0x20ull; c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_0306CEA9(CPUContext& c) { c.rbx = l64(c.rsp + 0x38ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_0306D0B5(CPUContext& c) { c.rbx = l64(c.rsp + 0x38ull); c.rsp += 0x20ull; c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_0306D175(CPUContext& c) { c.rsp += 0x8ull; c.rsp += 8ull; }
+static void override_030FB1AC(CPUContext& c) { c.rsp += 0x28ull; c.rsp += 8ull; }
+static void override_03306418(CPUContext& c) { c.rsi = l64(c.rsp + 0x700ull); c.rsp += 0x6D0ull; c.r14 = pop64(c); c.rdi = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_03307730(CPUContext& c) { c.rsi = l64(c.rsp + 0x740ull); c.rsp += 0x710ull; c.r14 = pop64(c); c.rdi = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_0330B531(CPUContext& c) { c.rsp += 0x250ull; c.r13 = pop64(c); c.rbx = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_033AF9F8(CPUContext& c) { c.rbp = l64(c.rsp + 0x50ull); c.rsi = l64(c.rsp + 0x58ull); c.rsp += 0x20ull; c.r14 = pop64(c); c.r12 = pop64(c); c.rdi = pop64(c); c.rsp += 8ull; }
+static void override_033C5854(CPUContext& c) { c.rsp += 0x20ull; c.r12 = pop64(c); c.rdi = pop64(c); c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_033C62C0(CPUContext& c) { c.rsp += 0xA0ull; c.r15 = pop64(c); c.r13 = pop64(c); c.r12 = pop64(c); c.rdi = pop64(c); c.rsi = pop64(c); c.rbx = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+static void override_033C79EA(CPUContext& c) { c.rbx = l64(c.rsp + 0x88ull); c.rsp += 0x40ull; c.r15 = pop64(c); c.r14 = pop64(c); c.r13 = pop64(c); c.rdi = pop64(c); c.rsi = pop64(c); c.rsp += 8ull; }
+static void override_033F5047(CPUContext& c) { c.rbp = l64(c.rsp + 0x48ull); c.rsi = l64(c.rsp + 0x50ull); c.rdi = l64(c.rsp + 0x58ull); c.rsp += 0x30ull; c.r14 = pop64(c); c.rsp += 8ull; }
+static void override_033F713B(CPUContext& c) { c.rbx = l64(c.rsp + 0x68ull); c.rsi = l64(c.rsp + 0x70ull); c.rsp += 0x30ull; c.r15 = pop64(c); c.r14 = pop64(c); c.r12 = pop64(c); c.rdi = pop64(c); c.rbp = pop64(c); c.rsp += 8ull; }
+
 // postlift99: full override for sub_00A13E10 (graphics quality setter, all 23 cases
 // + sub-switches t3/t10/t16 inside chained chunk 0x00A13FA7..0x00A149DC).
 static void override_00A13E10(CPUContext& c) {
@@ -20587,6 +20657,74 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0085AA90u, &override_0085AA90},
     {0x0085B4F9u, &override_0085B4F9},
     {0x0091A620u, &override_0091A620},
+    {0x006B167Du, &override_006B167D},
+    {0x006C6E2Cu, &override_006C6E2C},
+    {0x006C8637u, &override_006C8637},
+    {0x00740C00u, &override_00740C00},
+    {0x0078156Eu, &override_0078156E},
+    {0x0078C8F4u, &override_0078C8F4},
+    {0x007ACA29u, &override_007ACA29},
+    {0x007D565Eu, &override_007D565E},
+    {0x007D6120u, &override_007D6120},
+    {0x00A4B280u, &override_00A4B280},
+    {0x00A4C82Fu, &override_00A4C82F},
+    {0x00B25C2Du, &override_00B25C2D},
+    {0x00B88381u, &override_00B88381},
+    {0x00D962BFu, &override_00D962BF},
+    {0x00D9FD73u, &override_00D9FD73},
+    {0x00E98CDEu, &override_00E98CDE},
+    {0x00EE47A1u, &override_00EE47A1},
+    {0x011C2FE9u, &override_011C2FE9},
+    {0x0126D514u, &override_0126D514},
+    {0x015787E5u, &override_015787E5},
+    {0x01585D86u, &override_01585D86},
+    {0x017CC7DEu, &override_017CC7DE},
+    {0x017F7BB8u, &override_017F7BB8},
+    {0x019E2093u, &override_019E2093},
+    {0x01A19D94u, &override_01A19D94},
+    {0x01BF7F82u, &override_01BF7F82},
+    {0x01C9991Cu, &override_01C9991C},
+    {0x01D29F9Du, &override_01D29F9D},
+    {0x01F792B6u, &override_01F792B6},
+    {0x01FEE93Bu, &override_01FEE93B},
+    {0x0209C419u, &override_0209C419},
+    {0x020A25C0u, &override_020A25C0},
+    {0x02153059u, &override_02153059},
+    {0x0215E68Cu, &override_0215E68C},
+    {0x023835B7u, &override_023835B7},
+    {0x023A4BEEu, &override_023A4BEE},
+    {0x02580748u, &override_02580748},
+    {0x026CC875u, &override_026CC875},
+    {0x027DB2C9u, &override_027DB2C9},
+    {0x027FE5ECu, &override_027FE5EC},
+    {0x0280D50Du, &override_0280D50D},
+    {0x028AB8F5u, &override_028AB8F5},
+    {0x029E852Du, &override_029E852D},
+    {0x02D6043Bu, &override_02D6043B},
+    {0x02D8666Du, &override_02D8666D},
+    {0x02DB7E7Cu, &override_02DB7E7C},
+    {0x02E04357u, &override_02E04357},
+    {0x02EEE1A5u, &override_02EEE1A5},
+    {0x02F2E269u, &override_02F2E269},
+    {0x02F9D2C0u, &override_02F9D2C0},
+    {0x02F9E426u, &override_02F9E426},
+    {0x02FFEFD5u, &override_02FFEFD5},
+    {0x02FFF14Bu, &override_02FFF14B},
+    {0x0300DE29u, &override_0300DE29},
+    {0x03051C11u, &override_03051C11},
+    {0x0306CEA9u, &override_0306CEA9},
+    {0x0306D0B5u, &override_0306D0B5},
+    {0x0306D175u, &override_0306D175},
+    {0x030FB1ACu, &override_030FB1AC},
+    {0x03306418u, &override_03306418},
+    {0x03307730u, &override_03307730},
+    {0x0330B531u, &override_0330B531},
+    {0x033AF9F8u, &override_033AF9F8},
+    {0x033C5854u, &override_033C5854},
+    {0x033C62C0u, &override_033C62C0},
+    {0x033C79EAu, &override_033C79EA},
+    {0x033F5047u, &override_033F5047},
+    {0x033F713Bu, &override_033F713B},
     {0x00A13E10u, &override_00A13E10},
     {0x00A13FA7u, &override_00A13FA7},
     {0x00A1A283u, &override_00A1A283},
@@ -22994,6 +23132,74 @@ void sub_008572C5(CPUContext& c) { ac::override_008572C5(c); }
 void sub_008572ED(CPUContext& c) { ac::override_008572ED(c); }
 void sub_00857371(CPUContext& c) { ac::override_00857371(c); }
 void sub_0085B4F9(CPUContext& c) { ac::override_0085B4F9(c); }
+void sub_006B167D(CPUContext& c) { ac::override_006B167D(c); }
+void sub_006C6E2C(CPUContext& c) { ac::override_006C6E2C(c); }
+void sub_006C8637(CPUContext& c) { ac::override_006C8637(c); }
+void sub_00740C00(CPUContext& c) { ac::override_00740C00(c); }
+void sub_0078156E(CPUContext& c) { ac::override_0078156E(c); }
+void sub_0078C8F4(CPUContext& c) { ac::override_0078C8F4(c); }
+void sub_007ACA29(CPUContext& c) { ac::override_007ACA29(c); }
+void sub_007D565E(CPUContext& c) { ac::override_007D565E(c); }
+void sub_007D6120(CPUContext& c) { ac::override_007D6120(c); }
+void sub_00A4B280(CPUContext& c) { ac::override_00A4B280(c); }
+void sub_00A4C82F(CPUContext& c) { ac::override_00A4C82F(c); }
+void sub_00B25C2D(CPUContext& c) { ac::override_00B25C2D(c); }
+void sub_00B88381(CPUContext& c) { ac::override_00B88381(c); }
+void sub_00D962BF(CPUContext& c) { ac::override_00D962BF(c); }
+void sub_00D9FD73(CPUContext& c) { ac::override_00D9FD73(c); }
+void sub_00E98CDE(CPUContext& c) { ac::override_00E98CDE(c); }
+void sub_00EE47A1(CPUContext& c) { ac::override_00EE47A1(c); }
+void sub_011C2FE9(CPUContext& c) { ac::override_011C2FE9(c); }
+void sub_0126D514(CPUContext& c) { ac::override_0126D514(c); }
+void sub_015787E5(CPUContext& c) { ac::override_015787E5(c); }
+void sub_01585D86(CPUContext& c) { ac::override_01585D86(c); }
+void sub_017CC7DE(CPUContext& c) { ac::override_017CC7DE(c); }
+void sub_017F7BB8(CPUContext& c) { ac::override_017F7BB8(c); }
+void sub_019E2093(CPUContext& c) { ac::override_019E2093(c); }
+void sub_01A19D94(CPUContext& c) { ac::override_01A19D94(c); }
+void sub_01BF7F82(CPUContext& c) { ac::override_01BF7F82(c); }
+void sub_01C9991C(CPUContext& c) { ac::override_01C9991C(c); }
+void sub_01D29F9D(CPUContext& c) { ac::override_01D29F9D(c); }
+void sub_01F792B6(CPUContext& c) { ac::override_01F792B6(c); }
+void sub_01FEE93B(CPUContext& c) { ac::override_01FEE93B(c); }
+void sub_0209C419(CPUContext& c) { ac::override_0209C419(c); }
+void sub_020A25C0(CPUContext& c) { ac::override_020A25C0(c); }
+void sub_02153059(CPUContext& c) { ac::override_02153059(c); }
+void sub_0215E68C(CPUContext& c) { ac::override_0215E68C(c); }
+void sub_023835B7(CPUContext& c) { ac::override_023835B7(c); }
+void sub_023A4BEE(CPUContext& c) { ac::override_023A4BEE(c); }
+void sub_02580748(CPUContext& c) { ac::override_02580748(c); }
+void sub_026CC875(CPUContext& c) { ac::override_026CC875(c); }
+void sub_027DB2C9(CPUContext& c) { ac::override_027DB2C9(c); }
+void sub_027FE5EC(CPUContext& c) { ac::override_027FE5EC(c); }
+void sub_0280D50D(CPUContext& c) { ac::override_0280D50D(c); }
+void sub_028AB8F5(CPUContext& c) { ac::override_028AB8F5(c); }
+void sub_029E852D(CPUContext& c) { ac::override_029E852D(c); }
+void sub_02D6043B(CPUContext& c) { ac::override_02D6043B(c); }
+void sub_02D8666D(CPUContext& c) { ac::override_02D8666D(c); }
+void sub_02DB7E7C(CPUContext& c) { ac::override_02DB7E7C(c); }
+void sub_02E04357(CPUContext& c) { ac::override_02E04357(c); }
+void sub_02EEE1A5(CPUContext& c) { ac::override_02EEE1A5(c); }
+void sub_02F2E269(CPUContext& c) { ac::override_02F2E269(c); }
+void sub_02F9D2C0(CPUContext& c) { ac::override_02F9D2C0(c); }
+void sub_02F9E426(CPUContext& c) { ac::override_02F9E426(c); }
+void sub_02FFEFD5(CPUContext& c) { ac::override_02FFEFD5(c); }
+void sub_02FFF14B(CPUContext& c) { ac::override_02FFF14B(c); }
+void sub_0300DE29(CPUContext& c) { ac::override_0300DE29(c); }
+void sub_03051C11(CPUContext& c) { ac::override_03051C11(c); }
+void sub_0306CEA9(CPUContext& c) { ac::override_0306CEA9(c); }
+void sub_0306D0B5(CPUContext& c) { ac::override_0306D0B5(c); }
+void sub_0306D175(CPUContext& c) { ac::override_0306D175(c); }
+void sub_030FB1AC(CPUContext& c) { ac::override_030FB1AC(c); }
+void sub_03306418(CPUContext& c) { ac::override_03306418(c); }
+void sub_03307730(CPUContext& c) { ac::override_03307730(c); }
+void sub_0330B531(CPUContext& c) { ac::override_0330B531(c); }
+void sub_033AF9F8(CPUContext& c) { ac::override_033AF9F8(c); }
+void sub_033C5854(CPUContext& c) { ac::override_033C5854(c); }
+void sub_033C62C0(CPUContext& c) { ac::override_033C62C0(c); }
+void sub_033C79EA(CPUContext& c) { ac::override_033C79EA(c); }
+void sub_033F5047(CPUContext& c) { ac::override_033F5047(c); }
+void sub_033F713B(CPUContext& c) { ac::override_033F713B(c); }
 void sub_00A13E10(CPUContext& c) { ac::override_00A13E10(c); }
 void sub_00A13FA7(CPUContext& c) { ac::override_00A13FA7(c); }
 void sub_00A1A283(CPUContext& c) { ac::override_00A1A283(c); }
