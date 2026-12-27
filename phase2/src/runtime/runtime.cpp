@@ -18810,7 +18810,51 @@ static void override_00637510(CPUContext& c) {
     }
 }
 
+static void hk_finish_array_helper(CPUContext& c, uint64_t stride,
+                                   uint64_t callee, uint64_t ret_rva) {
+    const int32_t count = (int32_t)(c.r8 & 0xFFFFFFFFull);
+    if (count <= 0) {
+        c.rsp += 8ull;
+        return;
+    }
+    const uint64_t sv_rbx = c.rbx, sv_rsi = c.rsi, sv_rdi = c.rdi;
+    const uint64_t orig_rsp = c.rsp;
+    uint64_t ptr = c.rcx;
+    const uint8_t flag =
+        *reinterpret_cast<const uint8_t*>(xlate(orig_rsp + 0x18ull));
+    c.rsp -= 0x28ull;
+    for (int32_t i = 0; i < count; ++i) {
+        if (ptr != 0ull) {
+            c.rcx = ptr;
+            c.rdx = flag;
+            push64(c, ret_rva);
+            ac_dispatch(c, callee);
+        }
+        ptr += stride;
+    }
+    c.rsp += 0x28ull;
+    c.rbx = sv_rbx;
+    c.rsi = sv_rsi;
+    c.rdi = sv_rdi;
+    c.rsp += 8ull;
+}
+
+// postlift72: shrink-wrapped NO_PDATA prefixes (test r8d, r8d; jle ret) sitting
+// 5 bytes before their chained .pdata entries (0x02F50895, 0x02D715F5, 0x02F31F05).
+static void override_02F50890(CPUContext& c) {
+    hk_finish_array_helper(c, 0x70ull, 0x02F493A0ull, 0x02F508BFull);
+}
+static void override_02D715F0(CPUContext& c) {
+    hk_finish_array_helper(c, 0x28ull, 0x02D685A0ull, 0x02D7161Full);
+}
+static void override_02F31F00(CPUContext& c) {
+    hk_finish_array_helper(c, 0x80ull, 0x02F32320ull, 0x02F31F2Full);
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x02D715F0u, &override_02D715F0},
+    {0x02F31F00u, &override_02F31F00},
+    {0x02F50890u, &override_02F50890},
     {0x00637510u, &override_00637510},
     {0x00637670u, &override_00637670},
     {0x006397B0u, &override_006397B0},
