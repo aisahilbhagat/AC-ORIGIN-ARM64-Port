@@ -19052,6 +19052,22 @@ static void override_00DB0655(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift93: NO_PDATA leaf PE 0x0091A620..0x0091A69E (bitwise NOT over [rcx+8], len [rcx+0x10]).
+static void override_0091A620(CPUContext& c) {
+    const uint64_t base = l64(c.rcx + 8ull);
+    const uint32_t len = l32(c.rcx + 0x10ull);
+    const uint64_t end = base + (uint64_t)len;
+    const uint64_t n = (base <= end) ? (end - base) : 0ull;
+    if (n != 0ull) {
+        uint8_t* p = reinterpret_cast<uint8_t*>(xlate(base));
+        for (uint64_t i = 0; i < n; ++i) p[i] = (uint8_t)~p[i];
+    }
+    c.rax = base + n;
+    c.r8 = n;
+    c.r9 = n;
+    c.rsp += 8ull;
+}
+
 // postlift90: remaining mid-chunk switch cases of jump table 0x00DB0664 (parent 0x00DB0542..0x00DB0660).
 static void override_00DB0542(CPUContext& c) {
     if (l64(c.rbx + 8ull) != 0ull) {
@@ -20299,6 +20315,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x009F5660u, &override_009F5660},
     {0x009F5A00u, &override_009F5A00},
     {0x0159CD10u, &override_0159CD10},
+    {0x0091A620u, &override_0091A620},
     {0x00DB0542u, &override_00DB0542},
     {0x00DB0570u, &override_00DB0570},
     {0x00DB05A9u, &override_00DB05A9},
