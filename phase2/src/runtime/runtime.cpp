@@ -22011,6 +22011,44 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
+        // SSE/SSE2 float<->double conversions (0F 5A): cvtss2sd, cvtsd2ss, cvtpd2ps, cvtps2pd
+        if (op2 == 0x5A) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                if (pf3) {
+                    uint32_t u = m.is_reg ? c.xmm[m.rm].u32[0] : l32(resolve_ea(m, i, total));
+                    float f; std::memcpy(&f, &u, 4);
+                    double d = (double)f;
+                    std::memcpy(&c.xmm[m.reg].u64[0], &d, 8);
+                } else if (pf2) {
+                    uint64_t u = m.is_reg ? c.xmm[m.rm].u64[0] : l64(resolve_ea(m, i, total));
+                    double d; std::memcpy(&d, &u, 8);
+                    float f = (float)d;
+                    std::memcpy(&c.xmm[m.reg].u32[0], &f, 4);
+                } else if (p66) {
+                    AcXMM src{};
+                    if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                    double d0, d1;
+                    std::memcpy(&d0, &src.u64[0], 8);
+                    std::memcpy(&d1, &src.u64[1], 8);
+                    float f0 = (float)d0, f1 = (float)d1;
+                    std::memcpy(&c.xmm[m.reg].u32[0], &f0, 4);
+                    std::memcpy(&c.xmm[m.reg].u32[1], &f1, 4);
+                    c.xmm[m.reg].u64[1] = 0;
+                } else {
+                    uint64_t raw = m.is_reg ? c.xmm[m.rm].u64[0] : l64(resolve_ea(m, i, total));
+                    float f0, f1;
+                    std::memcpy(&f0, &raw, 4);
+                    std::memcpy(&f1, reinterpret_cast<const uint8_t*>(&raw) + 4, 4);
+                    double d0 = (double)f0, d1 = (double)f1;
+                    std::memcpy(&c.xmm[m.reg].u64[0], &d0, 8);
+                    std::memcpy(&c.xmm[m.reg].u64[1], &d1, 8);
+                }
+            }
+            return fin(total, 0);
+        }
         if ((pf3 || pf2) && (op2 == 0x58 || op2 == 0x59 || op2 == 0x5C || op2 == 0x5D || op2 == 0x5E || op2 == 0x5F)) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
