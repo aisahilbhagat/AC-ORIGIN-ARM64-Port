@@ -18858,17 +18858,31 @@ static uint64_t resolve_0065A550_ptr(uint64_t rdi) {
     return ((l8(rdi + 0xAull) & 0x10u) != 0u) ? rdi : l64(rdi);
 }
 
-static void epilogue_0065A9F8(CPUContext& c) {
-    c.r14 = l64(c.rsp + 0xD8ull);
-    c.rbx = l64(c.rsp + 0x108ull);
-    c.r15 = l64(c.rsp + 0xD0ull);
-    c.rsi = l64(c.rsp + 0x110ull);
+static void tail_0065AA18(CPUContext& c) {
     c.rax = (c.rax & ~0xFFull) | 1ull;
     c.rsp += 0xE0ull;
     c.r12 = pop64(c);
     c.rdi = pop64(c);
     c.rbp = pop64(c);
     c.rsp += 8ull;
+}
+
+static void epilogue_0065A9F8(CPUContext& c) {
+    c.r14 = l64(c.rsp + 0xD8ull);
+    c.rbx = l64(c.rsp + 0x108ull);
+    c.r15 = l64(c.rsp + 0xD0ull);
+    c.rsi = l64(c.rsp + 0x110ull);
+    tail_0065AA18(c);
+}
+
+// postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
+// and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+static void override_0065AA10(CPUContext& c) {
+    c.rsi = l64(c.rsp + 0x110ull);
+    tail_0065AA18(c);
+}
+static void override_0065AA18(CPUContext& c) {
+    tail_0065AA18(c);
 }
 
 static void exec_0065A550_case(CPUContext& c, int which) {
@@ -19041,6 +19055,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0065A9C0u, &override_0065A9C0},
     {0x0065A9DBu, &override_0065A9DB},
     {0x0065A9F8u, &override_0065A9F8},
+    {0x0065AA10u, &override_0065AA10},
+    {0x0065AA18u, &override_0065AA18},
     {0x02D715F0u, &override_02D715F0},
     {0x02F31F00u, &override_02F31F00},
     {0x02F50890u, &override_02F50890},
@@ -21901,3 +21917,5 @@ void sub_009B8250(CPUContext& c) { ac::override_009B8250(c); }
 void sub_009C3BE0(CPUContext& c) { ac::override_009C3BE0(c); }
 void sub_00B75F30(CPUContext& c) { ac::override_00B75F30(c); }
 void sub_0327E710(CPUContext& c) { ac::override_0327E710(c); }
+void sub_0065AA10(CPUContext& c) { ac::override_0065AA10(c); }
+void sub_0065AA18(CPUContext& c) { ac::override_0065AA18(c); }
