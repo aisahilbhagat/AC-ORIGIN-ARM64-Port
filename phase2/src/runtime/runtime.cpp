@@ -18920,6 +18920,23 @@ static void epilogue_0065A9F8(CPUContext& c) {
 
 // postlift74: quarantined tail epilogue 0x0065AA18 (+ embedded switch table 0x0065AA28)
 // and sibling 0x0065AA10 (restores rsi only before falling through to 0x0065AA18).
+// postlift77: quarantined epilogues PE 0x00663739 (tail of 0x00663280) and
+// PE 0x00660A0B (both immediately precede embedded switch tables).
+static void override_00663739(CPUContext& c) {
+    c.rsp += 0x50ull;
+    c.rsi = pop64(c);
+    c.rbx = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
+static void override_00660A0B(CPUContext& c) {
+    c.rdi = l64(c.rsp + 0x140ull);
+    c.rsp += 0x120ull;
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift76: quarantined Variant::Convert PE 0x00663AF0..0x00664298
 // (embedded jump table 0x00664210 + byte map 0x00664254).
 static uint64_t variant_meta_key_663af0(uint64_t q) {
@@ -19454,6 +19471,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0065A9F8u, &override_0065A9F8},
     {0x0065AA10u, &override_0065AA10},
     {0x0065AA18u, &override_0065AA18},
+    {0x00660A0Bu, &override_00660A0B},
+    {0x00663739u, &override_00663739},
     {0x00663AF0u, &override_00663AF0},
     {0x0066CCF0u, &override_0066CCF0},
     {0x02D715F0u, &override_02D715F0},
@@ -22318,5 +22337,7 @@ void sub_00B75F30(CPUContext& c) { ac::override_00B75F30(c); }
 void sub_0327E710(CPUContext& c) { ac::override_0327E710(c); }
 void sub_0065AA10(CPUContext& c) { ac::override_0065AA10(c); }
 void sub_0065AA18(CPUContext& c) { ac::override_0065AA18(c); }
+void sub_00660A0B(CPUContext& c) { ac::override_00660A0B(c); }
+void sub_00663739(CPUContext& c) { ac::override_00663739(c); }
 void sub_00663AF0(CPUContext& c) { ac::override_00663AF0(c); }
 void sub_0066CCF0(CPUContext& c) { ac::override_0066CCF0(c); }
