@@ -444,7 +444,7 @@ static uint64_t find_first(uint64_t pattern, uint64_t data, bool wide, bool ex) 
     }
     const char* root_c = asset_root();
     std::string root = (root_c && *root_c) ? std::string(root_c) : std::string();
-    if (!root.empty() && !dir.empty() && dir[0] != '/' && dir.find(':') == std::string::npos) {
+    if (!root.empty() && !dir.empty()) {
         if (dir == ".") {
             std::string lo = pat;
             for (char& ch : lo) ch = (char)std::tolower((unsigned char)ch);
@@ -452,8 +452,13 @@ static uint64_t find_first(uint64_t pattern, uint64_t data, bool wide, bool ex) 
             else if (lo.size() >= 4 && (lo.substr(lo.size() - 4) == ".bik" || lo.substr(lo.size() - 4) == ".bk2" || lo.substr(lo.size() - 4) == ".mp4")) dir = root + "videos";
             else dir = root;
         } else {
-            if (dir.rfind("./", 0) == 0) dir = dir.substr(2);
-            dir = root + dir;
+            std::string resolved = resolve_asset_path(dir);
+            if (resolved != dir) {
+                dir = resolved;
+            } else if (dir[0] != '/' && dir.find(':') == std::string::npos) {
+                if (dir.rfind("./", 0) == 0) dir = dir.substr(2);
+                dir = root + dir;
+            }
         }
     }
     DIR* d = opendir(dir.c_str());
