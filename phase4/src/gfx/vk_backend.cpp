@@ -784,8 +784,8 @@ void reflect_spirv(const uint32_t* w, size_t n, uint32_t stage, ShaderReflection
             if (dec == 34 && wc >= 4) d.set = (int32_t)w[i + 3];
             else if (dec == 33 && wc >= 4) d.binding = (int32_t)w[i + 3];
             else if (dec == 30 && wc >= 4) d.location = (int32_t)w[i + 3];
-            else if (dec == 3) d.is_block = true;
-            else if (dec == 2) d.is_buf_block = true;
+            else if (dec == 2) d.is_block = true;     // SPIR-V Decoration::Block (UBO)
+            else if (dec == 3) d.is_buf_block = true; // SPIR-V Decoration::BufferBlock (SSBO)
             else if (dec == 11) d.is_builtin = true;
         } else if (op == 21 && wc >= 4) { // OpTypeInt
             types[w[i + 1]] = {op, 0, w[i + 3], w[i + 2], 0};
@@ -1971,7 +1971,7 @@ void parse_dxbc_isgn(const uint8_t* p, uint64_t n, std::vector<InputElementMeta>
             uint32_t name_off = 0, sem_idx = 0, reg = 0;
             std::memcpy(&name_off, p + eo + 0, 4);
             std::memcpy(&sem_idx, p + eo + 4, 4);
-            std::memcpy(&reg, p + eo + 12, 4);
+            std::memcpy(&reg, p + eo + 16, 4);
             if (data_base + name_off >= n) continue;
             const char* sname = reinterpret_cast<const char*>(p + data_base + name_off);
             for (auto& el : elems) {
@@ -2016,6 +2016,19 @@ HRESULT tramp_create_input_layout(ac::CPUContext& c) {
         const uint64_t bc_n = host_arg(c, 4);
         const auto* bc = c.r9 ? reinterpret_cast<const uint8_t*>(xlate(c.r9)) : nullptr;
         parse_dxbc_isgn(bc, bc_n, ilm.elements);
+        static uint32_t s_il_logs = 0;
+        if (s_il_logs < 4u) {
+            s_il_logs++;
+            std::string desc;
+            for (const auto& el : ilm.elements) {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), " [%s%u fmt=%u sl=%u off=0x%x loc=%d]",
+                              el.semantic_name.c_str(), el.semantic_index, el.dxgi_format,
+                              el.input_slot, el.aligned_byte_offset, el.location);
+                desc += buf;
+            }
+            VKLOG("CreateInputLayout #%u (n=%zu):%s", s_il_logs, ilm.elements.size(), desc.c_str());
+        }
         g->input_layouts[h] = std::move(ilm);
     }
     *pp = h;
