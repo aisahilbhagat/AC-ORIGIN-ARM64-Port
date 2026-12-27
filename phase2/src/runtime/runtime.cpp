@@ -18123,7 +18123,43 @@ static void override_00B75F30(CPUContext& c) {
     c.rsp = orig_rsp + 8ull;
 }
 
+// postlift55: faithful override of PE 0x009C3BE0..0x009C3C26 with capped diagnostic
+// checking [rcx+0x60]/[rcx+0x78] vs sentinel 0x047B05A0 on Default Diffuse Texture.
+static void override_009C3BE0(CPUContext& c) {
+    const uint64_t rcx = c.rcx;
+    const uint64_t sentinel = 0x047B05A0ull;
+    uint32_t cc = l32(rcx + 0xCCull);
+    const uint64_t s0 = l64(rcx + 0x60ull);
+    const uint64_t s1 = l64(rcx + 0x78ull);
+    if (cc == 0x7Fu) {
+        uint32_t r8d = 1u;
+        uint64_t rdx = rcx + 0x78ull;
+        bool hit = false;
+        for (int i = 1; i >= 0; --i) {
+            if (l64(rdx) != sentinel) { hit = true; break; }
+            r8d -= 1u;
+            rdx -= 0x18ull;
+        }
+        if (!hit) r8d = 0x7Fu;
+        cc = r8d;
+        s32(rcx + 0xCCull, cc);
+    }
+    static std::atomic<uint32_t> s_9c3_n{0};
+    const uint32_t n = s_9c3_n.fetch_add(1, std::memory_order_relaxed);
+    if (n < 12u || cc != 0x7Fu) {
+        static std::atomic<uint32_t> s_9c3_bad{0};
+        if (n < 12u || s_9c3_bad.fetch_add(1, std::memory_order_relaxed) < 8u) {
+            log_info("9c3be0", ((uint64_t)n << 32) | cc, rcx);
+            log_info("9c3be0-s", s0, s1);
+            log_info("9c3be0-k", l64(rcx + 0x90ull), l32(rcx + 0x48ull));
+        }
+    }
+    c.rax = (cc != 0x7Fu) ? 1ull : 0ull;
+    c.rsp += 8ull;
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x009C3BE0u, &override_009C3BE0},
     {0x00B75F30u, &override_00B75F30},
     {0x0000B2D0u, &override_0000B2D0},
     {0x0000B330u, &override_0000B330},
@@ -20713,5 +20749,6 @@ void sub_03255940(CPUContext& c) { ac::override_03255940(c); }
 void sub_0325B0C0(CPUContext& c) { ac::override_0325B0C0(c); }
 void sub_0325F350(CPUContext& c) { ac::override_0325F350(c); }
 void sub_03267000(CPUContext& c) { ac::override_03267000(c); }
+void sub_009C3BE0(CPUContext& c) { ac::override_009C3BE0(c); }
 void sub_00B75F30(CPUContext& c) { ac::override_00B75F30(c); }
 void sub_0327E710(CPUContext& c) { ac::override_0327E710(c); }
