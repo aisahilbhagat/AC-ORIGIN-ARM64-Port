@@ -203,25 +203,64 @@ VkFormat astc_vk_format(int block) {
 
 VkFormat dxgi_to_vk(uint32_t fmt, int astc_block) {
     switch (fmt) {
-        case 28: return VK_FORMAT_R8G8B8A8_UNORM;
+        case 27: case 28: case 30: return VK_FORMAT_R8G8B8A8_UNORM;
         case 29: return VK_FORMAT_R8G8B8A8_SRGB;
-        case 87: return VK_FORMAT_B8G8R8A8_UNORM;
-        case 88: return VK_FORMAT_B8G8R8A8_SRGB;
-        case 10: return VK_FORMAT_R16G16B16A16_SFLOAT;
+        case 87: case 90: case 92: return VK_FORMAT_B8G8R8A8_UNORM;
+        case 88: case 91: case 93: return VK_FORMAT_B8G8R8A8_SRGB;
+        case 9: case 10: return VK_FORMAT_R16G16B16A16_SFLOAT;
         case 11: return VK_FORMAT_R16G16B16A16_UNORM;
-        case 2:  return VK_FORMAT_R32G32B32A32_SFLOAT;
-        case 41: return VK_FORMAT_R32_SFLOAT;
-        case 54: return VK_FORMAT_R16_SFLOAT;
-        case 61: return VK_FORMAT_R8_UNORM;
+        case 15: case 16: return VK_FORMAT_R32G32_SFLOAT;
+        case 1: case 2:  return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case 33: case 34: return VK_FORMAT_R16G16_SFLOAT;
+        case 35: return VK_FORMAT_R16G16_UNORM;
+        case 39: case 41: return VK_FORMAT_R32_SFLOAT;
+        case 42: return VK_FORMAT_R32_UINT;
+        case 48: case 49: return VK_FORMAT_R8G8_UNORM;
+        case 50: return VK_FORMAT_R8G8_UINT;
+        case 53: case 54: return VK_FORMAT_R16_SFLOAT;
+        case 56: return VK_FORMAT_R16_UNORM;
+        case 57: return VK_FORMAT_R16_UINT;
+        case 60: case 61: case 65: return VK_FORMAT_R8_UNORM;
+        case 62: return VK_FORMAT_R8_UINT;
         case 40: return VK_FORMAT_D32_SFLOAT;
         case 45: return VK_FORMAT_D24_UNORM_S8_UINT;
-        case 71: case 72: case 74: case 75: case 77: case 78:
-        case 80: case 81: case 83: case 84: case 95: case 96:
-        case 98:
+        case 55: return VK_FORMAT_D16_UNORM;
+        case 70: case 71: case 72: case 73: case 74: case 75: case 76: case 77: case 78:
+        case 79: case 80: case 81: case 82: case 83: case 84: case 94: case 95: case 96:
+        case 97: case 98: case 99:
             return astc_vk_format(astc_block); // transcoded BCn payload
         default:
             return VK_FORMAT_R8G8B8A8_UNORM;
     }
+}
+
+uint32_t dxgi_uncompressed_bpp(uint32_t fmt) {
+    switch (fmt) {
+        case 60: case 61: case 62: case 63: case 64: case 65:
+            return 1u;
+        case 48: case 49: case 50: case 51: case 52:
+        case 53: case 54: case 55: case 56: case 57: case 58: case 59:
+        case 85: case 86:
+            return 2u;
+        case 24: case 25: case 26:
+        case 27: case 28: case 29: case 30: case 31: case 32:
+        case 33: case 34: case 35: case 36: case 37: case 38:
+        case 39: case 40: case 41: case 42: case 43:
+        case 44: case 45: case 46: case 47:
+        case 87: case 88: case 90: case 91: case 92: case 93:
+            return 4u;
+        case 9: case 10: case 11: case 12: case 13: case 14:
+        case 15: case 16: case 17: case 18:
+            return 8u;
+        case 1: case 2: case 3: case 4:
+            return 16u;
+        default:
+            return 0u;
+    }
+}
+
+bool dxgi_is_bcn(uint32_t fmt) {
+    return (fmt >= 70u && fmt <= 84u) || (fmt >= 94u && fmt <= 99u);
 }
 
 uint64_t astc_payload_size(uint32_t w, uint32_t h, int block) {
@@ -837,21 +876,33 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     }
     vkBindImageMemory(g->device, tm.image, tm.memory, 0);
 
-    // Upload retained base mip from first D3D11_SUBRESOURCE_DATA (pSysMem at +0)
-    const void* src = initial_ptr ? *reinterpret_cast<const void* const*>(initial_ptr) : nullptr;
-    const uint64_t bytes = (tm.vk_format >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK &&
-                            tm.vk_format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK)
-        ? astc_payload_size(w, h, g->tier.astc_block)
-        : (uint64_t)w * h * 4ull;
-    tm.bytes = bytes;
-    if (src && bytes <= (512ull << 20)) {
+    // Upload retained base mip from first D3D11_SUBRESOURCE_DATA (pSysMem at +0, SysMemPitch at +8).
+    // Raw PC BCn bytes do not match ASTC yet; skip staging copy cleanly for BCn/unknown formats.
+    const uint64_t raw_src = initial_ptr ? *reinterpret_cast<const uint64_t*>(initial_ptr) : 0ull;
+    const uint32_t src_pitch = initial_ptr ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(initial_ptr) + 8) : 0u;
+    const void* src = raw_src ? reinterpret_cast<const void*>(xlate(raw_src)) : nullptr;
+    const uint32_t bpp = dxgi_uncompressed_bpp(fmt);
+    const uint64_t row_bytes = (uint64_t)w * bpp;
+    const uint64_t bytes = row_bytes * (uint64_t)h;
+    const bool is_bcn = dxgi_is_bcn(fmt);
+    static uint32_t s_tex_logs = 0;
+    if (s_tex_logs < 16u) {
+        s_tex_logs++;
+        VKLOG("CreateTexture2D #%u: %ux%u mips=%u dxgi=%u vk=%d init=%d pitch=%u bpp=%u %s",
+              s_tex_logs, w, h, mips, fmt, (int)tm.vk_format, src ? 1 : 0, src_pitch, bpp,
+              is_bcn ? "[STUB:raw-BCn-skip]" : (bpp ? "[REAL]" : "[STUB:fmt-skip]"));
+    }
+    tm.bytes = is_bcn ? astc_payload_size(w, h, g->tier.astc_block) : bytes;
+    const bool can_upload = src && bpp != 0u && !is_bcn && bytes > 0u && bytes <= (512ull << 20) &&
+                            (src_pitch == 0u || src_pitch >= row_bytes);
+    if (can_upload) {
         VkBufferCreateInfo bci{};
         bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bci.size = bytes;
         bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         VkBuffer staging = VK_NULL_HANDLE;
         VkDeviceMemory smem = VK_NULL_HANDLE;
-        if (ok(vkCreateBuffer(g->device, &bci, nullptr, &staging), "staging buffer(srgb)")) {
+        if (ok(vkCreateBuffer(g->device, &bci, nullptr, &staging), "staging buffer(tex2d)")) {
             VkMemoryRequirements sreq{};
             vkGetBufferMemoryRequirements(g->device, staging, &sreq);
             VkMemoryAllocateInfo smai{};
@@ -861,12 +912,20 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             if (smai.memoryTypeIndex != UINT32_MAX &&
-                ok(vkAllocateMemory(g->device, &smai, nullptr, &smem), "staging memory")) {
+                ok(vkAllocateMemory(g->device, &smai, nullptr, &smem), "staging memory") &&
+                ok(vkBindBufferMemory(g->device, staging, smem, 0), "staging bind")) {
                 void* mapped = nullptr;
                 if (ok(vkMapMemory(g->device, smem, 0, VK_WHOLE_SIZE, 0, &mapped), "staging map")) {
-                    std::memcpy(mapped, src, (size_t)bytes);
+                    if (src_pitch == 0u || src_pitch == row_bytes) {
+                        std::memcpy(mapped, src, (size_t)bytes);
+                    } else {
+                        const auto* srow = static_cast<const uint8_t*>(src);
+                        auto* drow = static_cast<uint8_t*>(mapped);
+                        for (uint32_t y = 0; y < h; ++y) {
+                            std::memcpy(drow + (size_t)y * row_bytes, srow + (size_t)y * src_pitch, (size_t)row_bytes);
+                        }
+                    }
                     vkUnmapMemory(g->device, smem);
-                    vkBindBufferMemory(g->device, staging, smem, 0);
                     one_shot([&](VkCommandBuffer cmd) {
                         image_barrier(cmd, tm.image,
                                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
