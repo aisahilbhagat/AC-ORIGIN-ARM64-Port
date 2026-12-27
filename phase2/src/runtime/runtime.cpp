@@ -20250,6 +20250,57 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
+        // SSE1/SSE2 float unpack + movlps/movhlps/movhps/movlhps cluster (postlift65)
+        if (!pf3 && !pf2 && (op2 == 0x14 || op2 == 0x15)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                AcXMM dst = c.xmm[m.reg];
+                AcXMM out{};
+                const bool hi = (op2 == 0x15);
+                if (p66) {
+                    const int idx = hi ? 1 : 0;
+                    out.u64[0] = dst.u64[idx];
+                    out.u64[1] = src.u64[idx];
+                } else {
+                    const int base = hi ? 2 : 0;
+                    out.u32[0] = dst.u32[base];
+                    out.u32[1] = src.u32[base];
+                    out.u32[2] = dst.u32[base + 1];
+                    out.u32[3] = src.u32[base + 1];
+                }
+                c.xmm[m.reg] = out;
+            }
+            return fin(total, 0);
+        }
+        if (!p66 && !pf3 && !pf2 && (op2 == 0x12 || op2 == 0x16)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                if (op2 == 0x12) {
+                    uint64_t v = m.is_reg ? c.xmm[m.rm].u64[1] : leaf_mem_rd(resolve_ea(m, i, total), 8);
+                    c.xmm[m.reg].u64[0] = v;
+                } else {
+                    uint64_t v = m.is_reg ? c.xmm[m.rm].u64[0] : leaf_mem_rd(resolve_ea(m, i, total), 8);
+                    c.xmm[m.reg].u64[1] = v;
+                }
+            }
+            return fin(total, 0);
+        }
+        if (!p66 && !pf3 && !pf2 && (op2 == 0x13 || op2 == 0x17)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || m.is_reg) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                uint64_t v = (op2 == 0x13) ? c.xmm[m.reg].u64[0] : c.xmm[m.reg].u64[1];
+                leaf_mem_wr(resolve_ea(m, i, total), v, 8);
+            }
+            return fin(total, 0);
+        }
         if (p66 && (op2 == 0x60 || op2 == 0x61 || op2 == 0x62 ||
                     op2 == 0x68 || op2 == 0x69 || op2 == 0x6A)) {
             LeafModRM m{};
