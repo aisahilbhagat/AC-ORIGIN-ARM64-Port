@@ -128,53 +128,10 @@ struct AcGuestTrace { uint64_t rva; uint64_t ret; uint32_t kind; };
 static constexpr uint32_t kGuestTraceCount = 64;
 static thread_local AcGuestTrace g_guest_trace[kGuestTraceCount];
 static thread_local uint32_t g_guest_trace_pos = 0;
-// postlift187: temporary profiling counters (removed cleanly in postlift189).
-#define AC_TEMP_PROF_P187 1
-#if AC_TEMP_PROF_P187
-extern "C" void ac_oodle_prof_get(uint64_t* calls, uint64_t* us, uint64_t* bytes_out);
-struct ProfRvaBucket {
-    std::atomic<uint32_t> rva{0};
-    std::atomic<uint64_t> cnt{0};
-};
-static constexpr uint32_t kProfRvaCap = 2048u;
-static ProfRvaBucket g_prof_rva[kProfRvaCap];
-static std::atomic<uint64_t> g_prof_imp[kImportCount];
-static inline void prof_sample_rva(uint32_t rva) {
-    if (!rva) return;
-    uint32_t slot = (rva * 0x9E3779B1u) >> 21;
-    for (uint32_t i = 0; i < 8u; ++i) {
-        uint32_t idx = (slot + i) & (kProfRvaCap - 1u);
-        uint32_t cur = g_prof_rva[idx].rva.load(std::memory_order_relaxed);
-        if (cur == rva) {
-            g_prof_rva[idx].cnt.fetch_add(1ull, std::memory_order_relaxed);
-            return;
-        }
-        if (cur == 0u) {
-            uint32_t exp = 0u;
-            if (g_prof_rva[idx].rva.compare_exchange_strong(exp, rva, std::memory_order_relaxed) || exp == rva) {
-                g_prof_rva[idx].cnt.fetch_add(1ull, std::memory_order_relaxed);
-                return;
-            }
-        }
-    }
-}
-static void dump_prof_p187(const char* why);
-#endif
-
 struct alignas(64) DispSlot {
     std::atomic<uint64_t> seq{0};
     std::atomic<uint64_t> rva{0};
     std::atomic<uint32_t> last_imp{0xFFFFFFFFu};
-#if AC_TEMP_PROF_P187
-    std::atomic<uint64_t> p_disp{0};
-    std::atomic<uint64_t> p_direct{0};
-    std::atomic<uint64_t> p_ov_hit{0};
-    std::atomic<uint64_t> p_fn_hit{0};
-    std::atomic<uint64_t> p_fn_miss{0};
-    std::atomic<uint64_t> p_thunk{0};
-    std::atomic<uint64_t> p_leaf{0};
-    std::atomic<uint64_t> p_imp{0};
-#endif
 };
 static constexpr uint32_t kMaxDispSlots = 512u;
 static DispSlot g_disp_slots[kMaxDispSlots];
@@ -343,9 +300,6 @@ void unsupported_insn(CPUContext& c, uint32_t rva, const char* mnemonic) {
     __builtin_trap();
 }
 void unknown_target(CPUContext& c, uint64_t target) {
-#if AC_TEMP_PROF_P187
-    dump_prof_p187("stop");
-#endif
     log_fatal("unknown-target", target, c.rip);
     log_info("unknown-target-rsp", c.rsp, c.rsp ? l64(c.rsp) : 0);
     log_info("unknown-target-rbx", c.rbx, c.rbx ? l64(c.rbx) : 0);
@@ -701,7 +655,6 @@ uint64_t ac_run(uint32_t rva) {
             uint64_t cur_rva = 0;
             uint64_t best_delta = 0;
             uint32_t last_imp = 0xFFFFFFFFu;
-            uint64_t total_imp = 0;
             for (uint32_t i = 0; i < nslots; ++i) {
                 uint64_t sq = g_disp_slots[i].seq.load(std::memory_order_relaxed);
                 cur_seq += sq;
@@ -712,17 +665,9 @@ uint64_t ac_run(uint32_t rva) {
                     cur_rva = g_disp_slots[i].rva.load(std::memory_order_relaxed);
                     last_imp = g_disp_slots[i].last_imp.load(std::memory_order_relaxed);
                 }
-#if AC_TEMP_PROF_P187
-                total_imp += g_disp_slots[i].p_imp.load(std::memory_order_relaxed);
-#endif
             }
             log_info("hb-disp", cur_seq, cur_rva);
-            log_info("hb-ctx", c->rip, (total_imp << 32) | last_imp);
-#if AC_TEMP_PROF_P187
-            if (tick == 20 || tick == 50 || tick == 80 || tick == 110) {
-                dump_prof_p187("hb");
-            }
-#endif
+            log_info("hb-ctx", c->rip, ((uint64_t)nslots << 32) | last_imp);
             if (cur_seq == prev_seq) {
                 if (++stalled >= 2) {
                     log_info("hb-stall-trap", cur_seq, cur_rva);
@@ -813,22 +758,7 @@ static void dispatch_direct(CPUContext& c, uint64_t target) {
     uint32_t rva = (uint32_t)(target < kImageBase ? target : target - kImageBase);
     if (target >= kImageBase && (uint64_t)rva >= kSizeOfImage) { unknown_target(c, target); return; }
     guest_trace(rva, 1);
-#if AC_TEMP_PROF_P187
-    {
-        DispSlot* ps = get_disp_slot();
-        uint64_t dc = ps->p_direct.load(std::memory_order_relaxed) + 1ull;
-        ps->p_direct.store(dc, std::memory_order_relaxed);
-        if ((dc & 2047ull) == 0ull) prof_sample_rva(rva);
-    }
-#endif
-    if (auto ov = find_rva_override(rva)) {
-#if AC_TEMP_PROF_P187
-        DispSlot* ps = get_disp_slot();
-        ps->p_ov_hit.store(ps->p_ov_hit.load(std::memory_order_relaxed) + 1ull, std::memory_order_relaxed);
-#endif
-        ov(c);
-        return;
-    }
+    if (auto ov = find_rva_override(rva)) { ov(c); return; }
     if (auto fn = lookup_ac_func(rva)) {
         c.rip = rva;
         fn(c);
@@ -24731,19 +24661,7 @@ static thread_local FnCacheSlot t_fn_cache[kFnCacheCap];
 static inline void (*lookup_ac_func(uint32_t rva))(CPUContext&) {
     if (__builtin_expect(rva == 0u, 0)) return nullptr;
     FnCacheSlot& slot = t_fn_cache[(rva * 0x9E3779B1u) >> 20];
-    if (__builtin_expect(slot.rva == rva, 1)) {
-#if AC_TEMP_PROF_P187
-        DispSlot* ps = get_disp_slot();
-        ps->p_fn_hit.store(ps->p_fn_hit.load(std::memory_order_relaxed) + 1ull, std::memory_order_relaxed);
-#endif
-        return slot.fn;
-    }
-#if AC_TEMP_PROF_P187
-    {
-        DispSlot* ps = get_disp_slot();
-        ps->p_fn_miss.store(ps->p_fn_miss.load(std::memory_order_relaxed) + 1ull, std::memory_order_relaxed);
-    }
-#endif
+    if (__builtin_expect(slot.rva == rva, 1)) return slot.fn;
     uint32_t lo = 0, hi = kFuncCount;
     while (lo < hi) {
         uint32_t mid = (lo + hi) >> 1;
@@ -24763,12 +24681,6 @@ static bool try_rva_override(CPUContext& c, uint32_t rva) {
 }
 
 static bool thunk_dispatch(CPUContext& c, uint32_t rva) {
-#if AC_TEMP_PROF_P187
-    {
-        DispSlot* ps = get_disp_slot();
-        ps->p_thunk.store(ps->p_thunk.load(std::memory_order_relaxed) + 1ull, std::memory_order_relaxed);
-    }
-#endif
     for (const auto& s : kRvaShims)
         if (s.rva == rva) { s.fn(c); return true; }
 
@@ -24831,12 +24743,6 @@ static bool thunk_dispatch(CPUContext& c, uint32_t rva) {
         c.rsp += 8;
         return true;
     }
-#if AC_TEMP_PROF_P187
-    {
-        DispSlot* ps = get_disp_slot();
-        ps->p_leaf.store(ps->p_leaf.load(std::memory_order_relaxed) + 1ull, std::memory_order_relaxed);
-    }
-#endif
     return leaf_dispatch(c, rva, depth);
 }
 
@@ -24920,22 +24826,7 @@ void ac_dispatch(CPUContext& c, uint64_t target) {
     } abi_watch(c, rva);
 #endif
     if (__builtin_expect(rva < kSizeOfImage, 1)) {
-#if AC_TEMP_PROF_P187
-        {
-            DispSlot* ps = get_disp_slot();
-            uint64_t dc = ps->p_disp.load(std::memory_order_relaxed) + 1ull;
-            ps->p_disp.store(dc, std::memory_order_relaxed);
-            if ((dc & 2047ull) == 0ull) prof_sample_rva((uint32_t)rva);
-        }
-#endif
-        if (auto ov = find_rva_override((uint32_t)rva)) {
-#if AC_TEMP_PROF_P187
-            DispSlot* ps = get_disp_slot();
-            ps->p_ov_hit.store(ps->p_ov_hit.load(std::memory_order_relaxed) + 1ull, std::memory_order_relaxed);
-#endif
-            ov(c);
-            return;
-        }
+        if (auto ov = find_rva_override((uint32_t)rva)) { ov(c); return; }
         if (auto fn = lookup_ac_func((uint32_t)rva)) {
             c.rip = (uint64_t)rva;
             fn(c);
@@ -24952,69 +24843,12 @@ void ac_import_dispatch(CPUContext& c, uint32_t idx) {
     t_import_trace[p] = { idx, 0 };
     DispSlot* ds = get_disp_slot();
     ds->last_imp.store(idx, std::memory_order_relaxed);
-#if AC_TEMP_PROF_P187
-    {
-        uint64_t ic = ds->p_imp.load(std::memory_order_relaxed) + 1ull;
-        ds->p_imp.store(ic, std::memory_order_relaxed);
-        if ((ic & 255ull) == 0ull) g_prof_imp[idx].fetch_add(1ull, std::memory_order_relaxed);
-    }
-#endif
     kImportTable[idx](c);
     t_import_trace[p].ret = c.rax;   // capture the shim's return value
     // The emulated imported routine returns to its caller; consume the return
     // address the generated call site placed on the guest stack.
     c.rsp += 8;
 }
-
-#if AC_TEMP_PROF_P187
-static void dump_prof_p187(const char* why) {
-    uint32_t nslots = g_disp_slot_count.load(std::memory_order_relaxed);
-    if (nslots > kMaxDispSlots) nslots = kMaxDispSlots;
-    uint64_t disp = 0, direct = 0, ov_hit = 0, fn_hit = 0, fn_miss = 0, thunk = 0, leaf = 0, imp = 0;
-    for (uint32_t i = 0; i < nslots; ++i) {
-        disp += g_disp_slots[i].p_disp.load(std::memory_order_relaxed);
-        direct += g_disp_slots[i].p_direct.load(std::memory_order_relaxed);
-        ov_hit += g_disp_slots[i].p_ov_hit.load(std::memory_order_relaxed);
-        fn_hit += g_disp_slots[i].p_fn_hit.load(std::memory_order_relaxed);
-        fn_miss += g_disp_slots[i].p_fn_miss.load(std::memory_order_relaxed);
-        thunk += g_disp_slots[i].p_thunk.load(std::memory_order_relaxed);
-        leaf += g_disp_slots[i].p_leaf.load(std::memory_order_relaxed);
-        imp += g_disp_slots[i].p_imp.load(std::memory_order_relaxed);
-    }
-    uint64_t oc = 0, ous = 0, ob = 0;
-    ac_oodle_prof_get(&oc, &ous, &ob);
-    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-        "prof187[%s] thr=%u disp=%llu dir=%llu ov=%llu fnH=%llu fnM=%llu thk=%llu leaf=%llu imp=%llu oodle=%llu/%.1fms/%.1fMB",
-        why, nslots, (unsigned long long)disp, (unsigned long long)direct,
-        (unsigned long long)ov_hit, (unsigned long long)fn_hit, (unsigned long long)fn_miss,
-        (unsigned long long)thunk, (unsigned long long)leaf, (unsigned long long)imp,
-        (unsigned long long)oc, (double)ous / 1000.0, (double)ob / (1024.0 * 1024.0));
-    if (why[0] == 's') {
-        struct Ent { uint32_t id; uint64_t cnt; };
-        std::vector<Ent> imps;
-        for (uint32_t i = 0; i < kImportCount; ++i) {
-            uint64_t v = g_prof_imp[i].load(std::memory_order_relaxed);
-            if (v) imps.push_back({i, v});
-        }
-        std::sort(imps.begin(), imps.end(), [](const Ent& a, const Ent& b){ return a.cnt > b.cnt; });
-        for (size_t i = 0; i < imps.size() && i < 12; ++i) {
-            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                "prof187-imp #%zu idx=%u est=%llu", i, imps[i].id, (unsigned long long)(imps[i].cnt * 256ull));
-        }
-        std::vector<Ent> rvas;
-        for (uint32_t i = 0; i < kProfRvaCap; ++i) {
-            uint32_t r = g_prof_rva[i].rva.load(std::memory_order_relaxed);
-            uint64_t v = g_prof_rva[i].cnt.load(std::memory_order_relaxed);
-            if (r && v) rvas.push_back({r, v});
-        }
-        std::sort(rvas.begin(), rvas.end(), [](const Ent& a, const Ent& b){ return a.cnt > b.cnt; });
-        for (size_t i = 0; i < rvas.size() && i < 16; ++i) {
-            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                "prof187-rva #%zu rva=0x%08x est=%llu", i, rvas[i].id, (unsigned long long)(rvas[i].cnt * 2048ull));
-        }
-    }
-}
-#endif
 
 void ac_eh_dispatch(CPUContext& c, uint32_t rva) {
     uint32_t lo = 0, hi = kEhCount;
