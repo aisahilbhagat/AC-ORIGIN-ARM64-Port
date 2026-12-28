@@ -12846,6 +12846,24 @@ static void override_02382AC0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift196: quarantined .pdata tail-chunk refcount-release epilogue (0x016855C5..0x016855E4).
+static void override_016855C5(CPUContext& c) {
+    const uint32_t old = __atomic_fetch_add((uint32_t*)xlate(c.r15 + 8ull), (uint32_t)c.rdi, __ATOMIC_SEQ_CST);
+    c.rdi = (uint64_t)old;
+    if (old == 1u) {
+        const uint64_t vtbl = l64(c.r15);
+        c.rax = vtbl;
+        c.rcx = c.r15;
+        push64(c, 0x016855D9ull);
+        ac_dispatch(c, l64(vtbl + 8ull));
+    }
+    c.rsp += 0x110ull;
+    c.r15 = pop64(c);
+    c.rdi = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 static void override_032A85B0(CPUContext& c) {
     // postlift190: frameless NO_PDATA Havok packed-keyframe unpack (0x032A85B0..0x032A8652).
     // leaf_step stopped at 0x032A85C3 (movdqu xmm0, [rip+0x638e35]).
@@ -22917,6 +22935,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02D7B8F0u, &override_02D7B8F0},
     {0x032A85B0u, &override_032A85B0},
     {0x02382AC0u, &override_02382AC0},
+    {0x016855C5u, &override_016855C5},
     {0x02F60E30u, &override_02F60E30},
     {0x010C6560u, &override_010C6560},
     {0x02E32A70u, &override_02E32A70},
@@ -26292,6 +26311,7 @@ void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
 void sub_01595129(CPUContext& c) { ac::override_01595129(c); }
 void sub_01C41850(CPUContext& c) { ac::override_01C41850(c); }
 void sub_02382AC0(CPUContext& c) { ac::override_02382AC0(c); }
+void sub_016855C5(CPUContext& c) { ac::override_016855C5(c); }
 void sub_0111E5F0(CPUContext& c) { ac::hsm_ev1_override<0x4B8E818u, 0x111E64Full>(c); }
 void sub_01863F50(CPUContext& c) { ac::hsm_ev1_u8_override<0x4BE3700u, false, 0u, 0x1863F7Cull, 0x1863F86ull, 0x1863F9Dull, 0x1863FB3ull, 0x1863FC1ull>(c); }
 void sub_01863FE0(CPUContext& c) { ac::hsm_ev1_u8_override<0x4BE2A78u, true, 0u, 0x1864025ull, 0x186402Full, 0x1864040ull, 0x1864056ull, 0x1864064ull>(c); }
