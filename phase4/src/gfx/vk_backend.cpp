@@ -440,6 +440,24 @@ extern uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots];
 extern uint64_t adapter_vtbl[kAdapterSlots];
 void build_vtables();
 
+static void dump_ind_recs_locked(const char* tag) {
+    if (!g) return;
+    VKLOG("F-IND(%s) count=%zu", tag, g->f675_ind.size());
+    for (size_t i = 0; i < g->f675_ind.size(); ++i) {
+        const auto& r = g->f675_ind[i];
+        uint32_t a[5]{};
+        auto abit = g->buffers.find(r.buf);
+        if (abit != g->buffers.end() && abit->second.mapped && (uint64_t)r.off + 20ull <= abit->second.size) {
+            std::memcpy(a, static_cast<const uint8_t*>(abit->second.mapped) + r.off, 20);
+        }
+        VKLOG("  IND[%zu] off=%u arg=(idx=%u inst=%u fi=%u bv=%d fs=%u) ib=%llu(f=%u) vb0=%llu(str=%u) vs=%016llx ps=%016llx",
+              i, r.off, a[0], a[1], a[2], (int32_t)a[3], a[4],
+              (unsigned long long)r.ib_sz, r.idx_fmt,
+              (unsigned long long)r.vb0_sz, r.vb0_str,
+              (unsigned long long)r.vs, (unsigned long long)r.ps);
+    }
+}
+
 // ---------------------------------------------------------------------
 // Guest object helpers
 GuestObject* obj(uint64_t p) { return reinterpret_cast<GuestObject*>(p); }
@@ -521,6 +539,8 @@ HRESULT query_interface_impl(ac::CPUContext& c) {
 
 // ---------------------------------------------------------------------
 // Vulkan util
+static void dump_ind_recs_locked(const char* tag);
+
 bool ok(VkResult r, const char* what) {
     if (r != VK_SUCCESS) {
         if (r == VK_ERROR_DEVICE_LOST && g) {
@@ -531,6 +551,7 @@ bool ok(VkResult r, const char* what) {
                       what, (int)r, g->last_submit_tag ? g->last_submit_tag : "none",
                       (unsigned long long)g->last_cs_hash,
                       g->last_cs_gx, g->last_cs_gy, g->last_cs_gz);
+                if (g->device_lost_logs == 1u) dump_ind_recs_locked("ON-LOST");
             }
             return false;
         }
@@ -4622,24 +4643,15 @@ HRESULT tramp_present(ac::CPUContext& c) {
                       (unsigned long long)g->counters.draw_inst);
             }
         }
-        if (frame == 675) { g->f675_ind.clear(); g->cap_f675 = true; }
-        else if (frame == 676 && g->cap_f675) {
-            g->cap_f675 = false;
-            if (g->device && !g->device_lost) vkDeviceWaitIdle(g->device);
-            VKLOG("F675-IND count=%zu", g->f675_ind.size());
-            for (size_t i = 0; i < g->f675_ind.size(); ++i) {
-                const auto& r = g->f675_ind[i];
-                uint32_t a[5]{};
-                auto abit = g->buffers.find(r.buf);
-                if (abit != g->buffers.end() && abit->second.mapped && (uint64_t)r.off + 20ull <= abit->second.size) {
-                    std::memcpy(a, static_cast<const uint8_t*>(abit->second.mapped) + r.off, 20);
-                }
-                VKLOG("  IND[%zu] off=%u arg=(idx=%u inst=%u fi=%u bv=%d fs=%u) ib=%llu(f=%u) vb0=%llu(str=%u) vs=%016llx ps=%016llx",
-                      i, r.off, a[0], a[1], a[2], (int32_t)a[3], a[4],
-                      (unsigned long long)r.ib_sz, r.idx_fmt,
-                      (unsigned long long)r.vb0_sz, r.vb0_str,
-                      (unsigned long long)r.vs, (unsigned long long)r.ps);
+        if (frame >= 655 && frame <= 672) {
+            if (frame == 662 || frame == 666) {
+                if (g->device && !g->device_lost) vkDeviceWaitIdle(g->device);
+                dump_ind_recs_locked(frame == 662 ? "f661" : "f665");
             }
+            g->f675_ind.clear();
+            g->cap_f675 = true;
+        } else if (frame == 673) {
+            g->cap_f675 = false;
         }
         if (frame == 721) {
             VKLOG("unimpl-ctx-hits @721: DrawIdxInd=%llu DrawInd=%llu DispInd=%llu CopySub=%llu CopyRes=%llu ClrUAVu=%llu ClrUAVf=%llu GenMips=%llu Resolve=%llu",
