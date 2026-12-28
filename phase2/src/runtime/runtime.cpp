@@ -24353,12 +24353,29 @@ void ac_dispatch(CPUContext& c, uint64_t target) {
         CPUContext& c;
         bool active;
         uint64_t slot, fn, rbx, rbp, rsi, rdi, rsp;
+        uint8_t b14f, b152, b154;
         InittermAbiGuard(CPUContext& ctx, uint64_t rva_val)
             : c(ctx), active(rva_val == 0x3474000ull && l64(ctx.rsp) == 0x327593Full),
               slot(ctx.rbx), fn(ctx.rax), rbx(ctx.rbx), rbp(ctx.rbp),
-              rsi(ctx.rsi), rdi(ctx.rdi), rsp(ctx.rsp) {}
+              rsi(ctx.rsi), rdi(ctx.rdi), rsp(ctx.rsp),
+              b14f(active && g_image_base ? g_image_base[0x04BAE14Full] : 0),
+              b152(active && g_image_base ? g_image_base[0x04BAE152ull] : 0),
+              b154(active && g_image_base ? g_image_base[0x04BAE154ull] : 0) {}
         ~InittermAbiGuard() {
             if (!active) return;
+            if (g_image_base) {
+                uint8_t n4f = g_image_base[0x04BAE14Full];
+                uint8_t n52 = g_image_base[0x04BAE152ull];
+                uint8_t n54 = g_image_base[0x04BAE154ull];
+                if (n4f != b14f || n52 != b152 || n54 != b154) {
+                    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                        "xcu-b14f: slot=%llx fn=%llx 14f=%u->%u 152=%u->%u 154=%u->%u",
+                                        (unsigned long long)slot, (unsigned long long)fn,
+                                        (unsigned)b14f, (unsigned)n4f,
+                                        (unsigned)b152, (unsigned)n52,
+                                        (unsigned)b154, (unsigned)n54);
+                }
+            }
             if (c.rbx != rbx || c.rbp != rbp || c.rsi != rsi || c.rdi != rdi || c.rsp != rsp + 8) {
                 log_info("initterm-abi", slot, fn);
                 log_info("initterm-d1", rbx ^ c.rbx, rsi ^ c.rsi);
