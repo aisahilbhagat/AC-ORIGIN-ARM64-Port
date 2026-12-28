@@ -377,6 +377,10 @@ static void map_pe_sections() {
     g_image_base = base;
     g_image = base;
     log_info("image-mapped", (uint64_t)base, (uint64_t)kSizeOfImage);
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "b14f-chk @map_pe_image: val=%u q48=%016llx q50=%016llx",
+                        (unsigned)base[0x04BAE14Full],
+                        (unsigned long long)*(uint64_t*)(base + 0x04BAE148ull),
+                        (unsigned long long)*(uint64_t*)(base + 0x04BAE150ull));
     // Dump /proc/self/maps for the image region to diagnose mmap coverage
     {
         FILE* f = fopen("/proc/self/maps", "r");
@@ -607,6 +611,12 @@ uint64_t ac_run(uint32_t rva) {
     ac_init_image();
     CPUContext* c = ac_make_context();
     log_info("entry-start", rva, (uint64_t)c->rsp);
+    if (g_image_base) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "b14f-chk @entry-start: val=%u q48=%016llx q50=%016llx",
+                            (unsigned)g_image_base[0x04BAE14Full],
+                            (unsigned long long)*(uint64_t*)(g_image_base + 0x04BAE148ull),
+                            (unsigned long long)*(uint64_t*)(g_image_base + 0x04BAE150ull));
+    }
     std::atomic<bool> done{false};
     pthread_t eng = pthread_self();
     std::thread hb([&]() {
@@ -15074,7 +15084,22 @@ static void override_014751F0(CPUContext& c) { run_split_reg_init(c, 0x78ull,  t
 static void override_014759C0(CPUContext& c) { run_split_reg_init(c, 0xD8ull,  false, {0x1471F90u},                                               0x4BA4398ull, &sub_014759DA); }
 static void override_01475650(CPUContext& c) { run_split_reg_init(c, 0x68ull,  true,  {},                                                         0x4BA43B0ull, &sub_01475665); }
 static void override_0120EF00(CPUContext& c) { run_split_reg_init(c, 0x68ull,  true,  {},                                                         0x4B95500ull, &sub_0120EF15); }
-static void override_0138EA50(CPUContext& c) { run_split_reg_init(c, 0xE8ull,  true,  {},                                                         0x4B9DFA0ull, &sub_0138EA68); }
+static void override_0138EA50(CPUContext& c) {
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "b138ea50-pre: flag=%llx ev74=%x ev78=%x b14f=%u c5b0=%llx/%llx",
+                        (unsigned long long)l64(0x4B9DFA0ull),
+                        (unsigned)l32(0x4B9DF74ull), (unsigned)l32(0x4B9DF78ull),
+                        (unsigned)l8(0x04BAE14Full),
+                        (unsigned long long)l64(0x4B9C5B0ull), (unsigned long long)l64(0x4B9C5B8ull));
+    run_split_reg_init(c, 0xE8ull,  true,  {},                                                         0x4B9DFA0ull, &sub_0138EA68);
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "b138ea50-post: flag=%llx ev74=%x ev78=%x b14f=%u c5b0=%llx/%llx/%04x",
+                        (unsigned long long)l64(0x4B9DFA0ull),
+                        (unsigned)l32(0x4B9DF74ull), (unsigned)l32(0x4B9DF78ull),
+                        (unsigned)l8(0x04BAE14Full),
+                        (unsigned long long)l64(0x4B9C5B0ull), (unsigned long long)l64(0x4B9C5B8ull),
+                        (unsigned)l16(0x4B9C5C0ull));
+}
 static void override_013DCA90(CPUContext& c) { run_split_reg_init(c, 0xB8ull,  true,  {},                                                         0x4B9F288ull, &sub_013DCAA8); }
 
 static void override_007700F0(CPUContext& c) {
@@ -19612,6 +19637,90 @@ static void override_0159591D(CPUContext& c) {
     epilogue_01594F50(c, entry_rsp);
 }
 
+// postlift180: probe 0x01372010 event 0x04B9DF74 subscriber table.
+static void override_01372010(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t saved_rbx = c.rbx;
+    const uint64_t saved_rsi = c.rsi;
+    const uint64_t rbx = c.rcx;
+    const uint8_t f14f = l8(0x04BAE14Full);
+    const uint64_t w28 = l64(rbx + 0x28ull);
+    const uint64_t id = (w28 && !is_empty_mip_sentinel(w28)) ? l64(w28 + 0x10ull) : 0ull;
+    s64(entry_rsp + 0x10ull, saved_rbx);
+    push64(c, c.rdi);
+    c.rsp -= 0x30ull;
+    const uint64_t sentinel = 0x047B05A0ull;
+    if (f14f == 0u) {
+        c.rcx = w28;
+        push64(c, 0x0137202Full); ac_dispatch(c, 0x0081F430ull);
+        s64(rbx + 0x28ull, sentinel);
+        c.rbx = saved_rbx; c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull;
+        return;
+    }
+    if (is_empty_mip_sentinel(w28)) {
+        c.rbx = saved_rbx; c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull;
+        return;
+    }
+    c.rcx = id;
+    push64(c, 0x0137205Eull); ac_dispatch(c, 0x0138F1C0ull);
+    const uint8_t ok = (uint8_t)c.rax;
+    const uint64_t w28b = l64(rbx + 0x28ull);
+    if (ok == 0u) {
+        c.rcx = w28b;
+        push64(c, 0x0137206Bull); ac_dispatch(c, 0x0081F430ull);
+        s64(rbx + 0x28ull, sentinel);
+        s8(0x04BAE14Full, 0u);
+        c.rbx = saved_rbx; c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull;
+        return;
+    }
+    if (!is_empty_mip_sentinel(w28b)) {
+        __atomic_fetch_add(reinterpret_cast<uint64_t*>(xlate(w28b + 8ull)), 1ull, __ATOMIC_SEQ_CST);
+    }
+    uint64_t old1d0 = __atomic_exchange_n(reinterpret_cast<uint64_t*>(xlate(rbx + 0x1D0ull)), w28b, __ATOMIC_SEQ_CST);
+    c.rcx = old1d0;
+    push64(c, 0x013720A2ull); ac_dispatch(c, 0x00801F60ull);
+    c.rcx = rbx + 0x1D0ull;
+    push64(c, 0x013720AEull); ac_dispatch(c, 0x015900E0ull);
+    const uint64_t cur28 = l64(rbx + 0x28ull);
+    s8(c.rsp + 0x28ull, 0u);
+    s64(c.rsp + 0x20ull, 0ull);
+    c.r9 = 0ull; c.r8 = 0ull; c.rdx = 1ull; c.rcx = l64(cur28 + 0x10ull);
+    push64(c, 0x013720D1ull); ac_dispatch(c, 0x0159F6B0ull);
+    const uint64_t obj = rbx + 0x128ull;
+    const uint32_t ev74 = l32(0x04B9DF74ull);
+    const uint64_t n40 = l64(obj + 0x40ull);
+    const uint64_t n88_o = l64(obj + 0x88ull);
+    const uint64_t n40_88 = n40 ? l64(n40 + 0x88ull) : 0ull;
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "b1372010-evt: ev74=%x ev78=%x obj=%llx n40=%llx(f70=%d,n88=%llx) o88=%llx(f8=%d) c5b0=%llx/%llx/%04x",
+                        ev74, (unsigned)l32(0x04B9DF78ull), (unsigned long long)obj,
+                        (unsigned long long)n40, n40 ? (int)l32(n40 + 0x70ull) : -1,
+                        (unsigned long long)n40_88,
+                        (unsigned long long)n88_o, n88_o ? (int)l32(n88_o + 0x8ull) : -1,
+                        (unsigned long long)l64(0x04B9C5B0ull), (unsigned long long)l64(0x04B9C5B8ull),
+                        (unsigned)l16(0x04B9C5C0ull));
+    if (n40_88) {
+        const uint32_t tcnt = l32(n40_88 + 0x74ull);
+        const uint64_t tarr = l64(n40_88 + 0x40ull);
+        const uint16_t h58 = l16(n40_88 + 0x58ull);
+        const uint64_t h5a = l64(n40_88 + 0x5Aull);
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "b1372010-tbl: tcnt=%u tarr=%llx h58=%x h5a=%llx",
+                            tcnt, (unsigned long long)tarr, (unsigned)h58, (unsigned long long)h5a);
+        const uint32_t lim = tcnt < 16u ? tcnt : 16u;
+        for (uint32_t i = 0; i < lim && tarr; ++i) {
+            const uint64_t e = tarr + (uint64_t)i * 0x20ull;
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "b1372010-sub[%u]: %llx %llx %llx %llx",
+                                i, (unsigned long long)l64(e), (unsigned long long)l64(e + 8ull),
+                                (unsigned long long)l64(e + 16ull), (unsigned long long)l64(e + 24ull));
+        }
+    }
+    c.rdx = ev74; c.rcx = obj; c.r8 = 0ull;
+    push64(c, 0x013720E6ull); ac_dispatch(c, 0x0086C0F0ull);
+    c.rsi = saved_rsi; c.rbx = saved_rbx; c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull;
+}
+
 // postlift103: 68 strictly proven pure-epilogue overrides from quarantine.json (verified vs E:\ACOrigins.exe + UNW_FLAG_CHAININFO).
 static void override_006B167D(CPUContext& c) { c.rbx = l64(c.rsp + 0x48ull); c.rsi = l64(c.rsp + 0x50ull); c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull; }
 static void override_006C6E2C(CPUContext& c) { c.rsp += 0x20ull; c.r15 = pop64(c); c.r14 = pop64(c); c.rdi = pop64(c); c.rsp += 8ull; }
@@ -22199,6 +22308,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0159591Du, &override_0159591D},
     {0x01595A1Eu, &override_01595A1E},
     {0x01595E30u, &override_01595E30},
+    {0x01372010u, &override_01372010},
     {0x006B167Du, &override_006B167D},
     {0x006C6E2Cu, &override_006C6E2C},
     {0x006C8637u, &override_006C8637},
@@ -24218,6 +24328,27 @@ void ac_dispatch(CPUContext& c, uint64_t target) {
     }
     uint64_t rva = target;
     if (target >= kImageBase && target - kImageBase < kSizeOfImage) rva = target - kImageBase;
+    if (g_image_base) {
+        static std::atomic<uint8_t> s_prev_b14f{0};
+        static std::atomic<uint32_t> s_b14f_logs{0};
+        thread_local uint64_t tl_prev_rva = 0;
+        const uint8_t cur = *reinterpret_cast<const volatile uint8_t*>(g_image_base + 0x04BAE14Full);
+        if (cur != s_prev_b14f.load(std::memory_order_relaxed)) {
+            const uint8_t old = s_prev_b14f.exchange(cur, std::memory_order_relaxed);
+            if (old != cur && s_b14f_logs.fetch_add(1u) < 16u) {
+                __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                    "b14f-edge: %u->%u at rva=%llx prev=%llx ret=%llx seq=%llx tid=%lu q48=%016llx q50=%016llx",
+                                    (unsigned)old, (unsigned)cur, (unsigned long long)rva,
+                                    (unsigned long long)tl_prev_rva,
+                                    (unsigned long long)l64(c.rsp),
+                                    (unsigned long long)g_disp_seq.load(std::memory_order_relaxed),
+                                    (unsigned long)pthread_self(),
+                                    (unsigned long long)*(uint64_t*)(g_image_base + 0x04BAE148ull),
+                                    (unsigned long long)*(uint64_t*)(g_image_base + 0x04BAE150ull));
+            }
+        }
+        tl_prev_rva = rva;
+    }
     struct InittermAbiGuard {
         CPUContext& c;
         bool active;
@@ -24890,6 +25021,7 @@ void sub_009F4470(CPUContext& c) { ac::override_009F4470(c); }
 void sub_009F5660(CPUContext& c) { ac::override_009F5660(c); }
 void sub_009F5A00(CPUContext& c) { ac::override_009F5A00(c); }
 void sub_0159CD10(CPUContext& c) { ac::override_0159CD10(c); }
+void sub_01372010(CPUContext& c) { ac::override_01372010(c); }
 void sub_00DB0542(CPUContext& c) { ac::override_00DB0542(c); }
 void sub_00DB0570(CPUContext& c) { ac::override_00DB0570(c); }
 void sub_00DB05A9(CPUContext& c) { ac::override_00DB05A9(c); }
