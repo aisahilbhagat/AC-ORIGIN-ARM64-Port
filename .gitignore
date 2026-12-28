@@ -8,6 +8,8 @@
 *.bnk
 *.bik
 *.bk2
+*.mp4
+*.avi
 
 # === Generated Lifted Code & Extracted PE Data Blobs ===
 phase2/src/generated/

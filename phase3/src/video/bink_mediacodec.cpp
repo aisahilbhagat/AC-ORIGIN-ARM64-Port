@@ -10,6 +10,8 @@
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/log.h>
+#include <dirent.h>
+#include <strings.h>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -120,39 +122,43 @@ static void bink_decoder_loop(BinkHandle* bink) {
     }
 
     // Decoder loop
+    bool input_eos = false;
     while (bink->thread_running && !bink->error) {
         if (bink->paused) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
 
-        // Dequeue input buffer
-        ssize_t input_index = AMediaCodec_dequeueInputBuffer(bink->codec, 10000);
-        if (input_index >= 0) {
-            size_t buffer_size;
-            uint8_t* input_buffer = AMediaCodec_getInputBuffer(bink->codec, input_index, &buffer_size);
-            if (input_buffer) {
-                // Read sample from extractor
-                ssize_t sample_size = AMediaExtractor_readSampleData(bink->extractor, input_buffer, buffer_size);
-                if (sample_size > 0) {
-                    int64_t presentation_time = AMediaExtractor_getSampleTime(bink->extractor);
-                    AMediaCodec_queueInputBuffer(bink->codec, input_index, 0, sample_size,
-                                                 presentation_time, 0);
-                    AMediaExtractor_advance(bink->extractor);
-                } else {
-                    // EOF
-                    AMediaCodec_queueInputBuffer(bink->codec, input_index, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
-                    bink->eof = true;
+        // Dequeue input buffer (only until input EOS is queued once)
+        if (!input_eos) {
+            ssize_t input_index = AMediaCodec_dequeueInputBuffer(bink->codec, 10000);
+            if (input_index >= 0) {
+                size_t buffer_size = 0;
+                uint8_t* input_buffer = AMediaCodec_getInputBuffer(bink->codec, input_index, &buffer_size);
+                if (input_buffer) {
+                    ssize_t sample_size = AMediaExtractor_readSampleData(bink->extractor, input_buffer, buffer_size);
+                    if (sample_size > 0) {
+                        int64_t presentation_time = AMediaExtractor_getSampleTime(bink->extractor);
+                        AMediaCodec_queueInputBuffer(bink->codec, input_index, 0, (size_t)sample_size,
+                                                     presentation_time, 0);
+                        AMediaExtractor_advance(bink->extractor);
+                    } else {
+                        AMediaCodec_queueInputBuffer(bink->codec, input_index, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                        input_eos = true;
+                    }
                 }
             }
         }
 
         // Dequeue output buffer
-        AMediaCodecBufferInfo info;
+        AMediaCodecBufferInfo info{};
         ssize_t output_index = AMediaCodec_dequeueOutputBuffer(bink->codec, &info, 10000);
         if (output_index >= 0) {
             if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+                std::lock_guard<std::mutex> lk(bink->frame_mutex);
                 bink->eof = true;
+                bink->playing = false;
+                bink->frame_cv.notify_all();
                 if (!bink->eof_logged) {
                     bink->eof_logged = true;
 #if defined(__ANDROID__)
@@ -160,9 +166,9 @@ static void bink_decoder_loop(BinkHandle* bink) {
                                         "BinkDecode: EOS after %u frames", bink->current_frame);
 #endif
                 }
+                AMediaCodec_releaseOutputBuffer(bink->codec, output_index, false);
+                break;
             } else if (info.size > 0) {
-                // Frame ready - in real implementation, this would be rendered to surface
-                // For Phase 3 bring-up, we just signal frame readiness
                 std::lock_guard<std::mutex> lk(bink->frame_mutex);
                 bink->current_frame++;
                 bink->frame_ready = true;
@@ -172,7 +178,7 @@ static void bink_decoder_loop(BinkHandle* bink) {
         } else if (output_index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
             // Format changed, could query new format here
         } else if (output_index == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
-            // No output yet
+            if (input_eos) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
 
@@ -228,10 +234,50 @@ static std::string normalize_bink_rel_path(const char* filename) {
     return "videos/" + s;
 }
 
+static std::string find_case_insensitive_file(const std::string& path) {
+    if (path.empty()) return {};
+    size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos) return path;
+    std::string dir_path = path.substr(0, slash);
+    std::string base = path.substr(slash + 1);
+    if (dir_path.empty() || base.empty()) return path;
+    DIR* dir = opendir(dir_path.c_str());
+    if (!dir) {
+        // One level up (e.g. "en/" vs "EN/")
+        size_t pslash = dir_path.find_last_of('/');
+        if (pslash == std::string::npos) return path;
+        std::string pdir_path = dir_path.substr(0, pslash);
+        std::string sub = dir_path.substr(pslash + 1);
+        DIR* pdir = opendir(pdir_path.c_str());
+        if (!pdir) return path;
+        std::string resolved_sub;
+        while (struct dirent* ent = readdir(pdir)) {
+            if (strcasecmp(ent->d_name, sub.c_str()) == 0) {
+                resolved_sub = pdir_path + "/" + ent->d_name;
+                break;
+            }
+        }
+        closedir(pdir);
+        if (resolved_sub.empty()) return path;
+        dir_path = resolved_sub;
+        dir = opendir(dir_path.c_str());
+        if (!dir) return path;
+    }
+    std::string found = path;
+    while (struct dirent* ent = readdir(dir)) {
+        if (strcasecmp(ent->d_name, base.c_str()) == 0) {
+            found = dir_path + "/" + ent->d_name;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
 // BinkOpen: Open a Bink file (we map to .mp4 in asset_root/videos/ with mods/ override)
 AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
     (void)flags;
-    if (!filename) return 0;
+    if (!filename || !filename[0]) return 0;
 
     std::string rel_path = normalize_bink_rel_path(filename);
     std::string path = resolve_asset_path(rel_path);
@@ -242,7 +288,7 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
     // Create new Bink handle
     auto bink = std::make_unique<BinkHandle>();
 
-    // Try to open with MediaExtractor
+    // Try to open with MediaExtractor (retry case-insensitive path if exact fails)
     bink->extractor = AMediaExtractor_new();
     if (!bink->extractor) {
         return 0;
@@ -250,7 +296,14 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
 
     media_status_t status = AMediaExtractor_setDataSource(bink->extractor, path.c_str());
     if (status != AMEDIA_OK) {
-        // File not found - create fallback blank frame handle
+        std::string ci_path = find_case_insensitive_file(path);
+        if (ci_path != path) {
+            status = AMediaExtractor_setDataSource(bink->extractor, ci_path.c_str());
+            if (status == AMEDIA_OK) path = std::move(ci_path);
+        }
+    }
+    if (status != AMEDIA_OK) {
+        // File not found - quick-EOF blank handle so boot/cutscenes never stall
         AMediaExtractor_delete(bink->extractor);
         bink->extractor = nullptr;
         bink->width = 1920;
@@ -258,9 +311,13 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
         bink->fps_num = 30;
         bink->fps_den = 1;
         bink->frame_count = 0;
+        bink->playing = false;
+        bink->eof = true;
         generate_blank_frame(bink.get());
 #if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkOpen: file not found, using blank frames: %s", path.c_str());
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                            "BinkOpen: missing mp4, quick-EOF blank handle: %s (from '%s') [STUB:quick-eof]",
+                            path.c_str(), filename);
 #endif
     } else {
         // Get video track (and count audio tracks for honest status logging)
@@ -302,15 +359,27 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
         if (!found_video) {
 #if defined(__ANDROID__)
             __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                                "BinkOpen: no video track in %s (audio_tracks=%u), using blank frames",
+                                "BinkOpen: no video track in %s (audio_tracks=%u), quick-EOF blank handle [STUB:quick-eof]",
                                 path.c_str(), audio_tracks);
 #endif
             AMediaExtractor_delete(bink->extractor);
             bink->extractor = nullptr;
             bink->width = 1920;
             bink->height = 1080;
+            bink->fps_num = 30;
+            bink->fps_den = 1;
+            bink->playing = false;
+            bink->eof = true;
             generate_blank_frame(bink.get());
         } else {
+            if (bink->width == 0) bink->width = 1920;
+            if (bink->height == 0) bink->height = 1080;
+            if (bink->fps_num == 0) bink->fps_num = 30;
+            if (bink->fps_den == 0) bink->fps_den = 1;
+            bink->playing = true;
+            bink->eof = false;
+            bink->current_frame = 0;
+            generate_blank_frame(bink.get()); // fallback buffer if BinkCopyToBuffer precedes decode
 #if defined(__ANDROID__)
             __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
                                 "BinkOpen: opened %s (%ux%u @ %u/%u fps, mime=%s, est_frames=%u, audio_tracks=%u [STUB:no-audio]) [REAL:video-open]",
@@ -403,14 +472,17 @@ AC_EXPORT int BinkWait(uint64_t handle) {
     if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return 0;
 
     BinkHandle* bink = g_binks[idx].get();
-    // Frame rate limiting
-    int frame_time_ms = (1000 * bink->fps_den) / bink->fps_num;
-    std::this_thread::sleep_for(std::chrono::milliseconds(frame_time_ms));
+    if (!bink->playing || bink->paused) return 0;
+    // Frame rate limiting (guard against zero fps_num)
+    if (bink->fps_num == 0) return 0;
+    int frame_time_ms = (1000 * (int)bink->fps_den) / (int)bink->fps_num;
+    if (frame_time_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(frame_time_ms));
     return 1;
 }
 
 AC_EXPORT int BinkCopyToBuffer(uint64_t handle, void* buffer, uint32_t pitch, uint32_t height, uint32_t format, uint32_t flags) {
-    if (!handle || !buffer) return 0;
+    (void)format; (void)flags;
+    if (!handle || !buffer || pitch < 4 || height == 0) return 0;
     size_t idx = reinterpret_cast<size_t>(handle) - 1;
 
     std::lock_guard<std::mutex> lk(g_bink_mutex);
@@ -418,9 +490,14 @@ AC_EXPORT int BinkCopyToBuffer(uint64_t handle, void* buffer, uint32_t pitch, ui
 
     BinkHandle* bink = g_binks[idx].get();
 
-    // Copy current frame to buffer (assume B8G8R8A8 32-bit)
+    // Copy current frame to buffer (assume B8G8R8A8 32-bit); guard empty buffers.
+    const bool use_decoded = !bink->current_frame_data.empty() &&
+                             bink->current_frame_data.size() >= (size_t)bink->width * bink->height * 4u;
+    const uint8_t* src = use_decoded ? bink->current_frame_data.data() : bink->blank_frame.data();
+    if (!src || (!use_decoded && bink->blank_frame.size() < (size_t)bink->width * bink->height * 4u)) {
+        return 0;
+    }
     uint8_t* dst = static_cast<uint8_t*>(buffer);
-    const uint8_t* src = bink->blank_frame.data();
     uint32_t copy_height = std::min(height, bink->height);
     uint32_t copy_width = std::min(pitch / 4, bink->width);
 
