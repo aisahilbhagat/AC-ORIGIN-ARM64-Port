@@ -92,6 +92,9 @@ struct BinkHandle {
     bool playing = false;
     bool paused = false;
     float volume = 1.0f;
+    std::string clip_name;
+    uint32_t pause_logs = 0;
+    uint32_t eof_next_logs = 0;
 
     // Guest registered framebuffers (from BinkRegisterFrameBuffers)
     GuestBinkFrameBuffers* guest_fb = nullptr;
@@ -554,6 +557,7 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
     }
     media_status_t status = AMEDIA_ERROR_UNKNOWN;
     if (fd >= 0) {
+        bink->clip_name = path;
         // Use FD so Android 15 media.extractor does not hit EACCES on /Android/data/<pkg>/files/.
         status = AMediaExtractor_setDataSourceFd(bink->extractor, fd, 0, file_sz);
         bink->media_fd = fd;
@@ -642,9 +646,9 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
             generate_blank_frame(bink.get()); // fallback buffer if BinkCopyToBuffer precedes decode
 #if defined(__ANDROID__)
             __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                                "BinkOpen: opened %s (%ux%u @ %u/%u fps, mime=%s, est_frames=%u, audio_tracks=%u [STUB:no-audio]) [REAL:video-open]",
+                                "BinkOpen: opened %s (%ux%u @ %u/%u fps, flags=0x%x, mime=%s, est_frames=%u, audio_tracks=%u [STUB:no-audio]) [REAL:video-open]",
                                 path.c_str(), bink->width, bink->height, bink->fps_num, bink->fps_den,
-                                bink->video_mime.c_str(), bink->frame_count, audio_tracks);
+                                flags, bink->video_mime.c_str(), bink->frame_count, audio_tracks);
 #endif
         }
     }
@@ -674,9 +678,9 @@ AC_EXPORT void BinkClose(uint64_t handle) {
     if (!owned) return;
 #if defined(__ANDROID__)
     __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                        "BinkClose: fn=%u/%u eof=%d playing=%d delivered=%u reg=%d",
-                        owned->guest.FrameNum, owned->guest.Frames,
-                        (int)owned->eof, (int)owned->playing,
+                        "BinkClose: clip=%s fn=%u/%u eof=%d playing=%d paused=%d delivered=%u reg=%d",
+                        owned->clip_name.c_str(), owned->guest.FrameNum, owned->guest.Frames,
+                        (int)owned->eof, (int)owned->playing, (int)owned->paused,
                         owned->delivered_frames, owned->reg_total_frames);
 #endif
 
@@ -764,6 +768,14 @@ AC_EXPORT int BinkNextFrame(uint64_t handle) {
     if (!bink) return 0;
     if (bink->guest.FrameNum < bink->guest.Frames) {
         bink->guest.FrameNum++;
+    } else if (bink->eof && bink->eof_next_logs < 2u) {
+        bink->eof_next_logs++;
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "BinkNextFrame@EOF: clip=%s fn=%u/%u playing=%d paused=%d",
+                            bink->clip_name.c_str(), bink->guest.FrameNum, bink->guest.Frames,
+                            (int)bink->playing, (int)bink->paused);
+#endif
     }
     return bink->playing ? 1 : 0;
 }
@@ -835,6 +847,15 @@ AC_EXPORT void BinkPause(uint64_t handle, int pause) {
     BinkHandle* bink = lookup_bink_locked(handle);
     if (!bink) return;
     bink->paused = pause != 0;
+    if (bink->pause_logs < 4u) {
+        bink->pause_logs++;
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "BinkPause: clip=%s pause=%d fn=%u/%u eof=%d playing=%d",
+                            bink->clip_name.c_str(), pause, bink->guest.FrameNum, bink->guest.Frames,
+                            (int)bink->eof, (int)bink->playing);
+#endif
+    }
 }
 
 AC_EXPORT void BinkGoto(uint64_t handle, uint32_t frame, int pause) {
@@ -845,6 +866,11 @@ AC_EXPORT void BinkGoto(uint64_t handle, uint32_t frame, int pause) {
     bink->guest.FrameNum = frame ? frame : 1u;
     bink->guest.LastFrameNum = 0u;
     bink->paused = pause != 0;
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "BinkGoto: clip=%s frame=%u pause=%d",
+                        bink->clip_name.c_str(), frame, pause);
+#endif
 
     // Seek in extractor if available
     if (bink->extractor && bink->fps_num > 0) {

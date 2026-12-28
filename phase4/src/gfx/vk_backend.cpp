@@ -302,6 +302,7 @@ struct VkState {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat sc_format = VK_FORMAT_B8G8R8A8_UNORM;
     VkExtent2D extent{};
+    uint32_t guest_w = 1920, guest_h = 1080;
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
     VkRenderPass render_pass = VK_NULL_HANDLE;
@@ -1593,14 +1594,14 @@ bool recreate_swapchain_locked() {
     g->views.clear();
     g->images.clear();
     if (g->swapchain) { vkDestroySwapchainKHR(g->device, g->swapchain, nullptr); g->swapchain = VK_NULL_HANDLE; }
-    if (g->surface_window != g->window) {
-        if (g->surface) { vkDestroySurfaceKHR(g->instance, g->surface, nullptr); g->surface = VK_NULL_HANDLE; }
-        VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
-        sci.window = g->window;
-        if (!ok(vkCreateAndroidSurfaceKHR(g->instance, &sci, nullptr, &g->surface), "vkCreateAndroidSurfaceKHR(resize)"))
-            return false;
-        g->surface_window = g->window;
-    }
+    // Always recreate VkSurfaceKHR on resize: Qualcomm Adreno 730 caches the old
+    // currentExtent on the existing VkSurfaceKHR even when ANativeWindow* is unchanged.
+    if (g->surface) { vkDestroySurfaceKHR(g->instance, g->surface, nullptr); g->surface = VK_NULL_HANDLE; }
+    VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    sci.window = g->window;
+    if (!ok(vkCreateAndroidSurfaceKHR(g->instance, &sci, nullptr, &g->surface), "vkCreateAndroidSurfaceKHR(resize)"))
+        return false;
+    g->surface_window = g->window;
     if (!create_swapchain()) return false;
     for (auto& kv : g->gfx_pipe_cache) if (kv.second) vkDestroyPipeline(g->device, kv.second, nullptr);
     g->gfx_pipe_cache.clear();
@@ -1608,8 +1609,8 @@ bool recreate_swapchain_locked() {
         if (!g->swapchain_tex_obj[i]) continue;
         auto it = g->textures.find(g->swapchain_tex_obj[i]);
         if (it == g->textures.end()) continue;
-        it->second.width = g->extent.width;
-        it->second.height = g->extent.height;
+        it->second.width = g->guest_w;
+        it->second.height = g->guest_h;
         it->second.vk_format = g->sc_format;
         it->second.image = (i < g->images.size()) ? g->images[i] : VK_NULL_HANDLE;
         std::memcpy(it->second.desc_bytes + 0, &it->second.width, 4);
@@ -3534,6 +3535,27 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
                   st.num_scissors ? st.scissors[0].left : -1, st.num_scissors ? st.scissors[0].top : -1,
                   st.num_scissors ? st.scissors[0].right : -1, st.num_scissors ? st.scissors[0].bottom : -1,
                   g->extent.width, g->extent.height);
+            // One-shot diagnostic for Draw #8 (overlay/mask quads) to pinpoint any x=1920 clip.
+            if (g->counters.real_draws == 2u && st.vertex_bufs[0]) {
+                auto bit = g->buffers.find(st.vertex_bufs[0]);
+                if (bit != g->buffers.end() && bit->second.mapped && st.vb_strides[0] >= 12u) {
+                    const uint32_t stride = st.vb_strides[0];
+                    const uint64_t base = st.vb_offsets[0];
+                    const auto* ptr = static_cast<const uint8_t*>(bit->second.mapped);
+                    const uint64_t maxv = (bit->second.size > base)
+                                              ? std::min<uint64_t>(6u, (bit->second.size - base) / stride) : 0u;
+                    for (uint64_t vi = 0; vi < maxv; ++vi) {
+                        float px = 0, py = 0, pz = 0;
+                        std::memcpy(&px, ptr + base + vi * stride + 0, 4);
+                        std::memcpy(&py, ptr + base + vi * stride + 4, 4);
+                        std::memcpy(&pz, ptr + base + vi * stride + 8, 4);
+                        uint32_t col = 0;
+                        if (stride >= 16u) std::memcpy(&col, ptr + base + vi * stride + 12, 4);
+                        VKLOG("  DRAW2 vb0[%llu]: pos=(%.1f,%.1f,%.1f) col=0x%08x str=%u",
+                              (unsigned long long)vi, px, py, pz, col, stride);
+                    }
+                }
+            }
         } else {
             VKLOG("OFFSCREEN DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) vp=(%.0f,%.0f %.0fx%.0f) -> %ux%u nrt=%u vk=%d [REAL:offscreen]",
                   (unsigned long long)g->counters.offscreen_draws_real, (unsigned long long)vsh, (unsigned long long)psh,
@@ -4013,8 +4035,8 @@ HRESULT tramp_getbuffer(ac::CPUContext& c) {
         uint64_t o = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjTexture, index);
         if (!o) { c.rax = E_FAIL; return E_FAIL; }
         TextureMeta tm{};
-        tm.width = g->extent.width;
-        tm.height = g->extent.height;
+        tm.width = g->guest_w;
+        tm.height = g->guest_h;
         tm.vk_format = g->sc_format;
         tm.image = g->images[index];
         tm.swapchain_owned = true;
@@ -4039,8 +4061,8 @@ HRESULT tramp_getdesc(ac::CPUContext& c) {
     auto* desc = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
     if (desc) {
         std::memset(desc, 0, 0x48);
-        const uint32_t w = (g && g->extent.width) ? g->extent.width : 1920u;
-        const uint32_t h = (g && g->extent.height) ? g->extent.height : 1080u;
+        const uint32_t w = (g && g->guest_w) ? g->guest_w : 1920u;
+        const uint32_t h = (g && g->guest_h) ? g->guest_h : 1080u;
         const uint32_t fmt = 87u; // DXGI_FORMAT_B8G8R8A8_UNORM (matches GetBuffer)
         const uint32_t samp = 1u;
         const uint32_t usage = 0x20u; // DXGI_USAGE_RENDER_TARGET_OUTPUT
@@ -4508,7 +4530,11 @@ bool dxgi_factory_create_swapchain(uint64_t pdesc, uint64_t* out_swapchain) {
         const auto* d = reinterpret_cast<const uint8_t*>(pdesc);
         const uint32_t w = *reinterpret_cast<const uint32_t*>(d + 0);
         const uint32_t h = *reinterpret_cast<const uint32_t*>(d + 4);
-        if (w && h) VKLOG("guest swapchain desc: %ux%u", w, h);
+        if (w && h) {
+            g->guest_w = w;
+            g->guest_h = h;
+            VKLOG("guest swapchain desc: %ux%u", w, h);
+        }
     }
     if (!g_swapchain_obj) g_swapchain_obj = make_obj(reinterpret_cast<uint64_t>(sc_vtbl), kObjSwapChain);
     if (out_swapchain) *out_swapchain = g_swapchain_obj;
