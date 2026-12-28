@@ -183,7 +183,10 @@ enum CmdOpKind : uint32_t {
     kCmdDrawIndexed,
     kCmdDrawInstanced,
     kCmdDrawIndexedInstanced,
+    kCmdDrawIndirect,
+    kCmdDrawIndexedIndirect,
     kCmdDispatch,
+    kCmdDispatchIndirect,
     kCmdCopyResource,
     kCmdCopySubresourceRegion,
     kCmdClearUAVUint,
@@ -2051,6 +2054,7 @@ uint64_t create_buffer(uint64_t desc_ptr, uint64_t initial_ptr) {
 
     if (g->initialized && g->device) {
         VkBufferUsageFlags vu = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (size >= 12)   vu |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
         if (usage & 0x1)  vu |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         if (usage & 0x2)  vu |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
         if (usage & 0x4)  vu |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
@@ -3349,6 +3353,7 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
         if (ilit != g->input_layouts.end()) {
             uint32_t running_off[8]{};
             bool used_slot[8]{};
+            bool inst_slot[8]{};
             for (const auto& el : ilit->second.elements) {
                 uint32_t bsz = 4;
                 VkFormat vf = dxgi_vertex_to_vk(el.dxgi_format, bsz);
@@ -3373,11 +3378,12 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
                 if (!needed) continue;
                 vattrs.push_back({(uint32_t)loc, sl, vf, off});
                 used_slot[sl] = true;
+                if (el.input_slot_class == 1u) inst_slot[sl] = true;
             }
             for (uint32_t sl = 0; sl < 8u; ++sl) {
                 if (!used_slot[sl]) continue;
                 uint32_t stride = st.vb_strides[sl] ? st.vb_strides[sl] : running_off[sl];
-                vbinds.push_back({sl, stride, VK_VERTEX_INPUT_RATE_VERTEX});
+                vbinds.push_back({sl, stride, inst_slot[sl] ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX});
             }
         }
     }
@@ -3499,9 +3505,18 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
     return pipe;
 }
 
-static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uint32_t gy, uint32_t gz) {
-    if (!g || !g->initialized || !st.cs || !gx || !gy || !gz) return false;
-    if ((uint64_t)gx * gy * gz > (1ull << 20)) return false;
+static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uint32_t gy, uint32_t gz,
+                                        uint64_t indirect_buf = 0, uint32_t indirect_off = 0) {
+    if (!g || !g->initialized || !st.cs) return false;
+    VkBuffer ind_vkbuf = VK_NULL_HANDLE;
+    if (indirect_buf) {
+        auto bit = g->buffers.find(indirect_buf);
+        if (bit == g->buffers.end() || !bit->second.buffer || (uint64_t)indirect_off + 12ull > bit->second.size) return false;
+        ind_vkbuf = bit->second.buffer;
+    } else {
+        if (!gx || !gy || !gz) return false;
+        if ((uint64_t)gx * gy * gz > (1ull << 20)) return false;
+    }
     const uint64_t csh = obj(st.cs)->aux;
     auto csit = g->shaders.find(csh);
     if (csit == g->shaders.end() || !csit->second.is_real || !csit->second.module) return false;
@@ -3578,7 +3593,8 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
         }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 2, 1, &ds, 0, nullptr);
-        vkCmdDispatch(cmd, gx, gy, gz);
+        if (ind_vkbuf) vkCmdDispatchIndirect(cmd, ind_vkbuf, indirect_off);
+        else vkCmdDispatch(cmd, gx, gy, gz);
         for (uint64_t rh : uav_tex) {
             auto tit = g->textures.find(rh);
             if (tit != g->textures.end() && tit->second.image) {
@@ -3805,13 +3821,42 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
         vkCmdDraw(cmd, u0, 1, u1, 0);
     } else if (kind == kCmdDrawInstanced) {
         vkCmdDraw(cmd, u0, u1, u2, u3);
-    } else if (kind == kCmdDrawIndexed || kind == kCmdDrawIndexedInstanced) {
+    } else if (kind == kCmdDrawIndirect) {
+        auto abit = g->buffers.find(obj0);
+        if (abit == g->buffers.end() || !abit->second.buffer || (uint64_t)u0 + 16ull > abit->second.size) return false;
+        vkCmdDrawIndirect(cmd, abit->second.buffer, u0, 1, 0);
+        static uint32_t s_dind = 0;
+        if (s_dind++ < 4u) {
+            uint32_t a0 = 0, a1 = 0;
+            if (abit->second.mapped) {
+                const auto* p = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(abit->second.mapped) + u0);
+                a0 = p[0]; a1 = p[1];
+            }
+            VKLOG("DrawInd #%u: %ux%u off=%u arg=(%u,%u) vs=%016llx ps=%016llx [REAL]",
+                  s_dind, target_w, target_h, u0, a0, a1, (unsigned long long)vsh, (unsigned long long)psh);
+        }
+    } else if (kind == kCmdDrawIndexed || kind == kCmdDrawIndexedInstanced || kind == kCmdDrawIndexedIndirect) {
         auto ibit = g->buffers.find(st.index_buf);
-        if (ibit == g->buffers.end() || !ibit->second.buffer) return false;
+        if (ibit == g->buffers.end() || !ibit->second.buffer || st.index_off >= ibit->second.size) return false;
         VkIndexType itype = (st.index_fmt == 42u) ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
         vkCmdBindIndexBuffer(cmd, ibit->second.buffer, st.index_off, itype);
         if (kind == kCmdDrawIndexed) vkCmdDrawIndexed(cmd, u0, 1, u1, (int32_t)u2, 0);
-        else vkCmdDrawIndexed(cmd, u0, u1, u2, (int32_t)u3, (uint32_t)obj0);
+        else if (kind == kCmdDrawIndexedInstanced) vkCmdDrawIndexed(cmd, u0, u1, u2, (int32_t)u3, (uint32_t)obj0);
+        else {
+            auto abit = g->buffers.find(obj0);
+            if (abit == g->buffers.end() || !abit->second.buffer || (uint64_t)u0 + 20ull > abit->second.size) return false;
+            vkCmdDrawIndexedIndirect(cmd, abit->second.buffer, u0, 1, 0);
+            static uint32_t s_diind = 0;
+            if (s_diind++ < 4u) {
+                uint32_t a0 = 0, a1 = 0;
+                if (abit->second.mapped) {
+                    const auto* p = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(abit->second.mapped) + u0);
+                    a0 = p[0]; a1 = p[1];
+                }
+                VKLOG("DrawIdxInd #%u: %ux%u off=%u arg=(%u,%u) vs=%016llx ps=%016llx [REAL]",
+                      s_diind, target_w, target_h, u0, a0, a1, (unsigned long long)vsh, (unsigned long long)psh);
+            }
+        }
     }
     if (is_sc) g->counters.real_draws++;
     else g->counters.offscreen_draws_real++;
@@ -4054,10 +4099,26 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             log_draw_diag("DrawIdxInst", st, op.u0, op.u1, op.u2);
             try_execute_sc_draw_locked(st, kCmdDrawIndexedInstanced, op.u0, op.u1, op.u2, op.u3, op.obj0);
             break;
+        case kCmdDrawIndirect:
+            g->counters.draw_inst++;
+            try_execute_sc_draw_locked(st, kCmdDrawIndirect, op.u0, 0, 0, 0, op.obj0);
+            break;
+        case kCmdDrawIndexedIndirect:
+            g->counters.draw_idx_inst++;
+            try_execute_sc_draw_locked(st, kCmdDrawIndexedIndirect, op.u0, 0, 0, 0, op.obj0);
+            break;
         case kCmdDispatch:
             g->counters.dispatches++;
             log_draw_diag("Dispatch", st, op.u0, op.u1, op.u2);
             try_execute_dispatch_locked(st, op.u0, op.u1, op.u2);
+            break;
+        case kCmdDispatchIndirect:
+            g->counters.dispatches++;
+            {
+                static uint32_t s_dispind = 0;
+                if (s_dispind++ < 4u) VKLOG("DispInd #%u: off=%u [REAL]", s_dispind, op.u0);
+            }
+            try_execute_dispatch_locked(st, 0, 0, 0, op.obj0, op.u0);
             break;
         case kCmdCopyResource:
         case kCmdCopySubresourceRegion: {
@@ -4781,9 +4842,24 @@ uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots]{};
 uint64_t child_vtbl[kChildSlots]{};
 std::once_flag vtbl_once;
 
-static HRESULT tramp_unimpl_39(ac::CPUContext&) { g_unimpl_ctx_hits[0]++; return S_OK; }
-static HRESULT tramp_unimpl_40(ac::CPUContext&) { g_unimpl_ctx_hits[1]++; return S_OK; }
-static HRESULT tramp_unimpl_42(ac::CPUContext&) { g_unimpl_ctx_hits[2]++; return S_OK; }
+static HRESULT tramp_unimpl_39(ac::CPUContext& c) {
+    g_unimpl_ctx_hits[0]++;
+    CmdOp op{}; op.kind = kCmdDrawIndexedIndirect; op.obj0 = c.rdx; op.u0 = (uint32_t)c.r8;
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
+static HRESULT tramp_unimpl_40(ac::CPUContext& c) {
+    g_unimpl_ctx_hits[1]++;
+    CmdOp op{}; op.kind = kCmdDrawIndirect; op.obj0 = c.rdx; op.u0 = (uint32_t)c.r8;
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
+static HRESULT tramp_unimpl_42(ac::CPUContext& c) {
+    g_unimpl_ctx_hits[2]++;
+    CmdOp op{}; op.kind = kCmdDispatchIndirect; op.obj0 = c.rdx; op.u0 = (uint32_t)c.r8;
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
 static HRESULT tramp_unimpl_46(ac::CPUContext& c) {
     g_unimpl_ctx_hits[3]++;
     CmdOp op{}; op.kind = kCmdCopySubresourceRegion;
