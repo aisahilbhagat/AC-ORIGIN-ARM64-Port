@@ -679,6 +679,88 @@ struct WasapiBackend {
     double sum_sq = 0.0;
     uint64_t stat_samples = 0;
 
+    // postlift197: Lock-free SPSC stereo F32 ring for Bink/MP4 AAC clip audio mixing.
+    static constexpr uint32_t kClipRingFrames = 65536u; // power of 2 (~1.36s @ 48 kHz)
+    static constexpr uint32_t kClipRingMask = kClipRingFrames - 1u;
+    std::vector<float> clip_ring = std::vector<float>((size_t)kClipRingFrames * 2u, 0.0f);
+    std::atomic<uint64_t> clip_write_pos{0};
+    std::atomic<uint64_t> clip_read_pos{0};
+    std::atomic<uint64_t> clip_frames_pushed{0};
+    std::atomic<uint64_t> clip_nonzero{0};
+    std::atomic<float> clip_peak{0.0f};
+    std::atomic<double> clip_sum_sq{0.0};
+    std::atomic<uint64_t> clip_stat_samples{0};
+    double clip_resample_pos = 0.0;
+
+    void clip_clear() {
+        clip_read_pos.store(clip_write_pos.load(std::memory_order_acquire), std::memory_order_release);
+        clip_resample_pos = 0.0;
+    }
+
+    uint64_t clip_queued() const {
+        const uint64_t w = clip_write_pos.load(std::memory_order_acquire);
+        const uint64_t r = clip_read_pos.load(std::memory_order_acquire);
+        return (w >= r) ? (w - r) : 0ull;
+    }
+
+    size_t clip_push_f32(const float* src, size_t in_frames, uint32_t src_sr, uint32_t src_ch, float vol) {
+        if (!src || in_frames == 0 || src_sr == 0 || src_ch == 0) return 0;
+        const uint32_t dst_sr = (sample_rate >= 8000) ? (uint32_t)sample_rate : kDefaultSampleRate;
+        const double step = (double)src_sr / (double)dst_sr;
+        uint64_t w = clip_write_pos.load(std::memory_order_relaxed);
+        const uint64_t r = clip_read_pos.load(std::memory_order_acquire);
+        size_t free_space = (w >= r && kClipRingFrames > (w - r)) ? (size_t)(kClipRingFrames - (w - r)) : 0u;
+        size_t pushed = 0u;
+        double pos = clip_resample_pos;
+        float pk = clip_peak.load(std::memory_order_relaxed);
+        double sq = 0.0;
+        uint64_t nz = 0;
+
+        while (pushed < free_space) {
+            const size_t idx0 = (size_t)pos;
+            if (idx0 >= in_frames) break;
+            const size_t idx1 = (idx0 + 1u < in_frames) ? (idx0 + 1u) : idx0;
+            const float frac = (float)(pos - (double)idx0);
+            float l0, r0, l1, r1;
+            if (src_ch == 1u) {
+                l0 = r0 = src[idx0];
+                l1 = r1 = src[idx1];
+            } else {
+                l0 = src[idx0 * src_ch + 0u];
+                r0 = src[idx0 * src_ch + 1u];
+                l1 = src[idx1 * src_ch + 0u];
+                r1 = src[idx1 * src_ch + 1u];
+            }
+            float l = (l0 + (l1 - l0) * frac) * vol;
+            float rv = (r0 + (r1 - r0) * frac) * vol;
+            if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
+            if (rv > 1.0f) rv = 1.0f; else if (rv < -1.0f) rv = -1.0f;
+            const uint32_t slot = (uint32_t)((w + pushed) & kClipRingMask) * 2u;
+            clip_ring[slot + 0u] = l;
+            clip_ring[slot + 1u] = rv;
+            const float al = std::fabs(l), ar = std::fabs(rv);
+            if (al > pk) pk = al;
+            if (ar > pk) pk = ar;
+            if (al > 1e-5f) ++nz;
+            if (ar > 1e-5f) ++nz;
+            sq += (double)l * (double)l + (double)rv * (double)rv;
+            ++pushed;
+            pos += step;
+        }
+        clip_resample_pos = (pos >= (double)in_frames) ? (pos - (double)in_frames) : pos;
+        if (pushed > 0) {
+            clip_write_pos.store(w + pushed, std::memory_order_release);
+            clip_frames_pushed.fetch_add(pushed, std::memory_order_relaxed);
+            if (nz) clip_nonzero.fetch_add(nz, std::memory_order_relaxed);
+            float cur_pk = clip_peak.load(std::memory_order_relaxed);
+            while (pk > cur_pk && !clip_peak.compare_exchange_weak(cur_pk, pk, std::memory_order_relaxed)) {}
+            double cur_sq = clip_sum_sq.load(std::memory_order_relaxed);
+            while (!clip_sum_sq.compare_exchange_weak(cur_sq, cur_sq + sq, std::memory_order_relaxed)) {}
+            clip_stat_samples.fetch_add((uint64_t)pushed * 2ull, std::memory_order_relaxed);
+        }
+        return pushed;
+    }
+
     void signal_event() {
         uint64_t h = event_handle.load(std::memory_order_acquire);
         if (!h) return;
@@ -706,18 +788,24 @@ struct WasapiBackend {
         const uint32_t pad = (uint32_t)nframes - take;
         if (pad > 0) underruns.fetch_add(1, std::memory_order_relaxed);
 
+        uint64_t cr = clip_read_pos.load(std::memory_order_relaxed);
+        const uint64_t cw = clip_write_pos.load(std::memory_order_acquire);
+        const uint64_t c_avail = (cw >= cr) ? (cw - cr) : 0ull;
+        const uint32_t c_take = (uint32_t)std::min<uint64_t>(c_avail, (uint64_t)nframes);
+
         if (hw_fmt == AAUDIO_FORMAT_PCM_I16) {
             int16_t* dst = static_cast<int16_t*>(data);
-            for (uint32_t f = 0; f < take; ++f) {
+            for (uint32_t f = 0; f < (uint32_t)nframes; ++f) {
                 const uint32_t slot = (uint32_t)((r + f) & kRingMask) * ch;
+                const uint32_t cslot = (uint32_t)((cr + f) & kClipRingMask) * 2u;
                 for (uint32_t c = 0; c < ch; ++c) {
-                    float v = ring[slot + c];
+                    float v = (f < take) ? ring[slot + c] : 0.0f;
+                    if (f < c_take) v += clip_ring[cslot + (c < 2u ? c : 0u)];
                     if (v > 1.0f) v = 1.0f;
                     else if (v < -1.0f) v = -1.0f;
                     dst[f * ch + c] = (int16_t)(v * 32767.0f);
                 }
             }
-            if (pad > 0) std::memset(dst + take * ch, 0, (size_t)pad * ch * sizeof(int16_t));
         } else {
             float* dst = static_cast<float*>(data);
             for (uint32_t f = 0; f < take; ++f) {
@@ -725,6 +813,20 @@ struct WasapiBackend {
                 std::memcpy(dst + f * ch, &ring[slot], ch * sizeof(float));
             }
             if (pad > 0) std::memset(dst + take * ch, 0, (size_t)pad * ch * sizeof(float));
+            if (c_take > 0) {
+                for (uint32_t f = 0; f < c_take; ++f) {
+                    const uint32_t cslot = (uint32_t)((cr + f) & kClipRingMask) * 2u;
+                    for (uint32_t c = 0; c < ch; ++c) {
+                        float v = dst[f * ch + c] + clip_ring[cslot + (c < 2u ? c : 0u)];
+                        if (v > 1.0f) v = 1.0f;
+                        else if (v < -1.0f) v = -1.0f;
+                        dst[f * ch + c] = v;
+                    }
+                }
+            }
+        }
+        if (c_take > 0) {
+            clip_read_pos.store(cr + c_take, std::memory_order_release);
         }
 
         const uint64_t new_r = r + take;
@@ -736,13 +838,22 @@ struct WasapiBackend {
         if (remaining <= kClientBufferFrames / 2u) signal_event();
 
         if (cb == 1 || cb == 50 || (cb % 200) == 0) {
-            float pk = peak.load(std::memory_order_relaxed);
+            float pk = std::max(peak.load(std::memory_order_relaxed),
+                                clip_peak.load(std::memory_order_relaxed));
             double rms = 0.0;
+            double total_sq = clip_sum_sq.load(std::memory_order_relaxed);
+            uint64_t total_n = clip_stat_samples.load(std::memory_order_relaxed);
             {
-                std::lock_guard<std::mutex> lk(stat_mtx);
-                if (stat_samples > 0) rms = std::sqrt(sum_sq / (double)stat_samples);
+                std::unique_lock<std::mutex> lk(stat_mtx, std::try_to_lock);
+                if (lk.owns_lock()) {
+                    total_sq += sum_sq;
+                    total_n += stat_samples;
+                }
             }
-            WLOG("[REAL] AAudio health: sr=%d ch=%d fmt=%d cb=%llu wr=%llu pl=%llu ur=%llu pad=%llu peak=%.4f rms=%.5f nz=%llu",
+            if (total_n > 0) rms = std::sqrt(total_sq / (double)total_n);
+            const uint64_t total_nz = nonzero_samples.load(std::memory_order_relaxed) +
+                                      clip_nonzero.load(std::memory_order_relaxed);
+            WLOG("[REAL] AAudio health: sr=%d ch=%d fmt=%d cb=%llu wr=%llu pl=%llu ur=%llu pad=%llu peak=%.4f rms=%.5f nz=%llu clipPush=%llu",
                  sample_rate, channels, (int)hw_fmt,
                  (unsigned long long)cb,
                  (unsigned long long)frames_written.load(std::memory_order_relaxed),
@@ -750,7 +861,8 @@ struct WasapiBackend {
                  (unsigned long long)underruns.load(std::memory_order_relaxed),
                  (unsigned long long)remaining,
                  pk, rms,
-                 (unsigned long long)nonzero_samples.load(std::memory_order_relaxed));
+                 (unsigned long long)total_nz,
+                 (unsigned long long)clip_frames_pushed.load(std::memory_order_relaxed));
         }
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
@@ -1224,6 +1336,23 @@ static void init_vtables() {
 } // namespace wasapi
 
 extern "C" {
+
+void ac_aaudio_clip_clear() {
+    wasapi::g_wasapi.clip_clear();
+}
+
+uint32_t ac_aaudio_sample_rate() {
+    return (wasapi::g_wasapi.sample_rate >= 8000) ? (uint32_t)wasapi::g_wasapi.sample_rate : 48000u;
+}
+
+uint64_t ac_aaudio_clip_queued_frames() {
+    return wasapi::g_wasapi.clip_queued();
+}
+
+size_t ac_aaudio_clip_push_f32(const float* interleaved_lr, size_t frames,
+                               uint32_t src_sr, uint32_t src_ch, float vol) {
+    return wasapi::g_wasapi.clip_push_f32(interleaved_lr, frames, src_sr, src_ch, vol);
+}
 
 bool is_wasapi_clsid(const void* clsid) {
     if (!clsid) return false;

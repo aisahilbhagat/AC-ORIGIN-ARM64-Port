@@ -29,6 +29,14 @@
 #include <cstdint>
 #include <cstddef>
 
+extern "C" {
+void ac_aaudio_clip_clear();
+uint32_t ac_aaudio_sample_rate();
+uint64_t ac_aaudio_clip_queued_frames();
+size_t ac_aaudio_clip_push_f32(const float* interleaved_lr, size_t frames,
+                               uint32_t src_sr, uint32_t src_ch, float vol);
+}
+
 namespace acshim {
 
 // ---------------------------------------------------------------------
@@ -90,8 +98,8 @@ struct BinkHandle {
     uint32_t frame_count = 0;
     uint32_t current_frame = 0;
     bool playing = false;
-    bool paused = false;
-    float volume = 1.0f;
+    std::atomic<bool> paused{false};
+    std::atomic<float> volume{1.0f};
     std::string clip_name;
     uint32_t pause_logs = 0;
     uint32_t eof_next_logs = 0;
@@ -105,13 +113,29 @@ struct BinkHandle {
     uint32_t wait_logs = 0;
     uint32_t doframe_logs = 0;
 
-    // MediaCodec state
+    // MediaCodec video state
     AMediaExtractor* extractor = nullptr;
     AMediaFormat* video_format = nullptr;
     AMediaCodec* codec = nullptr;
     int media_fd = -1;
     ANativeWindow* surface = nullptr; // Unused (bytebuffer YUV output path)
     std::thread decoder_thread;
+
+    // postlift197: MediaCodec AAC audio decode -> AAudio clip mixer (optional; trackless keeps [STUB:no-audio])
+    AMediaExtractor* audio_extractor = nullptr;
+    AMediaFormat* audio_format = nullptr;
+    AMediaCodec* audio_codec = nullptr;
+    int audio_fd = -1;
+    std::string audio_mime;
+    int32_t audio_sr = 48000;
+    int32_t audio_ch = 2;
+    int32_t audio_pcm_enc = 2; // ENCODING_PCM_16BIT=2, ENCODING_PCM_FLOAT=4
+    bool has_audio = false;
+    std::thread audio_thread;
+    std::atomic<bool> audio_running{false};
+    std::atomic<uint64_t> audio_frames_decoded{0};
+    std::atomic<float> audio_peak{0.0f};
+    std::atomic<int64_t> open_ms{0};
     std::mutex frame_mutex;
     std::condition_variable frame_cv;
     std::condition_variable consume_cv;
@@ -432,6 +456,136 @@ static void bink_decoder_loop(BinkHandle* bink) {
     bink->thread_running = false;
 }
 
+// postlift197: Decode MP4 AAC audio track to PCM F32 and feed the live WASAPI->AAudio mixer.
+static void bink_audio_loop(BinkHandle* bink) {
+    const char* mime = bink->audio_mime.empty() ? "audio/mp4a-latm" : bink->audio_mime.c_str();
+    AMediaCodec* codec = AMediaCodec_createDecoderByType(mime);
+    if (!codec) {
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkAudio: no decoder for mime=%s [STUB:no-audio]", mime);
+#endif
+        bink->audio_running = false;
+        return;
+    }
+    media_status_t st = AMediaCodec_configure(codec, bink->audio_format, nullptr, nullptr, 0);
+    if (st != AMEDIA_OK) {
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkAudio: configure failed st=%d [STUB:no-audio]", (int)st);
+#endif
+        AMediaCodec_delete(codec);
+        bink->audio_running = false;
+        return;
+    }
+    st = AMediaCodec_start(codec);
+    if (st != AMEDIA_OK) {
+        AMediaCodec_delete(codec);
+        bink->audio_running = false;
+        return;
+    }
+    bink->audio_codec = codec;
+
+    int32_t out_sr = bink->audio_sr > 0 ? bink->audio_sr : 48000;
+    int32_t out_ch = bink->audio_ch > 0 ? bink->audio_ch : 2;
+    int32_t out_enc = bink->audio_pcm_enc;
+    std::vector<float> tmp_f32;
+    bool input_eos = false;
+    bool output_eos = false;
+    uint64_t total_frames = 0;
+    float local_pk = 0.0f;
+
+    while (bink->audio_running.load(std::memory_order_relaxed) && !output_eos) {
+        if (bink->paused.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        // Backpressure so the clip ring keeps <= ~250 ms buffered (zero overrun drops).
+        const uint32_t max_q = ac_aaudio_sample_rate() / 4u;
+        while (bink->audio_running.load(std::memory_order_relaxed) &&
+               !bink->paused.load(std::memory_order_relaxed) &&
+               ac_aaudio_clip_queued_frames() > max_q) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (!bink->audio_running.load(std::memory_order_relaxed)) break;
+
+        if (!input_eos) {
+            ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec, 5000);
+            if (in_idx >= 0) {
+                size_t in_cap = 0;
+                uint8_t* in_buf = AMediaCodec_getInputBuffer(codec, (size_t)in_idx, &in_cap);
+                ssize_t sz = in_buf ? AMediaExtractor_readSampleData(bink->audio_extractor, in_buf, in_cap) : -1;
+                if (sz < 0) {
+                    AMediaCodec_queueInputBuffer(codec, (size_t)in_idx, 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                    input_eos = true;
+                } else {
+                    int64_t pts = AMediaExtractor_getSampleTime(bink->audio_extractor);
+                    AMediaCodec_queueInputBuffer(codec, (size_t)in_idx, 0, (size_t)sz, (uint64_t)(pts > 0 ? pts : 0), 0);
+                    AMediaExtractor_advance(bink->audio_extractor);
+                }
+            }
+        }
+
+        AMediaCodecBufferInfo info{};
+        ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(codec, &info, 5000);
+        if (out_idx >= 0) {
+            if (info.size > 0 && out_ch > 0) {
+                size_t out_cap = 0;
+                uint8_t* out_buf = AMediaCodec_getOutputBuffer(codec, (size_t)out_idx, &out_cap);
+                if (out_buf) {
+                    const uint8_t* pcm = out_buf + info.offset;
+                    const bool is_f32 = (out_enc == 4);
+                    const size_t bps = is_f32 ? 4u : 2u;
+                    const size_t samples = (size_t)info.size / bps;
+                    const size_t frames = samples / (size_t)out_ch;
+                    tmp_f32.resize(frames * (size_t)out_ch);
+                    if (is_f32) {
+                        std::memcpy(tmp_f32.data(), pcm, frames * (size_t)out_ch * 4u);
+                    } else {
+                        const int16_t* s16 = reinterpret_cast<const int16_t*>(pcm);
+                        for (size_t k = 0; k < frames * (size_t)out_ch; ++k) {
+                            tmp_f32[k] = (float)s16[k] / 32768.0f;
+                        }
+                    }
+                    for (size_t k = 0; k < frames * (size_t)out_ch; ++k) {
+                        float av = std::fabs(tmp_f32[k]);
+                        if (av > local_pk) local_pk = av;
+                    }
+                    const float vol = std::clamp(bink->volume.load(std::memory_order_relaxed), 0.0f, 1.0f);
+                    size_t off = 0;
+                    while (off < frames && bink->audio_running.load(std::memory_order_relaxed)) {
+                        size_t pushed = ac_aaudio_clip_push_f32(
+                            tmp_f32.data() + off * (size_t)out_ch,
+                            frames - off, (uint32_t)out_sr, (uint32_t)out_ch, vol);
+                        if (pushed == 0) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                            continue;
+                        }
+                        off += pushed;
+                    }
+                    total_frames += frames;
+                }
+            }
+            if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) output_eos = true;
+            AMediaCodec_releaseOutputBuffer(codec, (size_t)out_idx, false);
+        } else if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+            AMediaFormat* ofmt = AMediaCodec_getOutputFormat(codec);
+            if (ofmt) {
+                int32_t sr = 0, ch = 0, enc = 0;
+                if (AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, &sr) && sr > 0) out_sr = sr;
+                if (AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &ch) && ch > 0) out_ch = ch;
+                if (AMediaFormat_getInt32(ofmt, "pcm-encoding", &enc) && (enc == 2 || enc == 4)) out_enc = enc;
+                AMediaFormat_delete(ofmt);
+            }
+        }
+    }
+
+    bink->audio_frames_decoded.store(total_frames, std::memory_order_relaxed);
+    bink->audio_peak.store(local_pk, std::memory_order_relaxed);
+    AMediaCodec_stop(codec);
+    AMediaCodec_delete(codec);
+    bink->audio_codec = nullptr;
+    bink->audio_running = false;
+}
+
 // ---------------------------------------------------------------------
 // Bink API Implementation (matching bink2w64 signatures)
 
@@ -636,6 +790,44 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
             bink->eof = true;
             generate_blank_frame(bink.get());
         } else {
+            // postlift197: Open a dedicated dup(fd) extractor for the first audio track (if any).
+            if (audio_tracks > 0 && bink->media_fd >= 0) {
+                int afd = dup(bink->media_fd);
+                if (afd >= 0) {
+                    AMediaExtractor* aex = AMediaExtractor_new();
+                    if (aex && AMediaExtractor_setDataSourceFd(aex, afd, 0, file_sz) == AMEDIA_OK) {
+                        const size_t atc = AMediaExtractor_getTrackCount(aex);
+                        for (size_t i = 0; i < atc; ++i) {
+                            AMediaFormat* afmt = AMediaExtractor_getTrackFormat(aex, i);
+                            if (!afmt) continue;
+                            const char* amime = nullptr;
+                            if (AMediaFormat_getString(afmt, AMEDIAFORMAT_KEY_MIME, &amime) && amime &&
+                                strncmp(amime, "audio/", 6) == 0) {
+                                AMediaExtractor_selectTrack(aex, i);
+                                bink->audio_mime = amime;
+                                bink->audio_format = afmt;
+                                afmt = nullptr;
+                                int32_t sr = 0, ch = 0, enc = 2;
+                                if (AMediaFormat_getInt32(bink->audio_format, AMEDIAFORMAT_KEY_SAMPLE_RATE, &sr) && sr > 0)
+                                    bink->audio_sr = sr;
+                                if (AMediaFormat_getInt32(bink->audio_format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &ch) && ch > 0)
+                                    bink->audio_ch = ch;
+                                if (AMediaFormat_getInt32(bink->audio_format, "pcm-encoding", &enc) && (enc == 2 || enc == 4))
+                                    bink->audio_pcm_enc = enc;
+                                bink->audio_extractor = aex;
+                                bink->audio_fd = afd;
+                                bink->has_audio = true;
+                                break;
+                            }
+                            if (afmt) AMediaFormat_delete(afmt);
+                        }
+                    }
+                    if (!bink->has_audio) {
+                        if (aex) AMediaExtractor_delete(aex);
+                        close(afd);
+                    }
+                }
+            }
             if (bink->width == 0) bink->width = 1920;
             if (bink->height == 0) bink->height = 1080;
             if (bink->fps_num == 0) bink->fps_num = 30;
@@ -646,16 +838,23 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
             generate_blank_frame(bink.get()); // fallback buffer if BinkCopyToBuffer precedes decode
 #if defined(__ANDROID__)
             __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                                "BinkOpen: opened %s (%ux%u @ %u/%u fps, flags=0x%x, mime=%s, est_frames=%u, audio_tracks=%u [STUB:no-audio]) [REAL:video-open]",
+                                "BinkOpen: opened %s (%ux%u @ %u/%u fps, flags=0x%x, mime=%s, est_frames=%u, audio_tracks=%u %s) [REAL:video-open]",
                                 path.c_str(), bink->width, bink->height, bink->fps_num, bink->fps_den,
-                                flags, bink->video_mime.c_str(), bink->frame_count, audio_tracks);
+                                flags, bink->video_mime.c_str(), bink->frame_count, audio_tracks,
+                                bink->has_audio ? "[REAL:aac->aaudio]" : "[STUB:no-audio]");
 #endif
         }
     }
     init_guest_bink(bink.get(), flags);
     if (bink->playing && bink->extractor) {
+        bink->open_ms.store((int64_t)now_ms(), std::memory_order_relaxed);
         bink->thread_running = true;
         bink->decoder_thread = std::thread(bink_decoder_loop, bink.get());
+        if (bink->has_audio && bink->audio_extractor) {
+            ac_aaudio_clip_clear();
+            bink->audio_running = true;
+            bink->audio_thread = std::thread(bink_audio_loop, bink.get());
+        }
     }
     const uint64_t ret_handle = reinterpret_cast<uint64_t>(&bink->guest);
     g_binks.push_back(std::move(bink));
@@ -684,12 +883,41 @@ AC_EXPORT void BinkClose(uint64_t handle) {
                         owned->delivered_frames, owned->reg_total_frames);
 #endif
 
-    // Stop decoder thread outside g_bink_mutex so wait/doframe never deadlock.
+    // Stop decoder threads outside g_bink_mutex so wait/doframe never deadlock.
     owned->thread_running = false;
+    owned->audio_running = false;
     owned->consume_cv.notify_all();
     owned->frame_cv.notify_all();
+    if (owned->audio_thread.joinable()) {
+        owned->audio_thread.join();
+    }
+    if (owned->has_audio) {
+        const int64_t vdur = (int64_t)now_ms() - owned->open_ms.load(std::memory_order_relaxed);
+        const uint64_t af = owned->audio_frames_decoded.load(std::memory_order_relaxed);
+        const int64_t adur = owned->audio_sr > 0 ? (int64_t)((af * 1000ull) / (uint64_t)owned->audio_sr) : 0;
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "BinkAudio: closed clip=%s sr=%d ch=%d dec_frames=%llu a_ms=%lld v_ms=%lld pk=%.4f [REAL:aac->aaudio]",
+                            owned->clip_name.c_str(), owned->audio_sr, owned->audio_ch,
+                            (unsigned long long)af, (long long)adur, (long long)vdur,
+                            owned->audio_peak.load(std::memory_order_relaxed));
+#endif
+        ac_aaudio_clip_clear();
+    }
     if (owned->decoder_thread.joinable()) {
         owned->decoder_thread.join();
+    }
+    if (owned->audio_extractor) {
+        AMediaExtractor_delete(owned->audio_extractor);
+        owned->audio_extractor = nullptr;
+    }
+    if (owned->audio_format) {
+        AMediaFormat_delete(owned->audio_format);
+        owned->audio_format = nullptr;
+    }
+    if (owned->audio_fd >= 0) {
+        close(owned->audio_fd);
+        owned->audio_fd = -1;
     }
     if (owned->extractor) {
         AMediaExtractor_delete(owned->extractor);
