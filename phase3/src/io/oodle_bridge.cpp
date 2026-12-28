@@ -9,6 +9,7 @@
 
 #include "host_internal.hpp"
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -24,6 +25,10 @@ constexpr size_t kMaxWindowPrefix = 16u * 1024u * 1024u;
 
 static std::atomic<uint64_t> g_oodle_ok{0};
 static std::atomic<uint64_t> g_oodle_fail{0};
+// postlift187: temporary Oodle CPU-time counters (removed cleanly in postlift189).
+static std::atomic<uint64_t> g_prof_oodle_calls{0};
+static std::atomic<uint64_t> g_prof_oodle_us{0};
+static std::atomic<uint64_t> g_prof_oodle_bytes{0};
 
 struct StreamDecoder {
     KrakenDecoder* dec = nullptr;
@@ -39,6 +44,12 @@ static std::vector<std::unique_ptr<StreamDecoder>> g_decoders;
 } // namespace
 
 extern "C" {
+
+void ac_oodle_prof_get(uint64_t* calls, uint64_t* us, uint64_t* bytes_out) {
+    if (calls) *calls = g_prof_oodle_calls.load(std::memory_order_relaxed);
+    if (us) *us = g_prof_oodle_us.load(std::memory_order_relaxed);
+    if (bytes_out) *bytes_out = g_prof_oodle_bytes.load(std::memory_order_relaxed);
+}
 
 // Exact Win64 oo2core_4_win64.dll!OodleLZ_Decompress signature (14 args).
 // Returns rawLen on success, 0 on failure (OO_SINTa).
@@ -91,9 +102,15 @@ size_t OodleLZ_Decompress(
     }
     std::memset(t_dst_pad.data() + prefix + rawLen, 0, kOozSafeSpace);
 
+    const auto t0 = std::chrono::steady_clock::now();
     int dec_ret = Kraken_DecompressWindowed(t_src_pad.data(), compBufSize, t_dst_pad.data(), prefix, rawLen);
     if (dec_ret == (int)rawLen) {
         std::memcpy(dst, t_dst_pad.data() + prefix, rawLen);
+        const uint64_t dt = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        g_prof_oodle_calls.fetch_add(1ull, std::memory_order_relaxed);
+        g_prof_oodle_us.fetch_add(dt, std::memory_order_relaxed);
+        g_prof_oodle_bytes.fetch_add((uint64_t)rawLen, std::memory_order_relaxed);
         const uint64_t ok = g_oodle_ok.fetch_add(1, std::memory_order_relaxed);
         if (ok < 8 || ok == 99 || ok == 999) {
             const uint8_t b0 = compBufSize > 0 ? src[0] : 0;

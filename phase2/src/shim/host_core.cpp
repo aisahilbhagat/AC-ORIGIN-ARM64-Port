@@ -26,9 +26,12 @@ static Profile g_profile = Profile::B;
 static std::mutex g_handle_mutex;
 static std::vector<HObj*> g_handles;
 // postlift186: 64-sharded O(1) maps replace global mutex + linear std::vector scan.
+// postlift187: per-shard gen counter + 16-slot thread_local caches eliminate shard
+// mutex + unordered_map lookup + shared_ptr refcount traffic on hot CS/SRW paths.
 static constexpr size_t kSyncShards = 64u;
 struct CsShard {
     std::mutex mtx;
+    std::atomic<uint64_t> gen{1};
     std::unordered_map<uint64_t, std::shared_ptr<std::recursive_mutex>> map;
 };
 struct SrwShard {
@@ -293,7 +296,10 @@ extern "C" uint64_t sh_GetCurrentProcess(CPUContext&, uint64_t*) { return ~0ull;
 extern "C" uint64_t sh_GetCurrentThread(CPUContext&, uint64_t*) { return ~1ull; }
 extern "C" uint64_t sh_GetCurrentProcessId(CPUContext&, uint64_t*) { return (uint64_t)getpid(); }
 extern "C" uint64_t sh_GetCurrentThreadId(CPUContext&, uint64_t*) {
-    return (uint64_t)std::hash<std::thread::id>{}(std::this_thread::get_id());
+    // postlift187: cache Linux TID (matches teb+0x48 and Win32 32-bit DWORD semantics).
+    static thread_local uint32_t t_tid = 0;
+    if (__builtin_expect(!t_tid, 0)) t_tid = (uint32_t)gettid();
+    return (uint64_t)t_tid;
 }
 extern "C" uint64_t sh_GetCurrentProcessorNumber(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_OutputDebugStringA(CPUContext&, uint64_t* a) {
@@ -615,44 +621,83 @@ extern "C" uint64_t sh_InitializeCriticalSection(CPUContext&, uint64_t* a) {
     CsShard& sh = g_cs_shards[sync_shard_idx(a[0])];
     std::lock_guard<std::mutex> g(sh.mtx);
     sh.map[a[0]] = std::make_shared<std::recursive_mutex>();
+    sh.gen.fetch_add(1ull, std::memory_order_release);
     return 1;
 }
 extern "C" uint64_t sh_InitializeCriticalSectionEx(CPUContext& c, uint64_t* a) { return sh_InitializeCriticalSection(c, a); }
 extern "C" uint64_t sh_InitializeCriticalSectionAndSpinCount(CPUContext& c, uint64_t* a) { return sh_InitializeCriticalSection(c, a); }
-static std::shared_ptr<std::recursive_mutex> find_cs(uint64_t addr) {
+static inline std::recursive_mutex* find_cs(uint64_t addr) {
+    if (__builtin_expect(!addr, 0)) return nullptr;
+    struct CsCacheSlot {
+        uint64_t addr = 0;
+        uint64_t gen = 0;
+        std::shared_ptr<std::recursive_mutex> mtx;
+    };
+    static thread_local CsCacheSlot t_cs_cache[16];
     CsShard& sh = g_cs_shards[sync_shard_idx(addr)];
-    std::lock_guard<std::mutex> g(sh.mtx);
-    auto it = sh.map.find(addr);
-    return (it != sh.map.end()) ? it->second : nullptr;
+    const uint64_t cur_gen = sh.gen.load(std::memory_order_acquire);
+    CsCacheSlot& slot = t_cs_cache[((addr >> 4) ^ (addr >> 9)) & 15u];
+    if (__builtin_expect(slot.addr == addr && slot.gen == cur_gen, 1)) {
+        return slot.mtx.get();
+    }
+    std::shared_ptr<std::recursive_mutex> found;
+    {
+        std::lock_guard<std::mutex> g(sh.mtx);
+        auto it = sh.map.find(addr);
+        if (it != sh.map.end()) found = it->second;
+    }
+    if (!found) return nullptr;
+    slot.addr = addr;
+    slot.gen = cur_gen;
+    slot.mtx = std::move(found);
+    return slot.mtx.get();
 }
 extern "C" uint64_t sh_EnterCriticalSection(CPUContext&, uint64_t* a) {
-    if (auto m = find_cs(a[0])) m->lock();
+    if (auto* m = find_cs(a[0])) m->lock();
     return 0;
 }
 extern "C" uint64_t sh_LeaveCriticalSection(CPUContext&, uint64_t* a) {
-    if (auto m = find_cs(a[0])) m->unlock();
+    if (auto* m = find_cs(a[0])) m->unlock();
     return 0;
 }
 extern "C" uint64_t sh_TryEnterCriticalSection(CPUContext&, uint64_t* a) {
-    auto m = find_cs(a[0]);
+    auto* m = find_cs(a[0]);
     return m && m->try_lock() ? 1 : 0;
 }
 extern "C" uint64_t sh_DeleteCriticalSection(CPUContext&, uint64_t* a) {
     CsShard& sh = g_cs_shards[sync_shard_idx(a[0])];
     std::lock_guard<std::mutex> g(sh.mtx);
     sh.map.erase(a[0]);
+    sh.gen.fetch_add(1ull, std::memory_order_release);
     return 0;
 }
-static std::shared_ptr<std::shared_mutex> find_srw(uint64_t addr) {
-    if (!addr) return nullptr;
+static inline std::shared_mutex* find_srw(uint64_t addr) {
+    if (__builtin_expect(!addr, 0)) return nullptr;
+    struct SrwCacheSlot {
+        uint64_t addr = 0;
+        std::shared_ptr<std::shared_mutex> mtx;
+    };
+    static thread_local SrwCacheSlot t_srw_cache[16];
+    SrwCacheSlot& slot = t_srw_cache[((addr >> 4) ^ (addr >> 9)) & 15u];
+    if (__builtin_expect(slot.addr == addr, 1)) {
+        return slot.mtx.get();
+    }
     SrwShard& sh = g_srw_shards[sync_shard_idx(addr)];
-    std::lock_guard<std::mutex> g(sh.mtx);
-    auto it = sh.map.find(addr);
-    if (it != sh.map.end()) return it->second;
-    // Win32 SRWLOCK is valid when zero-initialized (SRWLOCK_INIT) without InitializeSRWLock.
-    auto m = std::make_shared<std::shared_mutex>();
-    sh.map.emplace(addr, m);
-    return m;
+    std::shared_ptr<std::shared_mutex> m;
+    {
+        std::lock_guard<std::mutex> g(sh.mtx);
+        auto it = sh.map.find(addr);
+        if (it != sh.map.end()) {
+            m = it->second;
+        } else {
+            // Win32 SRWLOCK is valid when zero-initialized (SRWLOCK_INIT) without InitializeSRWLock.
+            m = std::make_shared<std::shared_mutex>();
+            sh.map.emplace(addr, m);
+        }
+    }
+    slot.addr = addr;
+    slot.mtx = std::move(m);
+    return slot.mtx.get();
 }
 extern "C" uint64_t sh_InitializeSRWLock(CPUContext&, uint64_t* a) {
     if (!a[0]) return 0;
