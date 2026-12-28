@@ -14307,7 +14307,7 @@ static void override_007FF420(CPUContext& c) {
             const uint32_t off = (uint32_t)c.rax - (uint32_t)rbp;
             s8(buf_short + off, 0u);
         }
-        c.rcx = 0x034EEF20ull;
+        c.rcx = 0x034EEEC0ull; // postlift143: PE 0x007FF596 -> "Data%s.forge" (was typo 0x034EEF20 = " J6B ")
         c.rdx = buf_short;
         push64(c, 0x007FF59Bull);
         ac_dispatch(c, 0x008A19A0ull);
