@@ -93,11 +93,11 @@ Focused deep-dive guides for systems, recompiler, and Android-port developers:
 
 ## Target Hardware Tiers
 
-Configured in [phase4/src/gfx/vk_backend.hpp](phase4/src/gfx/vk_backend.hpp) and [phase2/src/android_host/hardware_gate.cpp](phase2/src/android_host/hardware_gate.cpp):
+> **Note:** These targets are **for reference only** (baseline configuration from [phase4/src/gfx/vk_backend.hpp](phase4/src/gfx/vk_backend.hpp) and [phase2/src/android_host/hardware_gate.cpp](phase2/src/android_host/hardware_gate.cpp)) and **do not guarantee** that the port will meet these resolution, frame-rate, or RAM targets on final builds.
 
 | Profile | Target Tier | Render Res / Target FPS | RAM Ceiling | Shadows / AO | Texture / TBDR Strategy |
 |---|---|---|---:|---|---|
-| **Profile A** | Adreno (12 GB floor) | `1600×900` @ `40 FPS` *(note: `144 Hz` judder)* | `7.2 GB` | 4 cascades, AO on | hw-BCn (`BC6H_UF16` verified) / ASTC `4×4` |
+| **Profile A** | Adreno (12 GB floor) | `1600×900` @ `40 FPS` or `1280×720` @ `60 FPS` *(note: `40 FPS` judders on `144 Hz`)* | `7.2 GB` | 4 cascades, AO on | hw-BCn (`BC6H_UF16` verified) / ASTC `4×4` |
 | **Profile B** | Mali (8 GB floor) | `1280×720` @ `30 FPS` | `4.6 GB` | 4 cascades, AO off | ASTC `6×6`, `DONT_CARE` |
 | **Profile C** | Mali (6 GB floor) | `1280×720` @ `30 FPS` | `3.2 GB` | 2 cascades, AO off | ASTC `6×6`, mip 0/1 stripped |
 
