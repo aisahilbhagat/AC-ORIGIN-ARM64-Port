@@ -18044,6 +18044,10 @@ static void override_008136C0(CPUContext& c) {
         }
     }
     if (!found) {
+        static std::atomic<uint32_t> s_8136_miss{0};
+        if (s_8136_miss.fetch_add(1, std::memory_order_relaxed) < 8u) {
+            log_info("8136-miss", key, cnt);
+        }
         s32(out_idx, 0xFFFFFFFFu);
         s64(out_pkg, 0);
         s64(arg5, ~0ull);
@@ -19819,6 +19823,20 @@ static void override_02C46FB0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift135: PE 0x020E7540..0x020E755C (NO_PDATA tail-jmp to sub_020F0A80).
+static void override_020E7540(CPUContext& c) {
+    const uint64_t rax = l64(c.rcx + 0x438ull);
+    const int64_t mask = (int64_t)(l64(rax + 8ull) << 32) >> 63;
+    const uint64_t target = (uint64_t)mask & l64(rax);
+    if (target != 0ull) {
+        c.rcx = target;
+        ac_dispatch(c, 0x020F0A80ull);
+        return;
+    }
+    c.rcx = 0ull;
+    c.rsp += 8ull;
+}
+
 // postlift134: PE 0x014F5330..0x014F5438 (sparsehash::erase(iterator) returning next iterator).
 // Bypasses systemic emitter.py:841 bug (movq [mem], xmm emits s64(..., u32[0]) instead of u64[0]).
 static void override_014F5330(CPUContext& c) {
@@ -21258,6 +21276,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02C48DD0u, &override_02C48DD0},
     {0x00760170u, &override_00760170},
     {0x014F5330u, &override_014F5330},
+    {0x020E7540u, &override_020E7540},
     {0x02C85F80u, &override_02C85F80},
     {0x02C92840u, &override_02C92840},
     {0x02CD8CE0u, &override_02CD8CE0},
@@ -23700,6 +23719,7 @@ void sub_02C46FB0(CPUContext& c) { ac::override_02C46FB0(c); }
 void sub_02C48DD0(CPUContext& c) { ac::override_02C48DD0(c); }
 void sub_00760170(CPUContext& c) { ac::override_00760170(c); }
 void sub_014F5330(CPUContext& c) { ac::override_014F5330(c); }
+void sub_020E7540(CPUContext& c) { ac::override_020E7540(c); }
 void sub_02C85F80(CPUContext& c) { ac::override_02C85F80(c); }
 void sub_02C92840(CPUContext& c) { ac::override_02C92840(c); }
 void sub_02CD8CE0(CPUContext& c) { ac::override_02CD8CE0(c); }
