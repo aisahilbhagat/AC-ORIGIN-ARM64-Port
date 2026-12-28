@@ -3332,6 +3332,10 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
         auto rit = g->rs_states.find(st.rs_state);
         if (rit != g->rs_states.end()) mix_bytes(rit->second.desc_bytes, 12);
     }
+    if (has_depth && st.ds_state) {
+        auto dit = g->ds_states.find(st.ds_state);
+        if (dit != g->ds_states.end()) mix_bytes(dit->second.desc_bytes, 12);
+    }
     for (int i = 0; i < 4; ++i) mix(st.vb_strides[i]);
     auto it = g->gfx_pipe_cache.find(key);
     if (it != g->gfx_pipe_cache.end()) return it->second;
@@ -3463,6 +3467,33 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
     dss.depthTestEnable = VK_FALSE;
     dss.depthWriteEnable = VK_FALSE;
     dss.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    if (has_depth && st.ds_state) {
+        auto dit = g->ds_states.find(st.ds_state);
+        if (dit != g->ds_states.end()) {
+            uint32_t d_en = 0, d_wr = 0, d_fn = 2;
+            std::memcpy(&d_en, dit->second.desc_bytes + 0, 4);
+            std::memcpy(&d_wr, dit->second.desc_bytes + 4, 4);
+            std::memcpy(&d_fn, dit->second.desc_bytes + 8, 4);
+            static const VkCompareOp kCmp[9] = {
+                VK_COMPARE_OP_ALWAYS,
+                VK_COMPARE_OP_NEVER,            // 1 D3D11_COMPARISON_NEVER
+                VK_COMPARE_OP_LESS,             // 2 LESS
+                VK_COMPARE_OP_EQUAL,            // 3 EQUAL
+                VK_COMPARE_OP_LESS_OR_EQUAL,    // 4 LESS_EQUAL
+                VK_COMPARE_OP_GREATER,          // 5 GREATER
+                VK_COMPARE_OP_NOT_EQUAL,        // 6 NOT_EQUAL
+                VK_COMPARE_OP_GREATER_OR_EQUAL, // 7 GREATER_EQUAL
+                VK_COMPARE_OP_ALWAYS,           // 8 ALWAYS
+            };
+            dss.depthTestEnable = d_en ? VK_TRUE : VK_FALSE;
+            dss.depthWriteEnable = (d_en && d_wr) ? VK_TRUE : VK_FALSE;
+            dss.depthCompareOp = (d_fn >= 1u && d_fn <= 8u) ? kCmp[d_fn] : VK_COMPARE_OP_LESS_OR_EQUAL;
+            static uint32_t s_dss_logs = 0;
+            if (s_dss_logs++ < 6u) {
+                VKLOG("DSS #%u: en=%u wr=%u fn=%u -> vkCmp=%d", s_dss_logs, d_en, d_wr, d_fn, (int)dss.depthCompareOp);
+            }
+        }
+    }
 
     VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
@@ -3629,7 +3660,7 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
 }
 
 static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, uint32_t u0, uint32_t u1, uint32_t u2, uint32_t u3, uint64_t obj0) {
-    if (!g || !g->initialized || !st.vs || !st.ps) return false;
+    if (!g || !g->initialized || g->device_lost || !st.vs || !st.ps) return false;
     if (!st.bound_rtvs[0]) { g->counters.draws_null_rtv++; return false; }
     auto rit0 = g->rtvs.find(st.bound_rtvs[0]);
     if (rit0 == g->rtvs.end()) { g->counters.draws_offscreen++; return false; }
@@ -4116,9 +4147,9 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             g->counters.dispatches++;
             {
                 static uint32_t s_dispind = 0;
-                if (s_dispind++ < 4u) VKLOG("DispInd #%u: off=%u [REAL]", s_dispind, op.u0);
+                if (s_dispind++ < 4u) VKLOG("DispInd #%u: off=%u [DIAG:gated]", s_dispind, op.u0);
             }
-            try_execute_dispatch_locked(st, 0, 0, 0, op.obj0, op.u0);
+            // [DIAG: postlift206] temporarily gate DispInd to isolate -4 @~frame 690
             break;
         case kCmdCopyResource:
         case kCmdCopySubresourceRegion: {
