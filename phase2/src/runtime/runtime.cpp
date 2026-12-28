@@ -23674,6 +23674,62 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
+        // postlift158: SSE2 packed saturated add/sub, byte/word min/max, and word shift-imm.
+        if (p66 && (op2 == 0xDC || op2 == 0xDD || op2 == 0xD8 || op2 == 0xD9 ||
+                    op2 == 0xDA || op2 == 0xDE || op2 == 0xEA || op2 == 0xEE)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM src{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                if (op2 == 0xDC || op2 == 0xD8 || op2 == 0xDA || op2 == 0xDE) {
+                    uint8_t a[16], b[16], out[16];
+                    std::memcpy(a, &c.xmm[m.reg], 16);
+                    std::memcpy(b, &src, 16);
+                    for (int k = 0; k < 16; ++k) {
+                        if (op2 == 0xDC) out[k] = (uint8_t)((a[k] + b[k] > 255u) ? 255u : (a[k] + b[k]));
+                        else if (op2 == 0xD8) out[k] = (a[k] > b[k]) ? (uint8_t)(a[k] - b[k]) : 0u;
+                        else if (op2 == 0xDA) out[k] = (a[k] < b[k]) ? a[k] : b[k];
+                        else out[k] = (a[k] > b[k]) ? a[k] : b[k];
+                    }
+                    std::memcpy(&c.xmm[m.reg], out, 16);
+                } else {
+                    uint16_t a[8], b[8], out[8];
+                    std::memcpy(a, &c.xmm[m.reg], 16);
+                    std::memcpy(b, &src, 16);
+                    for (int k = 0; k < 8; ++k) {
+                        if (op2 == 0xDD) out[k] = (uint16_t)(((uint32_t)a[k] + b[k] > 65535u) ? 65535u : ((uint32_t)a[k] + b[k]));
+                        else if (op2 == 0xD9) out[k] = (a[k] > b[k]) ? (uint16_t)(a[k] - b[k]) : 0u;
+                        else if (op2 == 0xEA) out[k] = ((int16_t)a[k] < (int16_t)b[k]) ? a[k] : b[k];
+                        else out[k] = ((int16_t)a[k] > (int16_t)b[k]) ? a[k] : b[k];
+                    }
+                    std::memcpy(&c.xmm[m.reg], out, 16);
+                }
+            }
+            return fin(total, 0);
+        }
+        if (p66 && op2 == 0x71) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || !m.is_reg) return false;
+            uint32_t sub = m.reg & 7;
+            if (sub != 2 && sub != 4 && sub != 6) return false;
+            if (avail - i - m.len < 1) return false;
+            uint32_t total = i + m.len + 1;
+            if (commit) {
+                uint8_t sh = p[i + m.len];
+                uint16_t v[8];
+                std::memcpy(v, &c.xmm[m.rm], 16);
+                for (int k = 0; k < 8; ++k) {
+                    if (sub == 6) v[k] = (sh >= 16) ? 0u : (uint16_t)(v[k] << sh);
+                    else if (sub == 2) v[k] = (sh >= 16) ? 0u : (uint16_t)(v[k] >> sh);
+                    else v[k] = (sh >= 16) ? (((int16_t)v[k] < 0) ? 0xFFFFu : 0u)
+                                           : (uint16_t)((int16_t)v[k] >> sh);
+                }
+                std::memcpy(&c.xmm[m.rm], v, 16);
+            }
+            return fin(total, 1);
+        }
     }
     return false;
 }
