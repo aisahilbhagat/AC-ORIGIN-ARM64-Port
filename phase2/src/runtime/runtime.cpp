@@ -12751,6 +12751,56 @@ static void override_031DDABA(CPUContext& c) {
     c.rsp += 8;
 }
 
+static void override_032A85B0(CPUContext& c) {
+    // postlift190: frameless NO_PDATA Havok packed-keyframe unpack (0x032A85B0..0x032A8652).
+    // leaf_step stopped at 0x032A85C3 (movdqu xmm0, [rip+0x638e35]).
+    const uint64_t src = c.rcx;
+    const uint64_t dst = c.rdx;
+    uint16_t q[4];
+    std::memcpy(q, (const void*)xlate(src + 0x10ull), 8);
+    s32(dst + 0x00ull, l32(src + 0x1cull));
+    s32(dst + 0x04ull, l32(src + 0x18ull));
+    uint32_t bias[4];
+    float qscale[4];
+    std::memcpy(bias, (const void*)xlate(kImageBase + 0x038E1400ull), 16);
+    std::memcpy(qscale, (const void*)xlate(kImageBase + 0x046F9D30ull), 16);
+    float x[4];
+    for (int k = 0; k < 4; ++k) {
+        const int32_t iq = (int32_t)(((uint32_t)q[k] << 16) + bias[k]);
+        x[k] = (float)iq * qscale[k];
+    }
+    const float x2[4] = { x[0] * x[0], x[1] * x[1], x[2] * x[2], x[3] * x[3] };
+    const float dot = (x2[2] + x2[0]) + (x2[3] + x2[1]);
+    const float inv = (dot > 0.0f) ? (1.0f / std::sqrt(dot)) : INFINITY;
+    const float out3[4] = { x[0] * inv, x[1] * inv, x[2] * inv, x[3] * inv };
+
+    uint16_t s[4];
+    std::memcpy(s, (const void*)xlate(src + 0x08ull), 8);
+    const uint32_t s32_v[4] = {
+        (uint32_t)s[0] << 16, (uint32_t)s[1] << 16,
+        (uint32_t)s[2] << 16, (uint32_t)s[3] << 16
+    };
+    float s_mul;
+    std::memcpy(&s_mul, &s32_v[3], 4);
+    float out2[4];
+    for (int k = 0; k < 4; ++k) out2[k] = (float)(int32_t)s32_v[k] * s_mul;
+    std::memcpy((void*)xlate(dst + 0x30ull), out3, 16);
+
+    uint16_t t[4];
+    std::memcpy(t, (const void*)xlate(src + 0x00ull), 8);
+    const uint32_t t32_v[4] = {
+        (uint32_t)t[0] << 16, (uint32_t)t[1] << 16,
+        (uint32_t)t[2] << 16, (uint32_t)t[3] << 16
+    };
+    float t_mul;
+    std::memcpy(&t_mul, &t32_v[3], 4);
+    float out1[4];
+    for (int k = 0; k < 4; ++k) out1[k] = (float)(int32_t)t32_v[k] * t_mul;
+    std::memcpy((void*)xlate(dst + 0x20ull), out2, 16);
+    std::memcpy((void*)xlate(dst + 0x10ull), out1, 16);
+    c.rsp += 8;
+}
+
 static void override_02D7B8F0(CPUContext& c) {
     // Frameless NO_PDATA Havok hkTransform::setMul(out=rcx, a=rdx, b=r8)
     // (leaf_step stops at 0x2D7B921 mulps). Copy inputs first to handle aliasing.
@@ -22525,6 +22575,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0317F2CFu, &override_0317F2CF},
     {0x031DDABAu, &override_031DDABA},
     {0x02D7B8F0u, &override_02D7B8F0},
+    {0x032A85B0u, &override_032A85B0},
     {0x02F60E30u, &override_02F60E30},
     {0x010C6560u, &override_010C6560},
     {0x02E32A70u, &override_02E32A70},
