@@ -120,15 +120,17 @@ flowchart LR
 
 ## Documentation Index
 
-Focused deep-dive guides for systems, recompiler, and Android-port developers:
+Focused deep-dive guides for systems, recompiler, and Android-port developers *(note: these notes are live research from an in-progress port — the game is not playable yet, so some findings, offsets, or assumptions may contain bugs or change as bring-up continues)*:
 
-- **[Static Recompiler & Runtime Notes (`docs/RECOMPILER_NOTES.md`)](docs/RECOMPILER_NOTES.md)** — MSVC x64 `.pdata`/chained-unwind census (`105,710` split entries), `NO_PDATA` thunks, switch jump tables, RTTI/EH anomalies, MS x64 shadow-space & per-thread TLS contracts, UCRT/Win32 quirks, systemic `emitter.py` bugs (`crc32v`, `bsrv`, `movq`, scalar `mulss`), `leaf_is_func_entry()`, diagnostic playbook, and `postlift1`–`169` milestone timeline.
-- **[Bink 2 & Android 15 `MediaCodec` (`docs/BINK2_MEDIACODEC.md`)](docs/BINK2_MEDIACODEC.md)** — `134` `.bk2` (`682.20 MB`) manifest, why FFmpeg 9.1 fails on `KB2j`/`KB2i`, `radvideo64.exe BinkConv` → H.264 workflow, reverse-engineered `GuestBink` (`0x400 B`) & `BINKFRAMEBUFFERS` (`0xB8 B`), `BinkWait` polarity, Android 15 `AMediaExtractor_setDataSourceFd` `EACCES` workaround, and backpressured NV12 YUV plane upload.
-- **[AnvilNext 2.0 & Vulkan 1.1 (`docs/ANVIL_AND_VULKAN.md`)](docs/ANVIL_AND_VULKAN.md)** — Host-trampoline COM vtables, `override_00B75F30` 113-split `BindFlags` post-mortem, stock Vulkan `1.1.128` offscreen RTV/DSV `VkRenderPass`/`VkFramebuffer` cache, `SPAK` `6,744/6,744` shader translation & `vkd3d 2.2` fixes, 3-stacked-blocker visual post-mortem, 64 KB page-table allocator, JudyL/`sparsehash`, `.forge`/Oodle/LZO, and Wwise/`AAudio`.
-- **[Post-Rebuild Research (`POST_REBUILD_RESEARCH.md`)](POST_REBUILD_RESEARCH.md)** — ARM64 weak memory ordering, `cmpxchg16b` alignment, Adreno 730 driver quirks, `lmkd`/`ADPF`, modular `.so` split plan, and parked full-rebuild fixes.
+- **[DX11 & DXGI → Vulkan 1.1 Matrix (`docs/DX11_DXGI_MATRIX.md`)](docs/DX11_DXGI_MATRIX.md)** — Slot-by-slot `[REAL]` / `[PARTIAL]` / `[STUB]` matrix for all 7 COM vtables (`ID3D11Device` 43, `DeviceContext` 134, `SwapChain` 36, `Factory1` 14, `Adapter1` 11, `DXGIDevice1` 14, `Child`/`Resource` 11), all 21 `IID_*` GUIDs, and full `DXGI_FORMAT → VkFormat` mapping.
+- **[MSVC x64 CRT/SEH/TLS Cheat Sheet (`docs/MSVC_X64_CHEATSHEET.md`)](docs/MSVC_X64_CHEATSHEET.md)** — Consolidated reference for Win64 calling convention, PE image mapping, `.pdata`/`UNW_FLAG_CHAININFO`, `NO_PDATA` leaves, TEB/PEB/static `.tls`, `.CRT$XCU`/`_initterm`, SEH/EH, UCRT/Win32 shims, and every systemic lifter/Clang/ARM64 bug.
+- **[AnvilNext 2.0 Containers & Subsystem Map (`docs/ANVIL_CONTAINERS_AND_SUBSYSTEMS.md`)](docs/ANVIL_CONTAINERS_AND_SUBSYSTEMS.md)** — `.forge` discovery/mounting, 14-arg Oodle (`8c 02` LZB16 + `8c 0a` Mermaid) & `LZO1X-1`, `SPAK` binary format, Wwise `.pck`/`Init.bnk` + `AAudio`, 64 KB page-table allocator, global RVA/subsystem map, and `postlift184` startup profile.
+- **[Complete Bring-Up History (`docs/BRINGUP_HISTORY.md`)](docs/BRINGUP_HISTORY.md)** — Full sanitized chronicle of every split from `postlift4` (`2edb1c4`) through `postlift184` (`468c570`).
+- **[Static Recompiler & Runtime Notes (`docs/RECOMPILER_NOTES.md`)](docs/RECOMPILER_NOTES.md)** — MSVC x64 `.pdata`/chained-unwind census (`105,710` split entries), `NO_PDATA` thunks, switch jump tables, RTTI/EH anomalies, systemic `emitter.py` bugs (`crc32v`, `bsrv`, `movq`, scalar `mulss`, `call [rsp+N]`, bare-RVA `lea`), `leaf_is_func_entry()`, diagnostic playbook, and milestone timeline.
+- **[Bink 2 & Android 15 `MediaCodec` (`docs/BINK2_MEDIACODEC.md`)](docs/BINK2_MEDIACODEC.md)** — `134` `.bk2` (`682.20 MB`) manifest, `radvideo64.exe BinkConv` → H.264 workflow, `GuestBink` (`0x400 B`) & `BINKFRAMEBUFFERS` (`0xB8 B`), Android 15 `setDataSourceFd` workaround, live `postlift184` playback stats, and the `0x009F2140` `pc_WarningSaving.mp4` scene gate.
+- **[AnvilNext 2.0 & Vulkan 1.1 (`docs/ANVIL_AND_VULKAN.md`)](docs/ANVIL_AND_VULKAN.md)** — Host-trampoline COM vtables, `override_00B75F30` 113-split `BindFlags` post-mortem, stock Vulkan `1.1.128` offscreen `VkRenderPass` cache, `postlift170`–`173` upright 16:9 framing fix, `SPAK` pipeline, HSM state-machine deep dive (`postlift174`–`184`), and startup profile.
+- **[Post-Rebuild Research (`POST_REBUILD_RESEARCH.md`)](POST_REBUILD_RESEARCH.md)** — ARM64 weak memory ordering, `cmpxchg16b` alignment, Adreno 730 driver quirks, `lmkd`/`ADPF`, modular `.so` split plan, parked full-rebuild fixes, and `postlift184` profiling checklist.
 - **Phase Reports:** [Phase 1](phase1/PHASE1_EVIDENCE_REPORT.md) · [Phase 2](phase2/PHASE2_EVIDENCE_REPORT.md) · [Phase 3](phase3/PHASE3_EVIDENCE_REPORT.md) · [Phase 4](phase4/PHASE4_EVIDENCE_REPORT.md) · [ooz Third-Party Notice](phase3/src/io/ooz/THIRD_PARTY_NOTICE.md) · [Asset Modding Map](phase4/ASSET_MODDING_MAP.md)
-
-*(Full per-split bring-up log `phase4/logs/postlift_batch_summary.md` is intentionally kept local/gitignored alongside device logs and PNG dumps.)*
 
 ---
 
@@ -181,7 +183,7 @@ No prebuilt APK or `libacorigins.so` is distributed in this repository or its re
 
 | Path | Contents |
 |---|---|
-| [docs/](docs/) | Deep developer guides (`RECOMPILER_NOTES.md`, `BINK2_MEDIACODEC.md`, `ANVIL_AND_VULKAN.md`) + `screenshots/` proof PNGs |
+| [docs/](docs/) | Full encyclopedia (`RECOMPILER_NOTES.md`, `ANVIL_AND_VULKAN.md`, `DX11_DXGI_MATRIX.md`, `MSVC_X64_CHEATSHEET.md`, `ANVIL_CONTAINERS_AND_SUBSYSTEMS.md`, `BINK2_MEDIACODEC.md`, `BRINGUP_HISTORY.md`) + `screenshots/` proof PNGs |
 | [phase1/](phase1/) | Static PE / IAT / unwind / RTTI / CFG analyzers, evidence report, and offline/vendor C++20 stubs |
 | [phase2/scripts/](phase2/scripts/) | x86-64 → C++20 lifter (`emitter.py`, `lift_to_cpp20.py`), SSE repair patchers, symbol & shim generators |
 | [phase2/include/](phase2/include/) | Runtime/host ABI headers (`ac_runtime.hpp`, `sse_xlate_wrap.hpp`) |

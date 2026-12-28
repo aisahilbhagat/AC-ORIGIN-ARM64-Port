@@ -1,10 +1,12 @@
 # Bink 2 (`bink2w64.dll`) ABI & Android 15 `MediaCodec` Bridge
 
-Technical reference documenting the reverse-engineered **RAD Bink 2** guest ABI contracts, the **offline `.bk2` → H.264 `.mp4` transcoding workflow**, and the **Android 15 `AMediaExtractor` / `AMediaCodec` YUV playback bridge** in [phase3/src/video/bink_mediacodec.cpp](../phase3/src/video/bink_mediacodec.cpp) (`postlift108` → `postlift169`).
+Technical reference documenting the reverse-engineered **RAD Bink 2** guest ABI contracts, the **offline `.bk2` → H.264 `.mp4` transcoding workflow**, the **Android 15 `AMediaExtractor` / `AMediaCodec` YUV playback bridge** in [phase3/src/video/bink_mediacodec.cpp](../phase3/src/video/bink_mediacodec.cpp), and the **`0x009F2140` `pc_WarningSaving.mp4` scene gate** through **`postlift184` (`468c570`)**.
 
 > **Clean-Room & Copyright Notice:** This repository contains no `.bk2`, `.mp4`, or `.avi` video assets and no proprietary RAD/Ubisoft binaries. All media conversions are performed locally by the user on legally owned game files and remain gitignored (`*.mp4`, `*.avi`, `*.bk2`).
+>
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift184` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
-← Back to [README.md](../README.md) · Related: [Recompiler Notes](RECOMPILER_NOTES.md) · [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md)
+← Back to [README.md](../README.md) · Related: [Recompiler Notes](RECOMPILER_NOTES.md) · [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md) · [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) · [Bring-Up History](BRINGUP_HISTORY.md)
 
 ---
 
@@ -94,22 +96,55 @@ On **Android 15** (`HA21MMD4`, Lenovo TB320FC), passing a file path inside app-p
 
 ---
 
-## 4. Backpressured Decode Thread & Live `postlift169` Evidence
+## 4. Backpressured Decode Thread & Live `postlift169` / `postlift184` Evidence
 
 Without backpressure, the hardware `AMediaCodec` thread decodes all 91–181 frames ahead of *AC Origins*' swapchain cadence. Our decode loop ([bink_mediacodec.cpp:298–307](../phase3/src/video/bink_mediacodec.cpp#L298-L307)) holds **at most 1 ready frame** guarded by `frame_mutex` + `consume_cv.wait_for(lk, 20ms, ...)`.
 
-Verified live output from `device_postlift169_late.log` (`d045ddd`, PID `18046`):
+Verified live output from `postlift169` (`d045ddd`, NV12 decode) and **`postlift184` (`468c570`, upright 16:9 + timed launch)**:
 
 ```text
-BinkOpen: opened .../videos/en/Epilepsy.mp4 (1920x1080 @ 30/1 fps, mime=video/avc, est_frames=90, audio_tracks=1 [STUB:no-audio]) [REAL:video-open]
-BinkGetFrameBuffersInfo: total=2 YA=1920x1088 cRcB=960x544 [REAL:yuv-fb]
-BinkRegisterFrameBuffers: total=2 s0(y=0x79a6680000/1920 cr=0x79a6a7c000/1024 cb=0x79a6b04000/1024) [REAL:yuv-fb]
-BinkDecode: out_fmt cf=0x15 stride=1920 slice_h=1080 raw=1920x1080 crop=(0,0)-(0,0) eff=1920x1080
-BinkDecode: EOS after 91 frames
-BinkOpen: opened .../videos/UbisoftLogo.mp4 (... est_frames=180 ...) -> EOS after 181 frames
-BinkOpen: opened .../videos/en/warning_disclaimer.mp4 (... est_frames=180 ...) -> EOS after 181 frames
-BinkOpen: opened .../videos/en/pc_WarningSaving.mp4 (... est_frames=180 ...) -> EOS after 181 frames
+BinkOpen: opened .../videos/en/Epilepsy.mp4 (1920x1080 @ 30/1 fps, flags=0x1100400, mime=video/avc, est_frames=90, audio_tracks=1 [STUB:no-audio]) [REAL:video-open]
+BinkClose: clip=.../videos/en/Epilepsy.mp4 fn=90/90 eof=1 playing=0 paused=1 delivered=90 reg=2
+BinkOpen: opened .../videos/UbisoftLogo.mp4 (1920x1080 @ 30/1 fps, flags=0x1104400, mime=video/avc, est_frames=180, audio_tracks=1 [STUB:no-audio]) [REAL:video-open]
+BinkClose: clip=.../videos/UbisoftLogo.mp4 fn=180/180 eof=1 playing=0 paused=1 delivered=180 reg=2
+BinkOpen: opened .../videos/en/warning_disclaimer.mp4 (1920x1080 @ 30/1 fps, flags=0x1104400, mime=video/avc, est_frames=180, audio_tracks=1 [STUB:no-audio]) [REAL:video-open]
+BinkClose: clip=.../videos/en/warning_disclaimer.mp4 fn=180/180 eof=1 playing=0 paused=1 delivered=180 reg=2
+BinkOpen: opened .../videos/en/pc_WarningSaving.mp4 (1920x1080 @ 30/1 fps, flags=0x1104400, mime=video/avc, est_frames=180, audio_tracks=1 [STUB:no-audio]) [REAL:video-open]
+BinkNextFrame@EOF: clip=.../videos/en/pc_WarningSaving.mp4 fn=180/180 playing=0 paused=0
 ```
 
+| Clip | `open` Flags | Frames | Timed Duration (`postlift184`) | Effective FPS | Status |
+|---|---|---:|---:|---:|---|
+| `en/Epilepsy.mp4` | `0x1100400` | `90` | `8.04s` (`352.87s → 360.92s`) | `~11.2 FPS` | Closed cleanly (`paused=1`) |
+| `UbisoftLogo.mp4` | `0x1104400` | `180` | `12.75s` (`360.93s → 373.68s`) | `~14.1 FPS` | Closed cleanly (upright 16:9, `113,240` colors) |
+| `en/warning_disclaimer.mp4` | `0x1104400` | `180` | `12.86s` (`373.70s → 386.55s`) | `~14.0 FPS` | Closed cleanly (upright 16:9, `1,891` colors) |
+| `en/pc_WarningSaving.mp4` | `0x1104400` | `180` | `@EOF`, awaiting gate | `13.9–14.4 FPS` | Open (`playing=0 paused=0`) |
+
 - `cf=0x15` = `COLOR_FormatYUV420SemiPlanar` (**NV12**, `stride=1920`, `slice_h=1080`); I420 is also supported when returned by other SoC decoders.
+- **Display framing (`postlift170`–`173`):** Upright centered 16:9 (`fit_vp=(0,16 2560×1440)` inside `2560×1472`, `99.00%` crop non-black).
+- **Why playback is `~14 FPS` instead of `30 FPS`:** Measured `Present` cadence holds steady at `4.18–4.33s / 60 frames` (`13.9–14.4 FPS`) due to CPU/upload/swapchain pacing overhead, not `MediaCodec` decode speed.
 - **Unfinished / `[STUB]`:** Embedded `.mp4` audio tracks (`audio_tracks=1 [STUB:no-audio]`) are detected and logged but not yet decoded/mixed into `AAudio`. Zero-copy `AHardwareBuffer` + `VK_KHR_sampler_ycbcr_conversion` remains a future optimization (documented in [POST_REBUILD_RESEARCH.md](../POST_REBUILD_RESEARCH.md#14-deep-dive-bink2w64dll--zero-copy-mediacodec--vulkan-phase3srcvideobink_mediacodeccpp)).
+
+---
+
+## 5. `0x009F2140` — The `pc_WarningSaving.mp4` Scene Gate (`postlift174`–`184`)
+
+Why the first 3 boot clips close immediately while `pc_WarningSaving.mp4` loops at EOF (`fn=180/180 playing=0 paused=0`):
+
+1. `0x015B2CE0` queues `pc_WarningSaving.bk2` with `loop=1` (`[rsi+0x3d] = 1`), waiting for **`0x009F2140`** to increment `[vobj + 0x70]` (`rdy`) past `2` so `0x009F21EF` clears loop bit `0x04`.
+2. **Readiness globals polled by `0x009F2140` (`postlift174`, `a466784`):**
+
+| Global / Object | Relevant Offsets | Observed State (`postlift174`) |
+|---|---|---|
+| `[0x047B0540]` (`mgr_s`) | `+0x3D0`, `+0x2E8`, `+0x288`, `+0x188` | `(0, 0, 0, 0)` — idle |
+| `[0x04BAF220]` (`ui_q`) | `+0xE0`, `+0xF0` | `(0x4, 0)` — idle |
+| `[0x04BAF268] → [+0x70]` (`vobj`) | `+0x68` (`st`), `+0x70` (`rdy`), `+0xC0/+0xC4/+0xC8`, `+0xD7/+0xD8/+0xD9` | `st=1, rdy=0, c0=1→1201, c4=-1, c8=-1` |
+| `[0x04BAC970] → [+0xC0] → [+0x1F50] → [+0x10]` (`dst`) | Target world/scene ID | **`0`** (never written!) |
+| `[0x047F4170] → [+0x0] → (masked) → [+0x10]` (`cur`) | Current world/scene ID | **`0x7a045b4708`** |
+
+3. **Root cause trace (`postlift175`–`184`):**
+   - `0x009F2193..0x009F21C3` requires `dst == cur`, so `dst == 0` kept `pc_WarningSaving.mp4` looping indefinitely.
+   - `0x013720CC` intentionally passes `cb=0, a6=0`; the real caller passing callback `r8 = 0x02BF1EA0` (→ `0x015B0AD0` → `cmd 5` → `wm.c0` / `dst`) is `sub_02BF1C30` via **`0x02BF1E00`**.
+   - `0x02BF1E00` spun 1,500+ times re-queuing itself via `sub_0158F300` because `[0x04BAE14F] == 1 && [g_04B9C670 + 0x1DA] == 0`.
+   - `postlift182`–`184` fixed the bare-RVA HSM bug (`0x0084C2D0`/`C340`), 58 HSM `call [rsp+0x70]` dispatchers, and `0x00875280` `kind==2` layout overlap, letting the `f1da=1` poller `0x01331460` run (`call#0..#3 w=0 ready=0`). Next check after clearing `0x032A85B0`: confirm whether `w!=0` → `f1da=1` → `cmd 5` → `dst!=0` closes `pc_WarningSaving.mp4` and opens the Title Screen.
+   - Do **not** force-bypass `dst == cur`, force-clear `0x04BAE14F`, or force-clear loop bit `0x04`.

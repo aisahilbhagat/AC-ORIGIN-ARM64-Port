@@ -1,10 +1,12 @@
 # Static x86-64 → ARM64 Recompiler & Runtime Field Notes
 
-Deep developer reference for the static AOT recompilation pipeline, MSVC x64 binary/ABI discoveries, UCRT/Win32 quirks, Clang/AArch64 traps, and runtime engineering lessons uncovered across Phases 1–4 and live Android bring-up through **`postlift169` (`d045ddd`)**.
+Deep developer reference for the static AOT recompilation pipeline, MSVC x64 binary/ABI discoveries, UCRT/Win32 quirks, Clang/AArch64 traps, and runtime engineering lessons uncovered across Phases 1–4 and live Android bring-up through **`postlift184` (`468c570`)**.
 
 > **Clean-Room & Copyright Notice:** Contains only original engineering notes, ABI contracts, RVAs, struct offsets, and diagnostic findings. No proprietary game binaries, assets, shader packs, or full disassembly dumps are included.
+>
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift184` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
-← Back to [README.md](../README.md) · Related: [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
+← Back to [README.md](../README.md) · Related: [MSVC x64 Cheat Sheet](MSVC_X64_CHEATSHEET.md) · [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) · [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md) · [Bring-Up History](BRINGUP_HISTORY.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
 
 ---
 
@@ -262,7 +264,7 @@ Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`697
 
 ## 7. Selected Bring-Up Milestone Timeline
 
-*(Full per-split log lives locally in gitignored `phase4/logs/postlift_batch_summary.md`.)*
+*(Full per-split log published publicly in [BRINGUP_HISTORY.md](BRINGUP_HISTORY.md).)*
 
 | Split | Commit | Milestone |
 |---|---|---|

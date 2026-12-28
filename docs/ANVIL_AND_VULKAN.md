@@ -1,10 +1,12 @@
 # AnvilNext 2.0 Internals, D3D11 → Vulkan 1.1 & Shader/Audio Pipeline
 
-Deep developer reference covering **AnvilNext 2.0 / Scimitar** engine internals, **COM/D3D11 → Vulkan 1.1** translation lessons, the **`override_00B75F30` `BindFlags` post-mortem**, the **`postlift169` offscreen `VkRenderPass` cache**, the **`SPAK` `6,744 / 6,744` shader pipeline**, and **`.forge` / Oodle / LZO / Wwise / `AAudio`** bring-up through **`postlift169` (`d045ddd`)**.
+Deep developer reference covering **AnvilNext 2.0 / Scimitar** engine internals, **COM/D3D11 → Vulkan 1.1** translation lessons, the **`override_00B75F30` `BindFlags` post-mortem**, the **`postlift169` offscreen `VkRenderPass` cache**, **upright 16:9 framing (`postlift170`–`173`)**, the **AnvilNext HSM state-machine unlock (`postlift174`–`184`)**, the **`SPAK` `6,744 / 6,744` shader pipeline**, and **`postlift184` (`468c570`) startup profiling**.
 
 > **Clean-Room & Copyright Notice:** No proprietary game binaries, `.forge` archives, `.pck`/`.bnk` audio packs, DXBC/SPIR-V dumps, or `shaders.pack` binaries are included in this repository.
+>
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift184` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
-← Back to [README.md](../README.md) · Related: [Recompiler Notes](RECOMPILER_NOTES.md) · [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
+← Back to [README.md](../README.md) · Related: [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) · [MSVC x64 Cheat Sheet](MSVC_X64_CHEATSHEET.md) · [Recompiler Notes](RECOMPILER_NOTES.md) · [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [Bring-Up History](BRINGUP_HISTORY.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
 
 ---
 
@@ -74,8 +76,13 @@ During `postlift54` (`457e87e`), `override_00B75F30` ([runtime.cpp:18080](../pha
 5. **In-stream `vkCmdClearColorImage` ([vk_backend.cpp:3526](../phase4/src/gfx/vk_backend.cpp#L3526)):** Records clears directly onto the active `frame_cmd` buffer.
 6. **Render-pass-aware pipeline keys ([vk_backend.cpp:3318](../phase4/src/gfx/vk_backend.cpp#L3318)):** Selects `sc_load_rp` vs `render_pass` vs `target_rp` cleanly inside `gfx_pipe_cache`.
 7. **Self-sample SRV hazard guard ([vk_backend.cpp:2952–2954](../phase4/src/gfx/vk_backend.cpp#L2952-L2954)):** Detects when a bound SRV matches an active render-target resource to prevent illegal simultaneous read/write layouts.
-8. **Hardware BCn & `BC6H_UF16` (`postlift119`, `f3af7da`):** `dxgi=94/95` → `VK_FORMAT_BC6H_UFLOAT_BLOCK` (`vk=143`), `dxgi=96` → `VK_FORMAT_BC6H_SFLOAT_BLOCK`, uploading **`bcnHw=2,315`** (`bcnSkip=2`) directly in `postlift169`.
-9. **Rotation caveat (`postlift169`):** [vk_backend.cpp:1093](../phase4/src/gfx/vk_backend.cpp#L1093) sets `ci.preTransform = caps.currentTransform;`, causing the rendered `1920x1080` frame inside the `2560x1079` swapchain to appear rotated **90° CCW** in the lower `74.1%` of the tablet screenshot until a `preTransform` rotation/blit fix is added.
+8. **Hardware BCn & `BC6H_UF16` (`postlift119`, `f3af7da`):** `dxgi=94/95` → `VK_FORMAT_BC6H_UFLOAT_BLOCK` (`vk=143`), `dxgi=96` → `VK_FORMAT_BC6H_SFLOAT_BLOCK`, uploading **`bcnHw=2,315`** (`bcnSkip=2`) in `postlift169` and **`bcnHw=2,320`** (`bcnSkip=6`) in `postlift184`.
+9. **Upright 16:9 Framing Fix (`postlift170`–`173`, `68c8fe2`..`7343f89` — supersedes `postlift169` rotation caveat):**
+   - `postlift169` originally set `ci.preTransform = caps.currentTransform` (`VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR`, `0x2`), producing 90° CCW frames inside the lower `74.1%` of the `2560×1600` capture.
+   - `postlift170` (`68c8fe2`) switched `ci.preTransform` to **`VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR` (`0x1`)** when supported in `caps.supportedTransforms` (`0x1ff`) and added centered 16:9 swapchain viewport fitting (`fit_vp`).
+   - `postlift171`–`173` (`a63e750` / `7343f89`) recreated `VkSurfaceKHR` on `ANativeWindow` resize (`2560×1079` → `2560×1472`) and stored/returned `guest_w`/`guest_h` (`1920×1080`) from `CreateSwapChain`, `GetBuffer`, `GetDesc`, and swapchain recreate — eliminating the right-edge `640×1079` black clip and bringing crop non-black coverage from `74.1%` → **`99.00%`** (`postlift184_ubisoft_logo.png`: `113,240` unique colors; `postlift184_warning_disclaimer.png`: `1,891` colors).
+   - *Note:* `vkQueuePresentKHR` still logs `VK_SUBOPTIMAL_KHR` (`1000001003`) while `preTransform=IDENTITY` bypasses compositor pre-rotation — intentional until full clip-space pre-rotation is evaluated post-stability.
+   - Full slot-by-slot `[REAL]` vs `[STUB]` table: see **[DX11_DXGI_MATRIX.md](DX11_DXGI_MATRIX.md)**.
 
 ---
 
@@ -155,4 +162,35 @@ Any `VirtualAlloc` shim returning 4 KB-aligned `mmap` pointers collides adjacent
 - **VFS root quirk (`postlift117` → `postlift120`, `9aa04d0`):** Wwise's `io+0x20` stored bare `"sounddata/PC/"`, failing VFS device match (`0x479FBC8` expects `"C:/sounddata/PC/"`). Prepending `L"C:/"` cleared `AK_Fail (2)`.
 - **Live `WASAPI → AAudio` (`postlift121`–`122`, `0eca199`/`1abb171`):** [phase3/src/audio/xaudio2_aaudio.cpp](../phase3/src/audio/xaudio2_aaudio.cpp) implements `CLSID_MMDeviceEnumerator` → `IAudioClient` → `AAudio` (`48000 Hz / 2ch / F32 / SHARED / cap=4096 / burst=192`).
 - **`Init.bnk` loaded (`postlift125`, `32aedbf`):** Overriding `CAkPeakLimiterFXParams::SetParamsBlock` (`0x02C48DD0`) and 64-bit bank-cursor increments (`0x02CEAC80`/`AEA0`, `postlift128` `c78b49f`) achieved **`Init.bnk loaded! pck_mounted=20/29 flag_4278FF0=1`**.
-- **Current audio status (`postlift169`):** `AAudio` streams steadily (`cb=199,600`, `wr=19,014,656`, `pl=19,011,072`, `ur=21` startup-only, `pad=3,584`), still silent (`peak=0.0000`, `rms=0.00000`, `nz=0`) pending live audio event triggering and Bink `.mp4` audio decoding.
+- **Current audio status (`postlift184`):** `AAudio` streams steadily (`cb=210,600`, `wr=20,062,208`, `pl=20,059,008`, `ur=38` / `21` steady-state, `pad=3,200`), still silent (`peak=0.0000`, `rms=0.00000`, `nz=0`) pending live audio event triggering and Bink `.mp4` audio decoding.
+
+### 5.6 Hierarchical State Machine (HSM) & `postlift174`–`184` Deep Dive
+*AC Origins* drives boot flow, playlist transitions, and world-loading gates through a custom **Hierarchical State Machine (HSM)** supporting both **XOR (exclusive)** and **AND (orthogonal)** composite regions:
+
+| Struct / Offset | Meaning | Verified From |
+|---|---|---|
+| `node + 0x00` | `uint64_t children_arr` (`node*[]`) | `0x00875280` (`PE 0x00875310`) |
+| `node + 0x08` | Packed flags/count (`cnt = u32 >> 17`) | `0x00875280` (`PE 0x00875313`) |
+| `node + 0x30` | `parent_node*` (full `0x140000000+` VA in static `.data`) | `override_0084C2D0` |
+| `node + 0x40` | `uint32_t kind` (`1` = XOR/exclusive, `2` = AND/orthogonal) | `PE 0x008752F3..0x0087538A` |
+| `node + 0x48` | `uint16_t depth` (`parent->depth + 1`) | `override_0084C2D0` |
+| `node + 0x4C` / `+0x4E` | DFS enter / exit timestamps | `0x00875280` |
+| `node + 0x52` / `+0x54` | Leaf marker (`0xFFFF` = composite) / leaf order | `0x00875280` |
+| `node + 0x58` / `+0x5A` / `+0x5C` | Instance offset / size / alignment | `0x00875280` |
+| `tr + 0x00` / `+0x08` / `+0x10` / `+0x12` | `from*`, `to*`, `uint16_t ev1`, `uint16_t ev2` | `override_0084C340` |
+| `obj + 0x1C` / `+0x20` / `+0x40` / `+0x88` | Active count (`>> 17`), `def*`, root state ptr, state instance | `postlift182` diag |
+
+**Four real bugs uncovered unlocking `0x02BF1E00` (`postlift175`–`184`):**
+1. **Dual-sentinel `is_empty_mip_sentinel()` (`postlift177`, `01e2b42`, [runtime.cpp:18354](../phase2/src/runtime/runtime.cpp#L18354)):** Static `.data` stores `0x1447B05A0` while lifted `lea [rip+disp]` passes bare RVA `0x047B05A0`. Checking only `kImageBase + 0x047B05A0` broke all 6 `override_01594F50` queue/slot cases.
+2. **Intentional `0x04BAE14F == 1` (`postlift180`–`181`, `938ad89`/`d82df7f`):** `.CRT$XCU` slot `0x349cda8` → `0x00156880` → `sub_015894E0(0x04BACAB0)` writes `0x04BAE14F=1` (`[rbp+0x169e]=0x100`). Do **not** force-clear it.
+3. **Bare-RVA HSM node/transition mismatch (`postlift182`, `b402e28`, [runtime.cpp:19800](../phase2/src/runtime/runtime.cpp#L19800)):** `0x00869BC0` compared `0x144220410 != 0x04220410`, saw no common ancestor, and left `act_cnt=1, tcnt=0` — silently dropping `ev74=0x5251` and never registering `0x01331460` (`[g_04B9C670+0x1DA]=1` poller). Normalizing pointers with `norm_pe_va()` in `override_0084C2D0` / `override_0084C340` unlocked `act_cnt=2, tcnt=3→5` (`0x14421BC40` → `0x14421BAF0`).
+4. **58 HSM `call [rsp+0x70]` dispatchers (`postlift183`, `0dadb19`) & `override_00875280` `kind==2` overlap (`postlift184`, `468c570`):**
+   - `emitter.py:475-489` pushes `ret` before reading `[rsp+0x70]` (689 `ff 54 24` sites in `.text`). Fixed for all **58** byte-verified HSM dispatchers (`20 ev0`, `36 ev0_deref r9=0`, `2 ev0_deref r9=1`) via `hsm_ev0_override` in both `kRvaOverrides` and link-time `sub_` wrappers (needed for direct calls like `sub_020A4DD0 → sub_0209A2B0`).
+   - `override_00875280` ([runtime.cpp:8858](../phase2/src/runtime/runtime.cpp#L8858)) previously reset `child_sz = off` for every `kind == 2u` (`AND`/orthogonal) child instead of advancing `ebp = [rsp+0x70]` (PE `0x00875364`), causing sibling overlap and `SIGSEGV 0x10000004c`. Fixing it cleared the crash (`+70s`, `429s`, `Present(900)`).
+   - *Next stop (`postlift184`, tid `14265`):* `SIGTRAP unknown-target a=32a85b0 b=2d7c2e0` (`leaf-fail-p1 b=32a85c3`, `movdqu xmm0, [rip+0x638e35]`).
+
+### 5.7 `postlift184` Startup Profile (`360.90s` → `UbisoftLogo.mp4`)
+One timed run on `HA21MMD4` (`adb logcat -v threadtime` + `top -H`) measured `Start proc` → `BinkOpen(UbisoftLogo.mp4)` = **`360.90s`** (`356.28s` from Launch tap):
+- **Fast / NOT the bottleneck:** `loadLibrary` + `JNI_OnLoad` + `HW Gate` = **`0.08s`**; `shaders.pack` (6,744 idx) + Vulkan 1.1 + `VkPipelineCache` (`47,195 B`) = **`0.07s`** (`Displayed: +186ms`); `map_pe_sections` (`91.6 MB`) + TLS/IAT/`mprotect` = **`0.07s`**; `Init.bnk` itself = **`0.19s`**.
+- **Real bottleneck (`319.72s`, `88.6%`):** `tid 26195` pegged at `88–103%` of **1 core** (44 other threads sleeping) executing **`162.6M` `ac_dispatch()` calls** (`850k → 423k disp/s`, `VmRSS 2.6→3.4 GiB`, swap `2.07 GiB`). Major culprits: `try_rva_override()` 697-entry linear scan, global atomic `g_disp_seq.fetch_add(1)`, `find_cs()`/`find_srw()` global-mutex vector scans, `sh_ReadFile` `fseek`/`fread`, `OodleLZ_Decompress` per-chunk scratch alloc/zero/copy, and `-O1` lifted shards.
+- **APK packaging defect (install-time only):** `build_apk.ps1:78-79` writes `libacorigins.so` as ZIP `method=8` deflate-stored (`comp=902,104,535 > raw=901,966,880`, unaligned `data_off=9710`) with `extractNativeLibs="true"`. See [ANVIL_CONTAINERS_AND_SUBSYSTEMS.md](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) and [POST_REBUILD_RESEARCH.md](../POST_REBUILD_RESEARCH.md#startup-profiling-findings-postlift184--468c570-ha21mmd4).
