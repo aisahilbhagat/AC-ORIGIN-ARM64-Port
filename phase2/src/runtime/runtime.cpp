@@ -24407,6 +24407,33 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 1);
         }
+        if (p66 && op2 == 0x73) {
+            // postlift191: SSE2 66 0F 73 shift-imm group (psrlq /2, psrldq /3, psllq /6, pslldq /7).
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || !m.is_reg) return false;
+            uint32_t sub = m.reg & 7;
+            if (sub != 2 && sub != 3 && sub != 6 && sub != 7) return false;
+            if (avail - i - m.len < 1) return false;
+            uint32_t total = i + m.len + 1;
+            if (commit) {
+                uint8_t sh = p[i + m.len];
+                if (sub == 2 || sub == 6) {
+                    for (int k = 0; k < 2; ++k) {
+                        uint64_t v = c.xmm[m.rm].u64[k];
+                        c.xmm[m.rm].u64[k] = (sh >= 64) ? 0ull : (sub == 6 ? (v << sh) : (v >> sh));
+                    }
+                } else {
+                    uint8_t src_b[16]{}, dst_b[16]{};
+                    std::memcpy(src_b, &c.xmm[m.rm], 16);
+                    if (sh < 16) {
+                        if (sub == 7) std::memcpy(dst_b + sh, src_b, 16 - sh);
+                        else std::memcpy(dst_b, src_b + sh, 16 - sh);
+                    }
+                    std::memcpy(&c.xmm[m.rm], dst_b, 16);
+                }
+            }
+            return fin(total, 1);
+        }
         if (p66 && (op2 == 0xD2 || op2 == 0xE2 || op2 == 0xF2)) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
