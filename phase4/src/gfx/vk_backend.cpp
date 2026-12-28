@@ -79,6 +79,7 @@ struct ReflectedBinding {
     uint32_t binding = 0;
     VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     uint32_t dim = 0;     // OpTypeImage Dim (5 = Buffer)
+    uint32_t img_sampled_type = 0; // 0=float, 1=sint, 2=uint
     bool arrayed = false;
 };
 
@@ -596,6 +597,7 @@ VkFormat dxgi_to_vk(uint32_t fmt, int astc_block) {
         case 35: return VK_FORMAT_R16G16_UNORM;
         case 39: case 41: return VK_FORMAT_R32_SFLOAT;
         case 42: return VK_FORMAT_R32_UINT;
+        case 43: return VK_FORMAT_R32_SINT;
         case 48: case 49: return VK_FORMAT_R8G8_UNORM;
         case 50: return VK_FORMAT_R8G8_UINT;
         case 53: case 54: return VK_FORMAT_R16_SFLOAT;
@@ -951,6 +953,11 @@ void reflect_spirv(const uint32_t* w, size_t n, uint32_t stage, ShaderReflection
                 } else if (tit->second.op == 25) {
                     rb.dim = tit->second.extra;
                     rb.arrayed = (tit->second.extra3 != 0);
+                    auto stit = types.find(tit->second.sub);
+                    if (stit != types.end() && stit->second.op == 21)
+                        rb.img_sampled_type = stit->second.extra ? 1u : 2u; // sint : uint
+                    else
+                        rb.img_sampled_type = 0u; // float
                     const bool is_buf = (rb.dim == 5u);
                     const bool is_storage = (tit->second.extra2 == 2u);
                     if (is_buf) {
@@ -1284,10 +1291,11 @@ bool create_device_and_swapchain() {
     g->max_ubo_range = props.limits.maxUniformBufferRange ? props.limits.maxUniformBufferRange : 65536u;
     g->max_ssbo_range = props.limits.maxStorageBufferRange ? props.limits.maxStorageBufferRange : (128u << 20);
     g->max_texel_buf_elems = props.limits.maxTexelBufferElements ? props.limits.maxTexelBufferElements : 65536u;
-    VKLOG("GPU: %s (vendor=%04x device=%04x driver=%08x API %u.%u.%u, floor=1.1, maxUBO=%u maxSSBO=%u)",
+    VKLOG("GPU: %s (vendor=%04x device=%04x driver=%08x API %u.%u.%u, floor=1.1, maxUBO=%u maxSSBO=%u maxTBE=%u minTBAlign=%u)",
           props.deviceName, props.vendorID, props.deviceID, props.driverVersion,
           VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
-          VK_VERSION_PATCH(props.apiVersion), g->max_ubo_range, g->max_ssbo_range);
+          VK_VERSION_PATCH(props.apiVersion), g->max_ubo_range, g->max_ssbo_range,
+          g->max_texel_buf_elems, (uint32_t)props.limits.minTexelBufferOffsetAlignment);
 
     VkPhysicalDeviceFeatures supported{};
     vkGetPhysicalDeviceFeatures(g->physical, &supported);
@@ -3074,11 +3082,15 @@ static VkImageView get_tex_uav_view_locked(TextureMeta& tm) {
     return tm.uav_view;
 }
 
-static VkBufferView get_buf_texel_view_locked(BufferMeta& bm, uint32_t dxgi_fmt, bool is_storage) {
+static VkBufferView get_buf_texel_view_locked(BufferMeta& bm, uint32_t dxgi_fmt, bool is_storage, uint32_t sampled_type) {
     if (!g || !g->device || !g->physical || !bm.buffer || bm.size == 0) return VK_NULL_HANDLE;
     const uint64_t need_bind = is_storage ? 0x80ull : 0x8ull;
     if ((bm.bind_flags & need_bind) == 0ull) return VK_NULL_HANDLE;
-    const uint32_t eff_dxgi = dxgi_fmt ? dxgi_fmt : 2u; // fallback DXGI_FORMAT_R32G32B32A32_FLOAT
+    uint32_t eff_dxgi = dxgi_fmt;
+    if (eff_dxgi == 0u || (eff_dxgi == 39u && sampled_type != 0u)) {
+        // Structured/raw buffers have DXGI_FORMAT_UNKNOWN (0) or R32_TYPELESS (39); match SPIR-V OpTypeImage sampled type.
+        eff_dxgi = (sampled_type == 2u) ? 42u : (sampled_type == 1u ? 43u : 2u);
+    }
     const uint32_t key = (eff_dxgi << 1) | (is_storage ? 1u : 0u);
     auto it = bm.texel_views.find(key);
     if (it != bm.texel_views.end()) return it->second;
@@ -3093,6 +3105,13 @@ static VkBufferView get_buf_texel_view_locked(BufferMeta& bm, uint32_t dxgi_fmt,
     uint64_t max_bytes = (uint64_t)g->max_texel_buf_elems * (uint64_t)bpp;
     uint64_t rng = std::min<uint64_t>(bm.size, max_bytes);
     rng = (rng / bpp) * bpp;
+    if (bm.size > max_bytes) {
+        static uint32_t s_clamp_logs = 0;
+        if (s_clamp_logs++ < 8u) {
+            VKWARN("texel buffer clamped: sz=%llu > max=%llu (dxgi=%u bpp=%u maxTBE=%u)",
+                   (unsigned long long)bm.size, (unsigned long long)max_bytes, eff_dxgi, bpp, g->max_texel_buf_elems);
+        }
+    }
     if (rng == 0u) { bm.texel_views[key] = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
     VkBufferViewCreateInfo bvci{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
     bvci.buffer = bm.buffer;
@@ -3313,7 +3332,7 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
                 auto bit = g->buffers.find(res);
                 if (bit != g->buffers.end()) {
                     bsz = bit->second.size;
-                    VkBufferView real_tv = get_buf_texel_view_locked(bit->second, dfmt, is_st);
+                    VkBufferView real_tv = get_buf_texel_view_locked(bit->second, dfmt, is_st, rb.img_sampled_type);
                     if (real_tv) { tv = real_tv; real = true; }
                 }
             }
@@ -3321,8 +3340,8 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
             w.pTexelBufferView = &tvinfos.back();
             static uint32_t s_txb_logs = 0;
             if (s_txb_logs++ < 16u) {
-                VKLOG("binding TEXEL_BUFFER(type=%d) tag=%s set=%u b=%u dxgi=%u sz=%llu -> %s",
-                      (int)rb.type, tag, set_idx, rb.binding, dfmt, (unsigned long long)bsz, real ? "REAL" : "DUMMY");
+                VKLOG("binding TEXEL_BUFFER(type=%d) tag=%s set=%u b=%u dxgi=%u sty=%u sz=%llu -> %s",
+                      (int)rb.type, tag, set_idx, rb.binding, dfmt, rb.img_sampled_type, (unsigned long long)bsz, real ? "REAL" : "DUMMY");
             }
             if (diag_log) { char t[48]; std::snprintf(t, sizeof(t), " tb%u=%s(%llu)", rb.binding, real ? "R" : "D", (unsigned long long)bsz); summary += t; }
         } else {
