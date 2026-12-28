@@ -1820,8 +1820,43 @@ HRESULT tramp_get_private_data(ac::CPUContext& c) {
 
 HRESULT tramp_check_format_support(ac::CPUContext& c) {
     // CheckFormatSupport(this, DXGI_FORMAT Format, UINT *pFormatSupport)
+    const uint32_t fmt = (uint32_t)c.rdx;
     auto* support = reinterpret_cast<uint32_t*>(c.r8 ? xlate(c.r8) : 0);
-    if (support) *support = 1; // basic support
+    if (support) {
+        // Real format capability bits queried against Vulkan 1.1 physical device.
+        uint32_t bits = 0x1u | 0x2u | 0x4u | 0x8u; // BUFFER | IA_VERTEX | IA_INDEX | SO_BUFFER
+        if (g && g->initialized && g->physical) {
+            const bool is_bcn = dxgi_is_bcn(fmt);
+            VkFormat vf = is_bcn ? dxgi_bcn_to_vk(fmt) : dxgi_to_vk(fmt, g->tier.astc_block);
+            if (is_bcn && !g->has_tex_bc) vf = VK_FORMAT_UNDEFINED;
+            if (vf != VK_FORMAT_UNDEFINED) {
+                VkFormatProperties fp{};
+                vkGetPhysicalDeviceFormatProperties(g->physical, vf, &fp);
+                const VkFormatFeatureFlags ot = fp.optimalTilingFeatures;
+                if (ot & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) {
+                    bits |= 0x10u | 0x20u | 0x40u | 0x80u; // TEX1D/2D/3D/CUBE
+                    bits |= 0x4000u | 0x8000u;             // SHADER_LOAD | SHADER_SAMPLE
+                    bits |= 0x2000u;                       // MIP
+                }
+                if (ot & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) {
+                    bits |= 0x40000u | 0x80000u;           // RENDER_TARGET | BLENDABLE
+                    bits |= 0x1000000u;                    // DISPLAY
+                }
+                if (ot & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+                    bits |= 0x200000u;                     // DEPTH_STENCIL
+                }
+                if (ot & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) {
+                    bits |= 0x20000000u;                   // TYPED_UNORDERED_ACCESS_VIEW
+                }
+                if (fmt == 39u || fmt == 44u || fmt == 19u) bits |= 0x200000u | 0x20u | 0x8000u;
+            }
+        }
+        *support = bits;
+        static uint32_t s_cfs_logs = 0;
+        if (s_cfs_logs++ < 8u) {
+            VKLOG("CheckFormatSupport fmt=%u -> 0x%x [REAL]", fmt, bits);
+        }
+    }
     c.rax = S_OK;
     return S_OK;
 }
@@ -2587,7 +2622,8 @@ static VkPipelineLayout get_pipe_layout_locked(VkDescriptorSetLayout d0, VkDescr
     if (it != g->pl_cache.end()) return it->second;
     VkDescriptorSetLayout arr[3];
     uint32_t cnt = 0;
-    if (d0 && d1) { arr[0] = d0; arr[1] = d1; cnt = 2; }
+    if (d0 && d1 && d2) { arr[0] = d0; arr[1] = d1; arr[2] = d2; cnt = 3; } // compute: set 2
+    else if (d0 && d1) { arr[0] = d0; arr[1] = d1; cnt = 2; }                // gfx: set 0, 1
     else if (d2) { arr[0] = d2; cnt = 1; }
     VkPipelineLayoutCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     ci.setLayoutCount = cnt;
@@ -2888,8 +2924,10 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
     const uint64_t csh = obj(st.cs)->aux;
     auto csit = g->shaders.find(csh);
     if (csit == g->shaders.end() || !csit->second.is_real || !csit->second.module) return false;
+    // CS SPIR-V uses DescriptorSet 2 (matching ac_dxbc2spv.c); provide empty sets 0 and 1.
+    VkDescriptorSetLayout empty_dsl = get_dsl_locked(0, nullptr, VK_SHADER_STAGE_VERTEX_BIT);
     VkDescriptorSetLayout dsl2 = get_dsl_locked(2, &csit->second.refl, VK_SHADER_STAGE_COMPUTE_BIT);
-    VkPipelineLayout pl = get_pipe_layout_locked(VK_NULL_HANDLE, VK_NULL_HANDLE, dsl2);
+    VkPipelineLayout pl = get_pipe_layout_locked(empty_dsl, empty_dsl, dsl2);
     if (!pl || !g->oneshot_desc_pool) return false;
     VkPipeline pipe = VK_NULL_HANDLE;
     auto pit = g->cs_pipe_cache.find(csh);
@@ -2922,7 +2960,7 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
     if (!ds) return false;
     one_shot([&](VkCommandBuffer cmd) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, nullptr);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 2, 1, &ds, 0, nullptr);
         vkCmdDispatch(cmd, gx, gy, gz);
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
