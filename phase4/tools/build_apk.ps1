@@ -63,30 +63,67 @@ $classes = Get-ChildItem -Recurse -Filter *.class -Path "$buildDir\classes" |
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 }
 
-# 4. Package dex + native library into the APK
-Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+# 4. Package dex + native library into the APK with true ZIP_STORED (method=0)
+#    and 16 KB (0x4000) data-offset alignment for libacorigins.so (postlift188).
+#    Note: .NET ZipArchiveMode::Update with NoCompression wrote method=8 deflate-stored
+#    in earlier builds, causing zipalign -p to skip alignment. Python zipfile writes
+#    method=0 with deterministic TLV extra padding and streams the .so in 8 MB chunks.
+$py = "$root\tools\.venv\Scripts\python.exe"
+if (!(Test-Path $py)) { $py = 'python' }
 $unsigned = "$buildDir\unsigned.apk"
-Copy-Item "$buildDir\base.apk" $unsigned -Force
-$zip = [System.IO.Compression.ZipFile]::Open($unsigned, [System.IO.Compression.ZipArchiveMode]::Update)
-try {
-    $dex = $zip.CreateEntry('classes.dex', [System.IO.Compression.CompressionLevel]::Optimal)
-    $in = [System.IO.File]::OpenRead("$buildDir\dex\classes.dex")
-    $out = $dex.Open()
-    try { $in.CopyTo($out) } finally { $out.Dispose(); $in.Dispose() }
+$aligned  = "$buildDir\aligned.apk"
+$packPy = @'
+import shutil, struct, sys, zipfile
 
-    $so = $zip.CreateEntry('lib/arm64-v8a/libacorigins.so',
-        [System.IO.Compression.CompressionLevel]::NoCompression)
-    $in = [System.IO.File]::OpenRead($libSrc)
-    $out = $so.Open()
-    try { $in.CopyTo($out) } finally { $out.Dispose(); $in.Dispose() }
-} finally {
-    $zip.Dispose()
-}
+base_apk, dex_path, so_path, out_apk = sys.argv[1:5]
+SO_ENTRY = "lib/arm64-v8a/libacorigins.so"
+ALIGN_16K = 16384
+ALIGN_4 = 4
 
-# 5. Align and sign (debug key generated once)
-& $zipalign -p -f 4 $unsigned "$buildDir\aligned.apk"
-if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
+def make_pad_extra(cur_off, name_bytes, align):
+    base_data = cur_off + 30 + len(name_bytes)
+    pad = (align - (base_data % align)) % align
+    if 0 < pad < 4:
+        pad += align
+    if pad == 0:
+        return b""
+    # 0xD935 is Android's zipalign extra-field TLV tag (id, len, zero payload).
+    return struct.pack("<HH", 0xD935, pad - 4) + (b"\x00" * (pad - 4))
+
+with zipfile.ZipFile(base_apk, "r") as zbase, \
+     zipfile.ZipFile(out_apk, "w", allowZip64=False) as zout:
+    for info in zbase.infolist():
+        data = zbase.read(info.filename)
+        zi = zipfile.ZipInfo(info.filename, date_time=(1981, 1, 1, 1, 1, 2))
+        zi.external_attr = info.external_attr
+        if info.filename == "resources.arsc":
+            zi.compress_type = zipfile.ZIP_STORED
+            zi.extra = make_pad_extra(zout.fp.tell(), info.filename.encode("utf-8"), ALIGN_4)
+            zout.writestr(zi, data, compress_type=zipfile.ZIP_STORED)
+        else:
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+
+    zi_dex = zipfile.ZipInfo("classes.dex", date_time=(1981, 1, 1, 1, 1, 2))
+    zi_dex.compress_type = zipfile.ZIP_DEFLATED
+    with open(dex_path, "rb") as f:
+        zout.writestr(zi_dex, f.read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+
+    so_name_b = SO_ENTRY.encode("utf-8")
+    zi_so = zipfile.ZipInfo(SO_ENTRY, date_time=(1981, 1, 1, 1, 1, 2))
+    zi_so.compress_type = zipfile.ZIP_STORED
+    zi_so.external_attr = 0o100644 << 16
+    zi_so.extra = make_pad_extra(zout.fp.tell(), so_name_b, ALIGN_16K)
+    with open(so_path, "rb") as fin, zout.open(zi_so, "w", force_zip64=False) as fout:
+        shutil.copyfileobj(fin, fout, length=8 * 1024 * 1024)
+'@
+$packPy | & $py - "$buildDir\base.apk" "$buildDir\dex\classes.dex" $libSrc $unsigned
+if ($LASTEXITCODE -ne 0) { throw "python APK pack failed" }
+
+# 5. Verify 4 KB page alignment via zipalign -c -p (preserves 16 KB extra padding) and sign
+& $zipalign -c -p 4 $unsigned
+if ($LASTEXITCODE -ne 0) { throw "zipalign check failed on unsigned.apk" }
+Copy-Item $unsigned $aligned -Force
 
 if (!(Test-Path $keystore)) {
     & "$jdk\bin\keytool.exe" -genkeypair -keystore $keystore -storepass android `
@@ -96,8 +133,32 @@ if (!(Test-Path $keystore)) {
 }
 
 & $apksigner sign --ks $keystore --ks-pass pass:android --key-pass pass:android `
-    --out $outApk "$buildDir\aligned.apk"
+    --out $outApk $aligned
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
+
+# Strict post-sign local-header check (resources.arsc STORED/4B, libacorigins.so STORED/16KB)
+$checkPy = @'
+import struct, sys, zipfile
+apk = sys.argv[1]
+with open(apk, "rb") as f, zipfile.ZipFile(apk) as zf:
+    seen = {}
+    for zi in zf.infolist():
+        f.seek(zi.header_offset)
+        sig, ver, flag, meth, mt, md, crc, csz, usz, nlen, elen = struct.unpack("<IHHHHHIIIHH", f.read(30))
+        off = zi.header_offset + 30 + nlen + elen
+        seen[zi.filename] = (meth, flag, csz, usz, off)
+        if zi.filename in ("resources.arsc", "lib/arm64-v8a/libacorigins.so"):
+            print(f"ENTRY {zi.filename}: meth={meth} flag=0x{flag:x} comp={csz} raw={usz} data_off={off} (%4={off%4} %16384={off%16384})")
+    ra = seen.get("resources.arsc")
+    so = seen.get("lib/arm64-v8a/libacorigins.so")
+    if not ra or ra[0] != 0 or (ra[4] % 4) != 0:
+        raise SystemExit("FAIL: resources.arsc not STORED or not 4B aligned")
+    if not so or so[0] != 0 or so[2] != so[3] or (so[1] & 0x08) != 0 or (so[4] % 16384) != 0:
+        raise SystemExit(f"FAIL: libacorigins.so bad header: {so}")
+print("APK_ALIGN_CHECK=PASS")
+'@
+$checkPy | & $py - $outApk
+if ($LASTEXITCODE -ne 0) { throw "APK alignment check failed" }
 
 if ($Verify) {
     & $apksigner verify --print-certs $outApk
