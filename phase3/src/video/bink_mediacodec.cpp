@@ -16,6 +16,8 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
+#include <atomic>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -30,8 +32,57 @@
 namespace acshim {
 
 // ---------------------------------------------------------------------
-// Bink Handle (opaque pointer matching guest expectations)
+// RAD Bink 2 guest-visible structs (verified against ACOrigins.exe 0x00B1A230/0x00B26D90/0x00B55200)
+#pragma pack(push, 1)
+struct GuestBink {
+    uint32_t Width;         // +0x00
+    uint32_t Height;        // +0x04
+    uint32_t Frames;        // +0x08
+    uint32_t FrameNum;      // +0x0C (1-based)
+    uint32_t LastFrameNum;  // +0x10
+    uint32_t OpenFlags;     // +0x14
+    uint32_t FrameRate;     // +0x18
+    uint32_t FrameRateDiv;  // +0x1C (ACOrigins 0x00B26E68 compares against 0)
+    uint32_t ReadError;     // +0x20 (bit 0x10 checked at 0x00B554E6 for BT.709 matrix)
+    uint8_t  pad[0x400 - 0x24];
+};
+struct GuestBinkPlane {
+    uint64_t Buffer;        // +0x00
+    uint32_t Allocate;      // +0x08
+    uint32_t BufferPitch;   // +0x0C
+};
+struct GuestBinkFramePlaneSet {
+    GuestBinkPlane YPlane;   // +0x00
+    GuestBinkPlane cRPlane;  // +0x10 (V)
+    GuestBinkPlane cBPlane;  // +0x20 (U)
+    GuestBinkPlane APlane;   // +0x30
+    GuestBinkPlane HPlane;   // +0x40
+};
+struct GuestBinkFrameBuffers {
+    int32_t  TotalFrames;      // +0x00
+    uint32_t YABufferWidth;    // +0x04
+    uint32_t YABufferHeight;   // +0x08
+    uint32_t cRcBBufferWidth;  // +0x0C
+    uint32_t cRcBBufferHeight; // +0x10
+    int32_t  FrameNum;         // +0x14 (active slot index 0..TotalFrames-1)
+    GuestBinkFramePlaneSet Frames[2]; // +0x18 (stride 0x50)
+};
+#pragma pack(pop)
+static_assert(sizeof(GuestBinkFramePlaneSet) == 0x50, "BINKFRAMEPLANESET size");
+static_assert(sizeof(GuestBinkFrameBuffers) == 0xB8, "BINKFRAMEBUFFERS size");
+
+struct RegisteredSlot {
+    uint8_t* y = nullptr;
+    uint8_t* cr = nullptr;
+    uint8_t* cb = nullptr;
+    uint32_t y_pitch = 0;
+    uint32_t cr_pitch = 0;
+    uint32_t cb_pitch = 0;
+};
+
+// Bink Handle (guest receives &bink->guest directly as HBINK)
 struct BinkHandle {
+    GuestBink guest{};
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t fps_num = 30;
@@ -42,22 +93,43 @@ struct BinkHandle {
     bool paused = false;
     float volume = 1.0f;
 
+    // Guest registered framebuffers (from BinkRegisterFrameBuffers)
+    GuestBinkFrameBuffers* guest_fb = nullptr;
+    RegisteredSlot reg_slots[2]{};
+    int32_t reg_total_frames = 0;
+    uint32_t fb_slot_cursor = 0;
+    uint32_t delivered_frames = 0;
+    uint32_t wait_logs = 0;
+    uint32_t doframe_logs = 0;
+
     // MediaCodec state
     AMediaExtractor* extractor = nullptr;
     AMediaFormat* video_format = nullptr;
     AMediaCodec* codec = nullptr;
     int media_fd = -1;
-    ANativeWindow* surface = nullptr; // For rendering to texture
+    ANativeWindow* surface = nullptr; // Unused (bytebuffer YUV output path)
     std::thread decoder_thread;
     std::mutex frame_mutex;
     std::condition_variable frame_cv;
+    std::condition_variable consume_cv;
     std::vector<uint8_t> current_frame_data;
+    std::vector<uint8_t> pending_y;
+    std::vector<uint8_t> pending_u;
+    std::vector<uint8_t> pending_v;
     uint32_t current_frame_size = 0;
     bool frame_ready = false;
     bool eof = false;
     bool error = false;
-    bool thread_running = false;
+    std::atomic<bool> thread_running{false};
     bool eof_logged = false;
+    bool out_fmt_logged = false;
+    int32_t out_color_fmt = 0;
+    int32_t out_stride = 0;
+    int32_t out_slice_h = 0;
+    int32_t out_crop_l = 0;
+    int32_t out_crop_t = 0;
+    int32_t out_width = 0;
+    int32_t out_height = 0;
     std::string video_mime;
     int64_t duration_us = 0;
 
@@ -65,10 +137,32 @@ struct BinkHandle {
     std::vector<uint8_t> blank_frame;
 };
 
-// Global Bink handles
+// Global Bink handles (unique_ptr keeps &bink->guest pointer stable across push_back)
 static std::mutex g_bink_mutex;
 static std::vector<std::unique_ptr<BinkHandle>> g_binks;
-static std::vector<bool> g_bink_in_use;
+
+static BinkHandle* lookup_bink_locked(uint64_t handle) {
+    if (!handle) return nullptr;
+    for (auto& p : g_binks) {
+        if (p && reinterpret_cast<uint64_t>(&p->guest) == handle) return p.get();
+    }
+    return nullptr;
+}
+
+static inline uint32_t align16(uint32_t v) { return (v + 15u) & ~15u; }
+
+static void init_guest_bink(BinkHandle* bink, uint32_t flags) {
+    std::memset(&bink->guest, 0, sizeof(bink->guest));
+    bink->guest.Width = bink->width;
+    bink->guest.Height = bink->height;
+    bink->guest.Frames = bink->frame_count > 0 ? bink->frame_count : 1u;
+    bink->guest.FrameNum = 1u;
+    bink->guest.LastFrameNum = 0u;
+    bink->guest.OpenFlags = flags;
+    bink->guest.FrameRate = bink->fps_num ? bink->fps_num : 30u;
+    bink->guest.FrameRateDiv = 0u; // Skips ACOrigins 0x00B26E68 reset branch
+    bink->guest.ReadError = 0x10u; // Selects BT.709 color matrix at 0x00B554E6
+}
 
 // ---------------------------------------------------------------------
 // Bink Frame Format: B8G8R8A8 (32-bit) matching typical Bink output
@@ -141,6 +235,37 @@ static void bink_decoder_loop(BinkHandle* bink) {
     __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "BinkDecode: started mime=%s %ux%u [REAL:mediacodec]", mime, bink->width, bink->height);
 #endif
 
+    auto update_out_fmt = [&](AMediaFormat* ofmt) {
+        if (!ofmt) return;
+        int32_t cf = 0, st = 0, sh = 0, ow = 0, oh = 0;
+        int32_t cl = 0, ct = 0, cr = 0, cb = 0;
+        AMediaFormat_getInt32(ofmt, "color-format", &cf);
+        AMediaFormat_getInt32(ofmt, "stride", &st);
+        AMediaFormat_getInt32(ofmt, "slice-height", &sh);
+        AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_WIDTH, &ow);
+        AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_HEIGHT, &oh);
+        AMediaFormat_getInt32(ofmt, "crop-left", &cl);
+        AMediaFormat_getInt32(ofmt, "crop-top", &ct);
+        AMediaFormat_getInt32(ofmt, "crop-right", &cr);
+        AMediaFormat_getInt32(ofmt, "crop-bottom", &cb);
+        bink->out_color_fmt = cf;
+        bink->out_stride = st > 0 ? st : (ow > 0 ? ow : (int32_t)bink->width);
+        bink->out_slice_h = sh > 0 ? sh : (oh > 0 ? oh : (int32_t)bink->height);
+        bink->out_crop_l = cl;
+        bink->out_crop_t = ct;
+        bink->out_width = (cr > cl) ? (cr - cl + 1) : (ow > 0 ? ow : (int32_t)bink->width);
+        bink->out_height = (cb > ct) ? (cb - ct + 1) : (oh > 0 ? oh : (int32_t)bink->height);
+#if defined(__ANDROID__)
+        if (!bink->out_fmt_logged) {
+            bink->out_fmt_logged = true;
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "BinkDecode: out_fmt cf=0x%x stride=%d slice_h=%d raw=%dx%d crop=(%d,%d)-(%d,%d) eff=%dx%d",
+                                (unsigned)cf, bink->out_stride, bink->out_slice_h, ow, oh, cl, ct, cr, cb,
+                                bink->out_width, bink->out_height);
+        }
+#endif
+    };
+
     // Decoder loop
     bool input_eos = false;
     while (bink->thread_running && !bink->error) {
@@ -170,6 +295,17 @@ static void bink_decoder_loop(BinkHandle* bink) {
             }
         }
 
+        // Backpressure: hold at most 1 decoded frame so MediaCodec never drains past AC Origins.
+        {
+            std::unique_lock<std::mutex> lk(bink->frame_mutex);
+            if (bink->frame_ready && bink->thread_running) {
+                bink->consume_cv.wait_for(lk, std::chrono::milliseconds(20), [&] {
+                    return !bink->frame_ready || !bink->thread_running;
+                });
+                if (bink->frame_ready) continue;
+            }
+        }
+
         // Dequeue output buffer
         AMediaCodecBufferInfo info{};
         ssize_t output_index = AMediaCodec_dequeueOutputBuffer(bink->codec, &info, 10000);
@@ -189,14 +325,97 @@ static void bink_decoder_loop(BinkHandle* bink) {
                 AMediaCodec_releaseOutputBuffer(bink->codec, output_index, false);
                 break;
             } else if (info.size > 0) {
-                std::lock_guard<std::mutex> lk(bink->frame_mutex);
-                bink->current_frame++;
-                bink->frame_ready = true;
-                bink->frame_cv.notify_one();
+                if (bink->out_stride <= 0) {
+                    AMediaFormat* ofmt = AMediaCodec_getOutputFormat(bink->codec);
+                    if (ofmt) { update_out_fmt(ofmt); AMediaFormat_delete(ofmt); }
+                }
+                size_t out_buf_sz = 0;
+                uint8_t* out_buf = AMediaCodec_getOutputBuffer(bink->codec, output_index, &out_buf_sz);
+                if (out_buf && (size_t)info.offset + (size_t)info.size <= out_buf_sz) {
+                    const uint32_t w = bink->width;
+                    const uint32_t h = bink->height;
+                    const uint32_t cw = (w + 1u) / 2u;
+                    const uint32_t ch = (h + 1u) / 2u;
+                    const uint32_t stride = (uint32_t)(bink->out_stride > 0 ? bink->out_stride : (int32_t)w);
+                    const uint32_t slice_h = (uint32_t)(bink->out_slice_h > 0 ? bink->out_slice_h : (int32_t)h);
+                    const uint32_t crop_l = (uint32_t)std::max(0, bink->out_crop_l);
+                    const uint32_t crop_t = (uint32_t)std::max(0, bink->out_crop_t);
+                    const uint8_t* base = out_buf + info.offset;
+                    const size_t y_plane_sz = (size_t)stride * slice_h;
+                    const size_t avail = (size_t)info.size;
+                    const bool is_planar_i420 = (bink->out_color_fmt == 19); // COLOR_FormatYUV420Planar
+                    if (avail >= y_plane_sz + ((size_t)stride * ch) / 2u) {
+                        std::lock_guard<std::mutex> lk(bink->frame_mutex);
+                        bink->pending_y.resize((size_t)w * h);
+                        bink->pending_u.resize((size_t)cw * ch);
+                        bink->pending_v.resize((size_t)cw * ch);
+                        for (uint32_t y = 0; y < h; ++y) {
+                            const uint32_t sy = crop_t + y;
+                            const size_t soff = (size_t)sy * stride + crop_l;
+                            if (soff + w <= avail) {
+                                std::memcpy(bink->pending_y.data() + (size_t)y * w, base + soff, w);
+                            }
+                        }
+                        if (is_planar_i420) {
+                            const uint32_t u_stride = stride / 2u;
+                            const uint32_t u_slice_h = slice_h / 2u;
+                            const uint8_t* u_src = base + y_plane_sz;
+                            const uint8_t* v_src = u_src + (size_t)u_stride * u_slice_h;
+                            const size_t u_off_base = y_plane_sz;
+                            const size_t v_off_base = y_plane_sz + (size_t)u_stride * u_slice_h;
+                            for (uint32_t y = 0; y < ch; ++y) {
+                                const uint32_t sy = (crop_t / 2u) + y;
+                                const size_t soff = (size_t)sy * u_stride + (crop_l / 2u);
+                                if (u_off_base + soff + cw <= avail)
+                                    std::memcpy(bink->pending_u.data() + (size_t)y * cw, u_src + soff, cw);
+                                if (v_off_base + soff + cw <= avail)
+                                    std::memcpy(bink->pending_v.data() + (size_t)y * cw, v_src + soff, cw);
+                            }
+                        } else {
+                            // NV12 / QOMX semi-planar: Y then interleaved U,V
+                            const uint8_t* uv_src = base + y_plane_sz;
+                            for (uint32_t y = 0; y < ch; ++y) {
+                                const uint32_t sy = (crop_t / 2u) + y;
+                                const size_t soff = (size_t)sy * stride + (crop_l & ~1u);
+                                uint8_t* u_dst = bink->pending_u.data() + (size_t)y * cw;
+                                uint8_t* v_dst = bink->pending_v.data() + (size_t)y * cw;
+                                if (y_plane_sz + soff + (size_t)cw * 2u <= avail) {
+                                    const uint8_t* row = uv_src + soff;
+                                    for (uint32_t x = 0; x < cw; ++x) {
+                                        u_dst[x] = row[x * 2u + 0u];
+                                        v_dst[x] = row[x * 2u + 1u];
+                                    }
+                                }
+                            }
+                        }
+                        bink->current_frame++;
+                        if (bink->current_frame == 1u) {
+#if defined(__ANDROID__)
+                            uint8_t ysum = 0;
+                            for (size_t k = 0; k < bink->pending_y.size(); k += 1024) ysum |= bink->pending_y[k];
+                            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                                "BinkDecode: frame#1 extracted %ux%u fmt=0x%x planar=%d avail=%zu y0=%u,%u,%u,%u nz=%u",
+                                                w, h, (unsigned)bink->out_color_fmt, (int)is_planar_i420, avail,
+                                                bink->pending_y[0], bink->pending_y[w/2], bink->pending_y[bink->pending_y.size()/2],
+                                                bink->pending_y.back(), ysum ? 1u : 0u);
+#endif
+                        }
+                        bink->frame_ready = true;
+                        bink->frame_cv.notify_all();
+                    } else if (bink->current_frame == 0u) {
+#if defined(__ANDROID__)
+                        __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                            "BinkDecode: short out buf avail=%zu need=%zu cf=0x%x stride=%u slice_h=%u",
+                                            avail, y_plane_sz + ((size_t)stride * ch) / 2u,
+                                            (unsigned)bink->out_color_fmt, stride, slice_h);
+#endif
+                    }
+                }
             }
-            AMediaCodec_releaseOutputBuffer(bink->codec, output_index, info.size > 0);
+            AMediaCodec_releaseOutputBuffer(bink->codec, output_index, false);
         } else if (output_index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
-            // Format changed, could query new format here
+            AMediaFormat* ofmt = AMediaCodec_getOutputFormat(bink->codec);
+            if (ofmt) { update_out_fmt(ofmt); AMediaFormat_delete(ofmt); }
         } else if (output_index == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
             if (input_eos) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
@@ -427,117 +646,152 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
                                 path.c_str(), bink->width, bink->height, bink->fps_num, bink->fps_den,
                                 bink->video_mime.c_str(), bink->frame_count, audio_tracks);
 #endif
-            bink->decoder_thread = std::thread(bink_decoder_loop, bink.get());
         }
     }
-
-    // Allocate handle
-    for (size_t i = 0; i < g_binks.size(); ++i) {
-        if (!g_bink_in_use[i]) {
-            g_binks[i] = std::move(bink);
-            g_bink_in_use[i] = true;
-            return reinterpret_cast<uint64_t>(i + 1);
-        }
+    init_guest_bink(bink.get(), flags);
+    if (bink->playing && bink->extractor) {
+        bink->thread_running = true;
+        bink->decoder_thread = std::thread(bink_decoder_loop, bink.get());
     }
-
+    const uint64_t ret_handle = reinterpret_cast<uint64_t>(&bink->guest);
     g_binks.push_back(std::move(bink));
-    g_bink_in_use.push_back(true);
-    return reinterpret_cast<uint64_t>(g_binks.size());
+    return ret_handle;
 }
 
 AC_EXPORT void BinkClose(uint64_t handle) {
     if (!handle) return;
-    size_t idx = reinterpret_cast<size_t>(handle) - 1;
-
-    std::lock_guard<std::mutex> lk(g_bink_mutex);
-    if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return;
-
-    BinkHandle* bink = g_binks[idx].get();
-
-    // Stop decoder thread
-    bink->thread_running = false;
-    if (bink->decoder_thread.joinable()) {
-        bink->decoder_thread.join();
+    std::unique_ptr<BinkHandle> owned;
+    {
+        std::lock_guard<std::mutex> lk(g_bink_mutex);
+        for (size_t i = 0; i < g_binks.size(); ++i) {
+            if (g_binks[i] && reinterpret_cast<uint64_t>(&g_binks[i]->guest) == handle) {
+                owned = std::move(g_binks[i]);
+                g_binks.erase(g_binks.begin() + (ptrdiff_t)i);
+                break;
+            }
+        }
     }
+    if (!owned) return;
 
-    if (bink->extractor) {
-        AMediaExtractor_delete(bink->extractor);
-        bink->extractor = nullptr;
+    // Stop decoder thread outside g_bink_mutex so wait/doframe never deadlock.
+    owned->thread_running = false;
+    owned->consume_cv.notify_all();
+    owned->frame_cv.notify_all();
+    if (owned->decoder_thread.joinable()) {
+        owned->decoder_thread.join();
     }
-    if (bink->video_format) {
-        AMediaFormat_delete(bink->video_format);
-        bink->video_format = nullptr;
+    if (owned->extractor) {
+        AMediaExtractor_delete(owned->extractor);
+        owned->extractor = nullptr;
     }
-    if (bink->media_fd >= 0) {
-        close(bink->media_fd);
-        bink->media_fd = -1;
+    if (owned->video_format) {
+        AMediaFormat_delete(owned->video_format);
+        owned->video_format = nullptr;
     }
-
-    g_binks[idx].reset();
-    g_bink_in_use[idx] = false;
+    if (owned->media_fd >= 0) {
+        close(owned->media_fd);
+        owned->media_fd = -1;
+    }
 }
 
 AC_EXPORT int BinkDoFrame(uint64_t handle) {
-    if (!handle) return 0;
-    size_t idx = reinterpret_cast<size_t>(handle) - 1;
-
     std::lock_guard<std::mutex> lk(g_bink_mutex);
-    if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return 0;
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink) return 0;
 
-    BinkHandle* bink = g_binks[idx].get();
-    if (!bink->playing || bink->paused) return 0;
-
-    // In real implementation, this would decode one frame
-    // For Phase 3 bring-up, just advance frame counter
-    if (bink->extractor && !bink->eof) {
-        // Wait for frame ready (with timeout)
+    if (bink->extractor && !bink->paused) {
         std::unique_lock<std::mutex> flk(bink->frame_mutex);
-        if (!bink->frame_ready) {
-            bink->frame_cv.wait_for(flk, std::chrono::milliseconds(33));
+        if (!bink->frame_ready && !bink->eof && bink->thread_running) {
+            bink->frame_cv.wait_for(flk, std::chrono::milliseconds(50), [&] {
+                return bink->frame_ready || bink->eof || !bink->thread_running;
+            });
         }
-        bink->frame_ready = false;
+        if (bink->frame_ready && !bink->pending_y.empty()) {
+            const uint32_t w = bink->width;
+            const uint32_t h = bink->height;
+            const uint32_t cw = (w + 1u) / 2u;
+            const uint32_t ch = (h + 1u) / 2u;
+            if (bink->reg_total_frames > 0) {
+                const uint32_t slot = bink->fb_slot_cursor % (uint32_t)std::min(2, bink->reg_total_frames);
+                const RegisteredSlot& rs = bink->reg_slots[slot];
+                if (rs.y && rs.y_pitch >= w) {
+                    for (uint32_t y = 0; y < h; ++y)
+                        std::memcpy(rs.y + (size_t)y * rs.y_pitch, bink->pending_y.data() + (size_t)y * w, w);
+                }
+                if (rs.cr && rs.cr_pitch >= cw) {
+                    for (uint32_t y = 0; y < ch; ++y)
+                        std::memcpy(rs.cr + (size_t)y * rs.cr_pitch, bink->pending_v.data() + (size_t)y * cw, cw);
+                }
+                if (rs.cb && rs.cb_pitch >= cw) {
+                    for (uint32_t y = 0; y < ch; ++y)
+                        std::memcpy(rs.cb + (size_t)y * rs.cb_pitch, bink->pending_u.data() + (size_t)y * cw, cw);
+                }
+                if (bink->guest_fb) bink->guest_fb->FrameNum = (int32_t)slot;
+                bink->fb_slot_cursor = slot + 1u;
+            }
+            bink->delivered_frames++;
+            bink->frame_ready = false;
+            bink->consume_cv.notify_all();
+            if (bink->doframe_logs < 4u) {
+                bink->doframe_logs++;
+#if defined(__ANDROID__)
+                __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                    "BinkDoFrame #%u: fn=%u/%u slot=%d reg=%d y=%p cr=%p cb=%p [REAL:yuv-upload]",
+                                    bink->doframe_logs, bink->guest.FrameNum, bink->guest.Frames,
+                                    bink->guest_fb ? bink->guest_fb->FrameNum : -1, bink->reg_total_frames,
+                                    bink->reg_slots[0].y, bink->reg_slots[0].cr, bink->reg_slots[0].cb);
+#endif
+            }
+        }
     }
-    bink->current_frame++;
-
-    return 1;
+    bink->guest.LastFrameNum = bink->guest.FrameNum;
+    if (bink->eof && bink->guest.FrameNum < bink->guest.Frames) {
+        bink->guest.FrameNum = bink->guest.Frames;
+    }
+    return 0;
 }
 
 AC_EXPORT int BinkNextFrame(uint64_t handle) {
-    if (!handle) return 0;
-    size_t idx = reinterpret_cast<size_t>(handle) - 1;
-
     std::lock_guard<std::mutex> lk(g_bink_mutex);
-    if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return 0;
-
-    BinkHandle* bink = g_binks[idx].get();
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink) return 0;
+    if (bink->guest.FrameNum < bink->guest.Frames) {
+        bink->guest.FrameNum++;
+    }
     return bink->playing ? 1 : 0;
 }
 
 AC_EXPORT int BinkWait(uint64_t handle) {
-    if (!handle) return 0;
-    size_t idx = reinterpret_cast<size_t>(handle) - 1;
-
     std::lock_guard<std::mutex> lk(g_bink_mutex);
-    if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return 0;
-
-    BinkHandle* bink = g_binks[idx].get();
-    if (!bink->playing || bink->paused) return 0;
-    // Frame rate limiting (guard against zero fps_num)
-    if (bink->fps_num == 0) return 0;
-    int frame_time_ms = (1000 * (int)bink->fps_den) / (int)bink->fps_num;
-    if (frame_time_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(frame_time_ms));
-    return 1;
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink) return 0;
+    // Bink SDK polarity (verified at ACOrigins 0x00B26E27): 0 = frame ready, non-zero = wait.
+    if (!bink->playing || bink->paused || bink->eof || bink->error || !bink->thread_running) return 0;
+    std::unique_lock<std::mutex> flk(bink->frame_mutex);
+    if (!bink->frame_ready && !bink->eof) {
+        bink->frame_cv.wait_for(flk, std::chrono::milliseconds(4), [&] {
+            return bink->frame_ready || bink->eof || !bink->thread_running;
+        });
+    }
+    const int wait_ret = (bink->frame_ready || bink->eof || !bink->thread_running) ? 0 : 1;
+    if (bink->wait_logs < 4u) {
+        bink->wait_logs++;
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "BinkWait #%u: ret=%d ready=%d fn=%u/%u eof=%d",
+                            bink->wait_logs, wait_ret, (int)bink->frame_ready,
+                            bink->guest.FrameNum, bink->guest.Frames, (int)bink->eof);
+#endif
+    }
+    return wait_ret;
 }
 
 AC_EXPORT int BinkCopyToBuffer(uint64_t handle, void* buffer, uint32_t pitch, uint32_t height, uint32_t format, uint32_t flags) {
     (void)format; (void)flags;
     if (!handle || !buffer || pitch < 4 || height == 0) return 0;
-    size_t idx = reinterpret_cast<size_t>(handle) - 1;
-
     std::lock_guard<std::mutex> lk(g_bink_mutex);
-    if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return 0;
-
-    BinkHandle* bink = g_binks[idx].get();
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink) return 0;
 
     // Copy current frame to buffer (assume B8G8R8A8 32-bit); guard empty buffers.
     const bool use_decoded = !bink->current_frame_data.empty() &&
@@ -558,13 +812,9 @@ AC_EXPORT int BinkCopyToBuffer(uint64_t handle, void* buffer, uint32_t pitch, ui
 }
 
 AC_EXPORT void BinkSetVolume(uint64_t handle, int volume) {
-    if (!handle) return;
-    size_t idx = reinterpret_cast<size_t>(handle) - 1;
-
     std::lock_guard<std::mutex> lk(g_bink_mutex);
-    if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return;
-
-    BinkHandle* bink = g_binks[idx].get();
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink) return;
     bink->volume = volume / 10000.0f; // Bink uses 0-10000
 }
 
@@ -574,29 +824,23 @@ AC_EXPORT void BinkSetSpeakerVolumes(uint64_t handle, int num_speakers, const in
 }
 
 AC_EXPORT void BinkPause(uint64_t handle, int pause) {
-    if (!handle) return;
-    size_t idx = reinterpret_cast<size_t>(handle) - 1;
-
     std::lock_guard<std::mutex> lk(g_bink_mutex);
-    if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return;
-
-    BinkHandle* bink = g_binks[idx].get();
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink) return;
     bink->paused = pause != 0;
 }
 
 AC_EXPORT void BinkGoto(uint64_t handle, uint32_t frame, int pause) {
-    if (!handle) return;
-    size_t idx = reinterpret_cast<size_t>(handle) - 1;
-
     std::lock_guard<std::mutex> lk(g_bink_mutex);
-    if (idx >= g_binks.size() || !g_bink_in_use[idx] || !g_binks[idx]) return;
-
-    BinkHandle* bink = g_binks[idx].get();
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink) return;
     bink->current_frame = frame;
+    bink->guest.FrameNum = frame ? frame : 1u;
+    bink->guest.LastFrameNum = 0u;
     bink->paused = pause != 0;
 
     // Seek in extractor if available
-    if (bink->extractor) {
+    if (bink->extractor && bink->fps_num > 0) {
         int64_t time_us = (int64_t)frame * 1000000 * bink->fps_den / bink->fps_num;
         AMediaExtractor_seekTo(bink->extractor, time_us, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
     }
@@ -608,11 +852,65 @@ AC_EXPORT void BinkSetOSFileCallbacks(uint64_t handle, void* callbacks) { (void)
 AC_EXPORT void BinkSetIOSize(uint64_t handle, uint32_t size) { (void)handle; (void)size; }
 AC_EXPORT void BinkSetMemory(uint64_t handle, void* memory, uint32_t size) { (void)handle; (void)memory; (void)size; }
 AC_EXPORT int BinkGetFrameBuffersInfo(uint64_t handle, void* info) {
-    if (!handle || !info) return 0;
-    // Fill minimal frame buffer info
+    std::lock_guard<std::mutex> lk(g_bink_mutex);
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink || !info) return 0;
+    auto* fb = static_cast<GuestBinkFrameBuffers*>(info);
+    std::memset(fb, 0, sizeof(*fb));
+    const uint32_t yw = align16(bink->width ? bink->width : 1920u);
+    const uint32_t yh = align16(bink->height ? bink->height : 1080u);
+    const uint32_t cw = yw / 2u;
+    const uint32_t ch = yh / 2u;
+    fb->TotalFrames = 2;
+    fb->YABufferWidth = yw;
+    fb->YABufferHeight = yh;
+    fb->cRcBBufferWidth = cw;
+    fb->cRcBBufferHeight = ch;
+    fb->FrameNum = 0;
+    for (int i = 0; i < 2; ++i) {
+        fb->Frames[i].YPlane.Allocate = 1u;
+        fb->Frames[i].YPlane.BufferPitch = yw;
+        fb->Frames[i].cRPlane.Allocate = 1u;
+        fb->Frames[i].cRPlane.BufferPitch = cw;
+        fb->Frames[i].cBPlane.Allocate = 1u;
+        fb->Frames[i].cBPlane.BufferPitch = cw;
+        fb->Frames[i].APlane.Allocate = 0u;
+        fb->Frames[i].HPlane.Allocate = 0u;
+    }
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "BinkGetFrameBuffersInfo: total=%d YA=%ux%u cRcB=%ux%u [REAL:yuv-fb]",
+                        fb->TotalFrames, yw, yh, cw, ch);
+#endif
     return 1;
 }
-AC_EXPORT int BinkRegisterFrameBuffers(uint64_t handle, void* buffers) { (void)handle; (void)buffers; return 1; }
+AC_EXPORT int BinkRegisterFrameBuffers(uint64_t handle, void* buffers) {
+    std::lock_guard<std::mutex> lk(g_bink_mutex);
+    BinkHandle* bink = lookup_bink_locked(handle);
+    if (!bink || !buffers) return 0;
+    auto* fb = static_cast<GuestBinkFrameBuffers*>(buffers);
+    bink->guest_fb = fb;
+    bink->reg_total_frames = std::max(0, std::min(2, fb->TotalFrames));
+    bink->fb_slot_cursor = 0;
+    for (int i = 0; i < bink->reg_total_frames; ++i) {
+        auto& rs = bink->reg_slots[i];
+        rs.y = fb->Frames[i].YPlane.Buffer ? reinterpret_cast<uint8_t*>(ac::xlate(fb->Frames[i].YPlane.Buffer)) : nullptr;
+        rs.cr = fb->Frames[i].cRPlane.Buffer ? reinterpret_cast<uint8_t*>(ac::xlate(fb->Frames[i].cRPlane.Buffer)) : nullptr;
+        rs.cb = fb->Frames[i].cBPlane.Buffer ? reinterpret_cast<uint8_t*>(ac::xlate(fb->Frames[i].cBPlane.Buffer)) : nullptr;
+        rs.y_pitch = fb->Frames[i].YPlane.BufferPitch;
+        rs.cr_pitch = fb->Frames[i].cRPlane.BufferPitch;
+        rs.cb_pitch = fb->Frames[i].cBPlane.BufferPitch;
+    }
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "BinkRegisterFrameBuffers: total=%d s0(y=%p/%u cr=%p/%u cb=%p/%u) [REAL:yuv-fb]",
+                        bink->reg_total_frames,
+                        bink->reg_slots[0].y, bink->reg_slots[0].y_pitch,
+                        bink->reg_slots[0].cr, bink->reg_slots[0].cr_pitch,
+                        bink->reg_slots[0].cb, bink->reg_slots[0].cb_pitch);
+#endif
+    return 1;
+}
 AC_EXPORT int BinkShouldSkip(uint64_t handle) { (void)handle; return 0; }
 AC_EXPORT int BinkOpenXAudio27(uint64_t handle, void* xaudio2) { (void)handle; (void)xaudio2; return 1; }
 AC_EXPORT int BinkOpenXAudio28(uint64_t handle, void* xaudio2) { (void)handle; (void)xaudio2; return 1; }
