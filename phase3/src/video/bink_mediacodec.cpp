@@ -11,7 +11,11 @@
 #include <android/native_window_jni.h>
 #include <android/log.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -40,7 +44,9 @@ struct BinkHandle {
 
     // MediaCodec state
     AMediaExtractor* extractor = nullptr;
+    AMediaFormat* video_format = nullptr;
     AMediaCodec* codec = nullptr;
+    int media_fd = -1;
     ANativeWindow* surface = nullptr; // For rendering to texture
     std::thread decoder_thread;
     std::mutex frame_mutex;
@@ -89,11 +95,16 @@ static void generate_blank_frame(BinkHandle* bink) {
 static void bink_decoder_loop(BinkHandle* bink) {
     bink->thread_running = true;
 
-    const char* mime = bink->video_mime.empty() ? "video/hevc" : bink->video_mime.c_str();
-    AMediaFormat* format = AMediaFormat_new();
-    AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, mime);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, bink->width);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, bink->height);
+    const char* mime = bink->video_mime.empty() ? "video/avc" : bink->video_mime.c_str();
+    AMediaFormat* format = bink->video_format;
+    bool owns_format = false;
+    if (!format) {
+        format = AMediaFormat_new();
+        AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, mime);
+        AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, bink->width);
+        AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, bink->height);
+        owns_format = true;
+    }
 
     bink->codec = AMediaCodec_createDecoderByType(mime);
     if (!bink->codec) {
@@ -101,14 +112,17 @@ static void bink_decoder_loop(BinkHandle* bink) {
         __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkDecode: no decoder for mime=%s", mime);
 #endif
         bink->error = true;
-        AMediaFormat_delete(format);
+        if (owns_format) AMediaFormat_delete(format);
         bink->thread_running = false;
         return;
     }
 
     media_status_t status = AMediaCodec_configure(bink->codec, format, bink->surface, nullptr, 0);
-    AMediaFormat_delete(format);
+    if (owns_format) AMediaFormat_delete(format);
     if (status != AMEDIA_OK) {
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkDecode: configure failed status=%d mime=%s", (int)status, mime);
+#endif
         bink->error = true;
         bink->thread_running = false;
         return;
@@ -116,10 +130,16 @@ static void bink_decoder_loop(BinkHandle* bink) {
 
     status = AMediaCodec_start(bink->codec);
     if (status != AMEDIA_OK) {
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkDecode: start failed status=%d", (int)status);
+#endif
         bink->error = true;
         bink->thread_running = false;
         return;
     }
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "BinkDecode: started mime=%s %ux%u [REAL:mediacodec]", mime, bink->width, bink->height);
+#endif
 
     // Decoder loop
     bool input_eos = false;
@@ -294,15 +314,33 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
         return 0;
     }
 
-    media_status_t status = AMediaExtractor_setDataSource(bink->extractor, path.c_str());
-    if (status != AMEDIA_OK) {
+    auto open_fd = [](const std::string& p, int64_t& sz) -> int {
+        int fd = open(p.c_str(), O_RDONLY);
+        if (fd < 0) return -1;
+        struct stat st{};
+        if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); return -1; }
+        sz = (int64_t)st.st_size;
+        return fd;
+    };
+    int64_t file_sz = 0;
+    int fd = open_fd(path, file_sz);
+    int open_err = errno;
+    if (fd < 0) {
         std::string ci_path = find_case_insensitive_file(path);
         if (ci_path != path) {
-            status = AMediaExtractor_setDataSource(bink->extractor, ci_path.c_str());
-            if (status == AMEDIA_OK) path = std::move(ci_path);
+            fd = open_fd(ci_path, file_sz);
+            open_err = errno;
+            if (fd >= 0) path = std::move(ci_path);
         }
     }
+    media_status_t status = AMEDIA_ERROR_UNKNOWN;
+    if (fd >= 0) {
+        // Use FD so Android 15 media.extractor does not hit EACCES on /Android/data/<pkg>/files/.
+        status = AMediaExtractor_setDataSourceFd(bink->extractor, fd, 0, file_sz);
+        bink->media_fd = fd;
+    }
     if (status != AMEDIA_OK) {
+        if (bink->media_fd >= 0) { close(bink->media_fd); bink->media_fd = -1; }
         // File not found - quick-EOF blank handle so boot/cutscenes never stall
         AMediaExtractor_delete(bink->extractor);
         bink->extractor = nullptr;
@@ -316,8 +354,8 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
         generate_blank_frame(bink.get());
 #if defined(__ANDROID__)
         __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                            "BinkOpen: missing mp4, quick-EOF blank handle: %s (from '%s') [STUB:quick-eof]",
-                            path.c_str(), filename);
+                            "BinkOpen: missing/unreadable mp4, quick-EOF blank handle: %s (from '%s' fd=%d sz=%lld err=%d st=%d) [STUB:quick-eof]",
+                            path.c_str(), filename, fd, (long long)file_sz, open_err, (int)status);
 #endif
     } else {
         // Get video track (and count audio tracks for honest status logging)
@@ -334,26 +372,29 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
                 } else if (!found_video && strncmp(mime, "video/", 6) == 0) {
                     AMediaExtractor_selectTrack(bink->extractor, i);
                     bink->video_mime = mime;
+                    bink->video_format = fmt;
+                    fmt = nullptr; // ownership transferred to BinkHandle (keeps csd-0/csd-1!)
+                    AMediaFormat* vfmt = bink->video_format;
                     int32_t w = 0, h = 0;
-                    if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &w) &&
-                        AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &h)) {
+                    if (AMediaFormat_getInt32(vfmt, AMEDIAFORMAT_KEY_WIDTH, &w) &&
+                        AMediaFormat_getInt32(vfmt, AMEDIAFORMAT_KEY_HEIGHT, &h)) {
                         bink->width = (uint32_t)w;
                         bink->height = (uint32_t)h;
                     }
                     int32_t fps = 0;
-                    if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fps) && fps > 0) {
+                    if (AMediaFormat_getInt32(vfmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fps) && fps > 0) {
                         bink->fps_num = (uint32_t)fps;
                         bink->fps_den = 1;
                     }
                     int64_t dur_us = 0;
-                    if (AMediaFormat_getInt64(fmt, AMEDIAFORMAT_KEY_DURATION, &dur_us) && dur_us > 0) {
+                    if (AMediaFormat_getInt64(vfmt, AMEDIAFORMAT_KEY_DURATION, &dur_us) && dur_us > 0) {
                         bink->duration_us = dur_us;
                         bink->frame_count = (uint32_t)((dur_us * (int64_t)bink->fps_num) / (1000000LL * (int64_t)bink->fps_den));
                     }
                     found_video = true;
                 }
             }
-            AMediaFormat_delete(fmt);
+            if (fmt) AMediaFormat_delete(fmt);
         }
 
         if (!found_video) {
@@ -422,6 +463,14 @@ AC_EXPORT void BinkClose(uint64_t handle) {
     if (bink->extractor) {
         AMediaExtractor_delete(bink->extractor);
         bink->extractor = nullptr;
+    }
+    if (bink->video_format) {
+        AMediaFormat_delete(bink->video_format);
+        bink->video_format = nullptr;
+    }
+    if (bink->media_fd >= 0) {
+        close(bink->media_fd);
+        bink->media_fd = -1;
     }
 
     g_binks[idx].reset();

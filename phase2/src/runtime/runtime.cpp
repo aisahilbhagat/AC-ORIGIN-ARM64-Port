@@ -19326,6 +19326,57 @@ static void override_01595A1E(CPUContext& c) {
     epilogue_01594F50(c, entry_rsp);
 }
 
+// postlift164: PE 0x01C41850..0x01C418E5 (faithful override; resolved postlift163 crash).
+static void override_01C41850(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    s64(entry_rsp + 8ull, c.rbx);
+    push64(c, c.rdi);
+    c.rsp -= 0x90ull;
+    const uint64_t iter = c.rsp + 0x20ull;
+    const uint64_t rdi_val = c.rdx;
+    const uint64_t owner_ptr = l64(c.rcx);
+    c.rdi = rdi_val;
+    c.rdx = owner_ptr;
+    if (!owner_ptr) {
+        c.rax = 3ull;
+        c.rbx = l64(c.rsp + 0xa0ull);
+        c.rsp += 0x90ull;
+        c.rdi = pop64(c);
+        c.rsp += 8ull;
+        return;
+    }
+    const uint32_t event_id = l32(kImageBase + 0x04C0DB98ull);
+    c.r8 = event_id;
+    c.r9 = 0ull;
+    uint32_t ret_val = 3u;
+    c.rbx = 3ull;
+    c.rcx = iter;
+    push64(c, 0x01C41895ull); ac_dispatch(c, 0x0084C130ull);
+    for (;;) {
+        c.rcx = iter;
+        push64(c, 0x01C4189Full); ac_dispatch(c, 0x00873DC0ull);
+        if ((c.rax & 0xFFull) == 0ull) break;
+        const uint64_t obj = l64(c.rsp + 0x68ull);
+        const uint64_t fn  = l64(c.rsp + 0x70ull);
+        c.rcx = obj;
+        c.rdx = rdi_val;
+        push64(c, 0x01C418AFull); ac_dispatch(c, fn);
+        const uint32_t res = (uint32_t)c.rax;
+        if (res != 3u) {
+            ret_val = res;
+            c.rbx = res;
+            if (res != 2u) break;
+        }
+    }
+    c.rcx = iter;
+    push64(c, 0x01C418D3ull); ac_dispatch(c, 0x0084E6A0ull);
+    c.rax = ret_val;
+    c.rbx = l64(c.rsp + 0xa0ull);
+    c.rsp += 0x90ull;
+    c.rdi = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift163: PE 0x01595129..0x01595168 (quarantined switch case 2 of sub_01594F50).
 static void override_01595129(CPUContext& c) {
     const uint64_t entry_rsp = c.rsp;
@@ -22139,6 +22190,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x01594FB7u, &override_01594FB7},
     {0x01594FE0u, &override_01594FE0},
     {0x01595129u, &override_01595129},
+    {0x01C41850u, &override_01C41850},
     {0x0159516Au, &override_0159516A},
     {0x01595746u, &override_01595746},
     {0x0159591Du, &override_0159591D},
@@ -25046,6 +25098,7 @@ void sub_00B4E019(CPUContext& c) { ac::override_00B4E019(c); }
 void sub_00B4E07D(CPUContext& c) { ac::override_00B4E07D(c); }
 void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
 void sub_01595129(CPUContext& c) { ac::override_01595129(c); }
+void sub_01C41850(CPUContext& c) { ac::override_01C41850(c); }
 void sub_025E8326(CPUContext& c) { ac::override_025E8326(c); }
 void sub_02F9FC40(CPUContext& c) { ac::override_02F9FC40(c); }
 void sub_02F9FD10(CPUContext& c) { ac::override_02F9FD10(c); }
