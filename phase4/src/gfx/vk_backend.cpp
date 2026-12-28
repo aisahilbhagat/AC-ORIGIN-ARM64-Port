@@ -1663,6 +1663,7 @@ void destroy_state() {
     }
     if (g->surface && g->instance) vkDestroySurfaceKHR(g->instance, g->surface, nullptr);
     if (g->instance) vkDestroyInstance(g->instance, nullptr);
+    if (g->window) { ANativeWindow_release(g->window); g->window = nullptr; }
     delete g;
     g = nullptr;
 }
@@ -4196,7 +4197,7 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             break;
         case kCmdDrawIndirect:
             g->counters.draw_inst++;
-            // [DIAG: postlift207] temporarily gate DrawInd to isolate DrawInd vs DrawIdxInd -4 @f697
+            try_execute_sc_draw_locked(st, kCmdDrawIndirect, op.u0, 0, 0, 0, op.obj0);
             break;
         case kCmdDrawIndexedIndirect:
             g->counters.draw_idx_inst++;
@@ -4209,11 +4210,7 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             break;
         case kCmdDispatchIndirect:
             g->counters.dispatches++;
-            {
-                static uint32_t s_dispind = 0;
-                if (s_dispind++ < 4u) VKLOG("DispInd #%u: off=%u [DIAG:gated]", s_dispind, op.u0);
-            }
-            // [DIAG: postlift206] temporarily gate DispInd to isolate -4 @~frame 690
+            try_execute_dispatch_locked(st, 0u, 0u, 0u, op.obj0, op.u0);
             break;
         case kCmdCopyResource:
         case kCmdCopySubresourceRegion: {
@@ -5207,6 +5204,7 @@ void vk_backend_init(ANativeWindow* window, int profile) {
     if (!vk_profile_config(profile)) { VKERR("invalid profile %d", profile); return; }
 
     g = new VkState();
+    ANativeWindow_acquire(window);
     g->window = window;
     g->profile = profile;
     g->cfg = vk_profile_config(profile);
@@ -5243,7 +5241,11 @@ bool vk_backend_is_initialized() {
 bool vk_backend_set_window(ANativeWindow* window) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     if (!g) return false;
-    g->window = window;
+    if (window != g->window) {
+        if (window) ANativeWindow_acquire(window);
+        if (g->window) ANativeWindow_release(g->window);
+        g->window = window;
+    }
     if (window) {
         const int32_t nw = ANativeWindow_getWidth(window);
         const int32_t nh = ANativeWindow_getHeight(window);
@@ -5252,6 +5254,9 @@ bool vk_backend_set_window(ANativeWindow* window) {
         }
         VKLOG("vk_backend_set_window: ANativeWindow=%dx%d (cur_sc=%ux%u dirty=%d)",
               nw, nh, g->extent.width, g->extent.height, (int)g->sc_dirty);
+    } else {
+        g->sc_dirty = true;
+        VKLOG("vk_backend_set_window: null (surface destroyed)");
     }
     return true;
 }

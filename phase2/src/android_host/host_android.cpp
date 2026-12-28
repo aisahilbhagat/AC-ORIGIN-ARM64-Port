@@ -140,6 +140,9 @@ static void JNI_SetSurface(JNIEnv* env, jclass, jobject surface) {
     if (surface) window = ANativeWindow_fromSurface(env, surface);
 
     std::lock_guard<std::mutex> lk(g_window_mutex);
+    if (!window) {
+        if (vk_backend_is_initialized()) vk_backend_set_window(nullptr);
+    }
     if (g_native_window) {
         ANativeWindow_release(g_native_window);
     }
