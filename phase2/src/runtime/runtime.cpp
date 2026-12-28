@@ -12751,6 +12751,101 @@ static void override_031DDABA(CPUContext& c) {
     c.rsp += 8;
 }
 
+// postlift195: PE 0x02382AC0..0x023835BC (40-case switch factory; lifter failed to
+// emit jump-table targets at 0x023835C0 so edx=1 jumped into ac_dispatch(0x02382AEF)).
+static void override_02382AC0(CPUContext& c) {
+    struct Entry {
+        uint8_t shape; // 0=noop, 1=ctor+vptrs, 2=ctor-only
+        uint8_t align;
+        uint16_t sz;
+        uint32_t ctor, v0, v1;
+        uint64_t r1, r2, r3;
+    };
+    static const Entry kTbl[40] = {
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA65E0u, 0x2382B03ull, 0x2382B13ull, 0x2382B2Aull }, // edx=1
+        { 2u, 0x10u, 0x30u, 0x237CFB0u, 0x0000000u, 0x0000000u, 0x2382BC7ull, 0x2382BD7ull, 0x2382BEBull }, // edx=2
+        { 2u,  0x8u, 0x18u, 0x2392760u, 0x0000000u, 0x0000000u, 0x2382D07ull, 0x2382D17ull, 0x2382D2Bull }, // edx=3
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA6700u, 0x2382CA5ull, 0x2382CB5ull, 0x2382CCCull }, // edx=4
+        { 2u, 0x10u, 0x40u, 0x237D030u, 0x0000000u, 0x0000000u, 0x2382C5Bull, 0x2382C6Bull, 0x2382C7Full }, // edx=5
+        { 2u,  0x8u, 0x18u, 0x23927C0u, 0x0000000u, 0x0000000u, 0x2382D51ull, 0x2382D61ull, 0x2382D75ull }, // edx=6
+        { 2u,  0x8u, 0x18u, 0x23924A0u, 0x0000000u, 0x0000000u, 0x23830E1ull, 0x23830F1ull, 0x2383105ull }, // edx=7
+        { 0u,  0x0u, 0x00u, 0x0000000u, 0x0000000u, 0x0000000u, 0x0ull, 0x0ull, 0x0ull }, // edx=8
+        { 0u,  0x0u, 0x00u, 0x0000000u, 0x0000000u, 0x0000000u, 0x0ull, 0x0ull, 0x0ull }, // edx=9
+        { 0u,  0x0u, 0x00u, 0x0000000u, 0x0000000u, 0x0000000u, 0x0ull, 0x0ull, 0x0ull }, // edx=10
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA62E0u, 0x23834A1ull, 0x23834B1ull, 0x23834C8ull }, // edx=11
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA6340u, 0x2383503ull, 0x2383513ull, 0x2383526ull }, // edx=12
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA6640u, 0x23833DDull, 0x23833EDull, 0x2383404ull }, // edx=13
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA66A0u, 0x238343Full, 0x238344Full, 0x2383466ull }, // edx=14
+        { 2u,  0x8u, 0x18u, 0x2392470u, 0x0000000u, 0x0000000u, 0x2382E2Full, 0x2382E3Full, 0x2382E53ull }, // edx=15
+        { 2u,  0x8u, 0x18u, 0x23925C0u, 0x0000000u, 0x0000000u, 0x23831BFull, 0x23831CFull, 0x23831E3ull }, // edx=16
+        { 2u,  0x8u, 0x18u, 0x2392560u, 0x0000000u, 0x0000000u, 0x2383175ull, 0x2383185ull, 0x2383199ull }, // edx=17
+        { 2u,  0x8u, 0x18u, 0x2392590u, 0x0000000u, 0x0000000u, 0x238312Bull, 0x238313Bull, 0x238314Full }, // edx=18
+        { 0u,  0x0u, 0x00u, 0x0000000u, 0x0000000u, 0x0000000u, 0x0ull, 0x0ull, 0x0ull }, // edx=19
+        { 0u,  0x0u, 0x00u, 0x0000000u, 0x0000000u, 0x0000000u, 0x0ull, 0x0ull, 0x0ull }, // edx=20
+        { 2u,  0x8u, 0x18u, 0x2392790u, 0x0000000u, 0x0000000u, 0x2383577ull, 0x2383587ull, 0x2383597ull }, // edx=21
+        { 0u,  0x0u, 0x00u, 0x0000000u, 0x0000000u, 0x0000000u, 0x0ull, 0x0ull, 0x0ull }, // edx=22
+        { 2u, 0x10u, 0x30u, 0x23923D0u, 0x0000000u, 0x0000000u, 0x2382DE5ull, 0x2382DF5ull, 0x2382E09ull }, // edx=23
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA64C0u, 0x2382B65ull, 0x2382B75ull, 0x2382B8Cull }, // edx=24
+        { 2u,  0x8u, 0x18u, 0x23927F0u, 0x0000000u, 0x0000000u, 0x2382D9Bull, 0x2382DABull, 0x2382DBFull }, // edx=25
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA6580u, 0x2382E79ull, 0x2382E89ull, 0x2382EA0ull }, // edx=26
+        { 2u,  0x8u, 0x18u, 0x2392500u, 0x0000000u, 0x0000000u, 0x2382F25ull, 0x2382F35ull, 0x2382F49ull }, // edx=27
+        { 2u,  0x8u, 0x18u, 0x2392530u, 0x0000000u, 0x0000000u, 0x2382EDBull, 0x2382EEBull, 0x2382EFFull }, // edx=28
+        { 2u,  0x8u, 0x18u, 0x2392700u, 0x0000000u, 0x0000000u, 0x2383097ull, 0x23830A7ull, 0x23830BBull }, // edx=29
+        { 2u,  0x8u, 0x18u, 0x2392730u, 0x0000000u, 0x0000000u, 0x2382F6Full, 0x2382F7Full, 0x2382F93ull }, // edx=30
+        { 2u,  0x8u, 0x18u, 0x2392850u, 0x0000000u, 0x0000000u, 0x2383003ull, 0x2383013ull, 0x2383027ull }, // edx=31
+        { 2u,  0x8u, 0x18u, 0x2392820u, 0x0000000u, 0x0000000u, 0x238304Dull, 0x238305Dull, 0x2383071ull }, // edx=32
+        { 2u, 0x10u, 0x30u, 0x237CFF0u, 0x0000000u, 0x0000000u, 0x2382C11ull, 0x2382C21ull, 0x2382C35ull }, // edx=33
+        { 2u,  0x8u, 0x18u, 0x2395880u, 0x0000000u, 0x0000000u, 0x2383253ull, 0x2383263ull, 0x2383277ull }, // edx=34
+        { 2u,  0x8u, 0x20u, 0x2392660u, 0x0000000u, 0x0000000u, 0x2383209ull, 0x2383219ull, 0x238322Dull }, // edx=35
+        { 1u,  0x8u, 0x18u, 0x2392440u, 0x378F930u, 0x4CA6460u, 0x238329Dull, 0x23832ADull, 0x23832C4ull }, // edx=36
+        { 2u,  0x8u, 0x18u, 0x23926A0u, 0x0000000u, 0x0000000u, 0x23832FFull, 0x238330Full, 0x2383323ull }, // edx=37
+        { 2u,  0x8u, 0x18u, 0x23926D0u, 0x0000000u, 0x0000000u, 0x2383349ull, 0x2383359ull, 0x238336Dull }, // edx=38
+        { 2u,  0x8u, 0x18u, 0x2392880u, 0x0000000u, 0x0000000u, 0x2382FB9ull, 0x2382FC9ull, 0x2382FDDull }, // edx=39
+        { 2u,  0x8u, 0x18u, 0x23924D0u, 0x0000000u, 0x0000000u, 0x2383393ull, 0x23833A3ull, 0x23833B7ull }, // edx=40
+    };
+    const uint64_t rbx = c.rbx;
+    const uint64_t rdi = c.rdi;
+    const uint64_t obj_this = c.rcx;
+    const uint32_t idx = (uint32_t)c.rdx - 1u;
+    c.rbx = obj_this;
+    c.rsp -= 0x20ull;
+    if (idx >= 40u || kTbl[idx].shape == 0u) {
+        c.rsp += 0x20ull;
+        c.rbx = rbx;
+        c.rsp += 8ull;
+        return;
+    }
+    const Entry& e = kTbl[idx];
+    c.r8 = l64(kImageBase + 0x047F3B80ull);
+    c.rdx = e.align;
+    c.rcx = e.sz;
+    push64(c, e.r1); ac_dispatch(c, 0x00897A90ull);
+    c.r8 = c.rax;
+    c.rdx = e.align;
+    c.rcx = e.sz;
+    push64(c, e.r2); ac_dispatch(c, 0x00840310ull);
+    if (!c.rax) {
+        s64(obj_this + 0x1B0ull, 0ull);
+    } else if (e.shape == 1u) {
+        const uint64_t p = c.rax;
+        c.rdx = obj_this;
+        c.rcx = p;
+        push64(c, e.r3); ac_dispatch(c, e.ctor);
+        s64(p + 0x00ull, kImageBase + e.v0);
+        s64(p + 0x08ull, kImageBase + e.v1);
+        s64(obj_this + 0x1B0ull, p);
+    } else {
+        c.rdx = obj_this;
+        c.rcx = c.rax;
+        push64(c, e.r3); ac_dispatch(c, e.ctor);
+        s64(obj_this + 0x1B0ull, c.rax);
+    }
+    c.rdi = rdi;
+    c.rsp += 0x20ull;
+    c.rbx = rbx;
+    c.rsp += 8ull;
+}
+
 static void override_032A85B0(CPUContext& c) {
     // postlift190: frameless NO_PDATA Havok packed-keyframe unpack (0x032A85B0..0x032A8652).
     // leaf_step stopped at 0x032A85C3 (movdqu xmm0, [rip+0x638e35]).
@@ -22821,6 +22916,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x031DDABAu, &override_031DDABA},
     {0x02D7B8F0u, &override_02D7B8F0},
     {0x032A85B0u, &override_032A85B0},
+    {0x02382AC0u, &override_02382AC0},
     {0x02F60E30u, &override_02F60E30},
     {0x010C6560u, &override_010C6560},
     {0x02E32A70u, &override_02E32A70},
@@ -26195,6 +26291,7 @@ void sub_00B4E07D(CPUContext& c) { ac::override_00B4E07D(c); }
 void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
 void sub_01595129(CPUContext& c) { ac::override_01595129(c); }
 void sub_01C41850(CPUContext& c) { ac::override_01C41850(c); }
+void sub_02382AC0(CPUContext& c) { ac::override_02382AC0(c); }
 void sub_0111E5F0(CPUContext& c) { ac::hsm_ev1_override<0x4B8E818u, 0x111E64Full>(c); }
 void sub_01863F50(CPUContext& c) { ac::hsm_ev1_u8_override<0x4BE3700u, false, 0u, 0x1863F7Cull, 0x1863F86ull, 0x1863F9Dull, 0x1863FB3ull, 0x1863FC1ull>(c); }
 void sub_01863FE0(CPUContext& c) { ac::hsm_ev1_u8_override<0x4BE2A78u, true, 0u, 0x1864025ull, 0x186402Full, 0x1864040ull, 0x1864056ull, 0x1864064ull>(c); }
