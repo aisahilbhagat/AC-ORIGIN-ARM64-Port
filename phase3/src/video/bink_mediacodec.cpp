@@ -768,13 +768,76 @@ AC_EXPORT int BinkNextFrame(uint64_t handle) {
     if (!bink) return 0;
     if (bink->guest.FrameNum < bink->guest.Frames) {
         bink->guest.FrameNum++;
-    } else if (bink->eof && bink->eof_next_logs < 2u) {
-        bink->eof_next_logs++;
+    } else if (bink->eof) {
+        const uint32_t n = bink->eof_next_logs++;
 #if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                            "BinkNextFrame@EOF: clip=%s fn=%u/%u playing=%d paused=%d",
-                            bink->clip_name.c_str(), bink->guest.FrameNum, bink->guest.Frames,
-                            (int)bink->playing, (int)bink->paused);
+        if (n < 2u) {
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "BinkNextFrame@EOF: clip=%s fn=%u/%u playing=%d paused=%d",
+                                bink->clip_name.c_str(), bink->guest.FrameNum, bink->guest.Frames,
+                                (int)bink->playing, (int)bink->paused);
+        }
+        // Log the 5 ACOrigins 0x009F2140 readiness gates at EOF #1, #300, and #1200.
+        if (n == 0u || n == 300u || n == 1200u) {
+            auto rd64 = [](uint64_t gva) -> uint64_t {
+                if (gva < 0x10000ULL) return 0;
+                uint64_t p = ac::xlate(gva);
+                return p ? *reinterpret_cast<const uint64_t*>(p) : 0;
+            };
+            auto rd32 = [](uint64_t gva) -> uint32_t {
+                if (gva < 0x10000ULL) return 0;
+                uint64_t p = ac::xlate(gva);
+                return p ? *reinterpret_cast<const uint32_t*>(p) : 0;
+            };
+            auto rd8 = [](uint64_t gva) -> uint32_t {
+                if (gva < 0x10000ULL) return 0;
+                uint64_t p = ac::xlate(gva);
+                return p ? (uint32_t)*reinterpret_cast<const uint8_t*>(p) : 0;
+            };
+            constexpr uint64_t kBase = 0x140000000ULL;
+            const uint64_t mgr_s = rd64(kBase + 0x047B0540ULL); // 0x00872C40 / 0x0086C440 / 0x00868280
+            const uint64_t ui_q  = rd64(kBase + 0x04BAF220ULL); // 0x0159B9B0
+            const uint64_t w_dst = rd64(kBase + 0x04BAC970ULL); // 0x01599BA0
+            const uint64_t w_cur = rd64(kBase + 0x047F4170ULL); // 0x008AE300
+            const uint64_t vmgr  = rd64(kBase + 0x04BAF268ULL); // video player holder
+            const uint64_t plist = rd64(kBase + 0x04BAF278ULL); // boot video playlist
+            const uint64_t vobj  = vmgr ? rd64(vmgr + 0x70) : 0;
+            const uint64_t d_c0  = w_dst ? rd64(w_dst + 0xc0) : 0;
+            const uint64_t d_1f  = d_c0 ? rd64(d_c0 + 0x1f50) : 0;
+            const uint64_t d_id  = d_1f ? rd64(d_1f + 0x10) : 0;
+            const uint64_t c_0   = w_cur ? rd64(w_cur) : 0;
+            const uint64_t c_v   = c_0 ? rd64(c_0) : 0;
+            const uint64_t c_f   = c_0 ? rd64(c_0 + 8) : 0;
+            const uint64_t c_p   = (c_f ? (uint64_t)((int64_t)(c_f << 32) >> 63) : 0ULL) & c_v;
+            const uint64_t c_id  = c_p ? rd64(c_p + 0x10) : 0;
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "ws-gate #%u: g47b0540=%llx(3d0=%u,2e8=%u,288=%u,188=%u) ui=%llx(e0=%x,f0=%d) dst=%llx cur=%llx",
+                                n, (unsigned long long)mgr_s,
+                                mgr_s ? rd32(mgr_s + 0x3d0) : 0u,
+                                mgr_s ? rd32(mgr_s + 0x2e8) : 0u,
+                                mgr_s ? rd32(mgr_s + 0x288) : 0u,
+                                mgr_s ? rd32(mgr_s + 0x188) : 0u,
+                                (unsigned long long)ui_q,
+                                ui_q ? rd32(ui_q + 0xe0) : 0u,
+                                ui_q ? (int)rd32(ui_q + 0xf0) : -1,
+                                (unsigned long long)d_id, (unsigned long long)c_id);
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "ws-gate-v #%u: vobj=%llx(st=%u,rdy=%u,c0=%d,c4=%d,c8=%d,d7=%x,d8=%x,d9=%x) plist=%llx(50=%x,54=%u,5e=%u,5f=%u)",
+                                n, (unsigned long long)vobj,
+                                vobj ? rd32(vobj + 0x68) : 0u,
+                                vobj ? rd32(vobj + 0x70) : 0u,
+                                vobj ? (int)rd32(vobj + 0xc0) : -1,
+                                vobj ? (int)rd32(vobj + 0xc4) : -1,
+                                vobj ? (int)rd32(vobj + 0xc8) : -1,
+                                vobj ? rd8(vobj + 0xd7) : 0u,
+                                vobj ? rd8(vobj + 0xd8) : 0u,
+                                vobj ? rd8(vobj + 0xd9) : 0u,
+                                (unsigned long long)plist,
+                                plist ? rd32(plist + 0x50) : 0u,
+                                plist ? rd32(plist + 0x54) : 0u,
+                                plist ? rd8(plist + 0x5e) : 0u,
+                                plist ? rd8(plist + 0x5f) : 0u);
+        }
 #endif
     }
     return bink->playing ? 1 : 0;

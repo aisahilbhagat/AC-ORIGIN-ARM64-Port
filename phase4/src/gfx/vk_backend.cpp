@@ -3535,27 +3535,6 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
                   st.num_scissors ? st.scissors[0].left : -1, st.num_scissors ? st.scissors[0].top : -1,
                   st.num_scissors ? st.scissors[0].right : -1, st.num_scissors ? st.scissors[0].bottom : -1,
                   g->extent.width, g->extent.height);
-            // One-shot diagnostic for Draw #8 (overlay/mask quads) to pinpoint any x=1920 clip.
-            if (g->counters.real_draws == 2u && st.vertex_bufs[0]) {
-                auto bit = g->buffers.find(st.vertex_bufs[0]);
-                if (bit != g->buffers.end() && bit->second.mapped && st.vb_strides[0] >= 12u) {
-                    const uint32_t stride = st.vb_strides[0];
-                    const uint64_t base = st.vb_offsets[0];
-                    const auto* ptr = static_cast<const uint8_t*>(bit->second.mapped);
-                    const uint64_t maxv = (bit->second.size > base)
-                                              ? std::min<uint64_t>(6u, (bit->second.size - base) / stride) : 0u;
-                    for (uint64_t vi = 0; vi < maxv; ++vi) {
-                        float px = 0, py = 0, pz = 0;
-                        std::memcpy(&px, ptr + base + vi * stride + 0, 4);
-                        std::memcpy(&py, ptr + base + vi * stride + 4, 4);
-                        std::memcpy(&pz, ptr + base + vi * stride + 8, 4);
-                        uint32_t col = 0;
-                        if (stride >= 16u) std::memcpy(&col, ptr + base + vi * stride + 12, 4);
-                        VKLOG("  DRAW2 vb0[%llu]: pos=(%.1f,%.1f,%.1f) col=0x%08x str=%u",
-                              (unsigned long long)vi, px, py, pz, col, stride);
-                    }
-                }
-            }
         } else {
             VKLOG("OFFSCREEN DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) vp=(%.0f,%.0f %.0fx%.0f) -> %ux%u nrt=%u vk=%d [REAL:offscreen]",
                   (unsigned long long)g->counters.offscreen_draws_real, (unsigned long long)vsh, (unsigned long long)psh,
