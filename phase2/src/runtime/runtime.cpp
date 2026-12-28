@@ -19182,6 +19182,157 @@ static void override_01595746(CPUContext& c) {
     epilogue_01594F50(c, entry_rsp);
 }
 
+// postlift148: mid-chunk switch cases 0, 1, 10 of sub_01594F50 (table 0x01595F64).
+static void override_01594FB7(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t rbx = c.rbx;
+    const uint64_t rsi = c.rsi;
+    const uint64_t rax = l64(rbx + 8ull);
+    const int64_t mask = (int64_t)(l64(rax + 8ull) << 32) >> 63;
+    c.rcx = (uint64_t)mask & l64(rax);
+    push64(c, 0x01594FCFull); ac_dispatch(c, 0x01373A90ull);
+    c.rcx = rsi; c.rdx = rbx + 8ull;
+    push64(c, 0x01594FDBull); ac_dispatch(c, 0x015AED40ull);
+    epilogue_01594F50(c, entry_rsp);
+}
+
+static void override_01594FE0(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t rsi = c.rsi;
+    const uint64_t rbp = c.rbp;
+    const uint64_t rbx_slot = c.rbx + 8ull;
+    const uint64_t sentinel = kImageBase + 0x047B05A0ull;
+    s64(rbp + 0x170ull, rbx_slot);
+    const uint64_t p = l64(rbx_slot);
+    s8(rsi + 0x2349ull, (uint8_t)(l8(rsi + 0x2349ull) + 1u));
+    const int64_t mask = (int64_t)(l64(p + 8ull) << 32) >> 63;
+    c.rcx = (uint64_t)mask & l64(p);
+    push64(c, 0x0159500Cull); ac_dispatch(c, 0x01376FC0ull);
+    const uint64_t obj = l64(rbx_slot);
+    s32(rbp + 0x20ull, 0xAu);
+    s64(rbp + 0x28ull, obj);
+    if (obj != sentinel) {
+        __atomic_fetch_add(reinterpret_cast<uint64_t*>(xlate(obj + 8ull)), 1ull, __ATOMIC_SEQ_CST);
+    }
+    s64(rbp + 0x30ull, sentinel);
+    s64(rbp + 0x38ull, sentinel);
+    s32(rbp + 0x40ull, 0u);
+    s32(rbp + 0x44ull, 4u);
+    s64(rbp + 0x48ull, 0ull);
+    s32(rbp + 0x50ull, 1u);
+    s8(rbp + 0x54ull, 0u);
+    ac_rdtsc(c); const uint64_t t0 = (c.rdx << 32) | (uint32_t)c.eax;
+    c.rcx = rsi;
+    push64(c, 0x01595067ull); ac_dispatch(c, 0x005D45B0ull);
+    ac_rdtsc(c); const uint64_t t1 = (c.rdx << 32) | (uint32_t)c.eax;
+    c.rcx = 0x03BEF1A8ull; c.rdx = t0; c.r8 = t1;
+    push64(c, 0x01595082ull); ac_dispatch(c, 0x00D59590ull);
+    const int32_t cnt = (int32_t)l32(rsi + 0x30ull);
+    const int32_t cap = (int32_t)l32(rsi + 0x3Cull);
+    if (cap > cnt) {
+        const int64_t idx = (int64_t)(int32_t)l32(rsi + 0x34ull);
+        const uint64_t dst = l64(rsi + 0x28ull) + (uint64_t)(idx * 0x38);
+        if (dst != 0ull) {
+            c.rcx = dst; c.rdx = rbp + 0x20ull;
+            push64(c, 0x015950A1ull); ac_dispatch(c, 0x01589DE0ull);
+        }
+        const int32_t widx = (int32_t)l32(rsi + 0x34ull) + 1;
+        s32(rsi + 0x30ull, (uint32_t)(cnt + 1));
+        s32(rsi + 0x34ull, (uint32_t)(widx % cap));
+    }
+    __atomic_fetch_add(reinterpret_cast<uint32_t*>(xlate(rsi + 0x4Cull)), 1u, __ATOMIC_SEQ_CST);
+    c.rcx = rsi;
+    push64(c, 0x015950BCull); ac_dispatch(c, 0x005D7E80ull);
+    c.rcx = rsi; c.rdx = rbx_slot;
+    push64(c, 0x015950CEull); ac_dispatch(c, 0x015B7DC0ull);
+    c.rcx = l64(rbx_slot);
+    push64(c, 0x015950D6ull); ac_dispatch(c, 0x00801F60ull);
+    s64(rbx_slot, sentinel);
+    c.rcx = l64(0x04BAF220ull);
+    push64(c, 0x015950E5ull); ac_dispatch(c, 0x015A16D0ull);
+    c.rcx = 0x047B06B0ull;
+    push64(c, 0x015950F1ull); ac_dispatch(c, 0x0085FB50ull);
+    c.rcx = l64(0x04BAF220ull);
+    push64(c, 0x015950FDull); ac_dispatch(c, 0x01596430ull);
+    c.rcx = sentinel;
+    push64(c, 0x01595105ull); ac_dispatch(c, 0x0081F430ull);
+    c.rcx = sentinel;
+    push64(c, 0x0159510Dull); ac_dispatch(c, 0x0081F430ull);
+    c.rcx = l64(rbp + 0x28ull);
+    push64(c, 0x01595116ull); ac_dispatch(c, 0x00801F60ull);
+    epilogue_01594F50(c, entry_rsp);
+}
+
+static void override_01595E30(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t rbx = c.rbx;
+    const uint64_t rsi = c.rsi;
+    const uint64_t rbp = c.rbp;
+    const uint64_t sentinel = kImageBase + 0x047B05A0ull;
+    if (l32(rbx + 0x24ull) == 0u) {
+        const uint64_t g = l64(0x04BAF220ull);
+        if ((l32(g + 0xE0ull) & 0xFFFE0000u) != 0u || (int32_t)l32(g + 0xF0ull) > 0) {
+            s32(rbx + 0x24ull, 1u);
+        }
+    }
+    const uint32_t rem = l32(rbx + 0x24ull);
+    if (rem < 1u) {
+        const uint64_t rax = l64(rbx + 8ull);
+        const int64_t mask = (int64_t)(l64(rax + 8ull) << 32) >> 63;
+        const uint64_t obj = (uint64_t)mask & l64(rax);
+        s32(obj + 0x1Cull, 3u);
+        s8(rsi + 0x2349ull, (uint8_t)(l8(rsi + 0x2349ull) - 1u));
+        epilogue_01594F50(c, entry_rsp);
+        return;
+    }
+    const uint64_t obj = l64(rbx + 8ull);
+    s32(rbp + 0x58ull, 0xAu);
+    s64(rbp + 0x60ull, obj);
+    if (obj != sentinel) {
+        __atomic_fetch_add(reinterpret_cast<uint64_t*>(xlate(obj + 8ull)), 1ull, __ATOMIC_SEQ_CST);
+    }
+    s64(rbp + 0x68ull, sentinel);
+    s64(rbp + 0x70ull, sentinel);
+    s32(rbp + 0x78ull, 0u);
+    s32(rbp + 0x7Cull, rem - 1u);
+    s64(rbp + 0x80ull, 0ull);
+    s32(rbp + 0x88ull, 1u);
+    s8(rbp + 0x8Cull, 0u);
+    if (rsi != 0ull) {
+        ac_rdtsc(c); const uint64_t t0 = (c.rdx << 32) | (uint32_t)c.eax;
+        c.rcx = rsi;
+        push64(c, 0x01595EC9ull); ac_dispatch(c, 0x005D45B0ull);
+        ac_rdtsc(c); const uint64_t t1 = (c.rdx << 32) | (uint32_t)c.eax;
+        c.rcx = 0x03BEF1A8ull; c.rdx = t0; c.r8 = t1;
+        push64(c, 0x01595EE4ull); ac_dispatch(c, 0x00D59590ull);
+    }
+    const int32_t cnt = (int32_t)l32(rsi + 0x30ull);
+    const int32_t cap = (int32_t)l32(rsi + 0x3Cull);
+    if (cap > cnt) {
+        const int64_t idx = (int64_t)(int32_t)l32(rsi + 0x34ull);
+        const uint64_t dst = l64(rsi + 0x28ull) + (uint64_t)(idx * 0x38);
+        if (dst != 0ull) {
+            c.rcx = dst; c.rdx = rbp + 0x58ull;
+            push64(c, 0x01595F03ull); ac_dispatch(c, 0x01589DE0ull);
+        }
+        const int32_t widx = (int32_t)l32(rsi + 0x34ull) + 1;
+        s32(rsi + 0x30ull, (uint32_t)(cnt + 1));
+        s32(rsi + 0x34ull, (uint32_t)(widx % cap));
+    }
+    __atomic_fetch_add(reinterpret_cast<uint32_t*>(xlate(rsi + 0x4Cull)), 1u, __ATOMIC_SEQ_CST);
+    if (rsi != 0ull) {
+        c.rcx = rsi;
+        push64(c, 0x01595F23ull); ac_dispatch(c, 0x005D7E80ull);
+    }
+    c.rcx = sentinel;
+    push64(c, 0x01595F2Bull); ac_dispatch(c, 0x0081F430ull);
+    c.rcx = sentinel;
+    push64(c, 0x01595F33ull); ac_dispatch(c, 0x0081F430ull);
+    c.rcx = l64(rbp + 0x60ull);
+    push64(c, 0x01595116ull); ac_dispatch(c, 0x00801F60ull);
+    epilogue_01594F50(c, entry_rsp);
+}
+
 // postlift147: mid-chunk switch case 9 of sub_01594F50 (table 0x01595F64).
 static void override_0159591D(CPUContext& c) {
     const uint64_t entry_rsp = c.rsp;
@@ -21293,9 +21444,12 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0085AA90u, &override_0085AA90},
     {0x0085B4F9u, &override_0085B4F9},
     {0x0091A620u, &override_0091A620},
+    {0x01594FB7u, &override_01594FB7},
+    {0x01594FE0u, &override_01594FE0},
     {0x0159516Au, &override_0159516A},
     {0x01595746u, &override_01595746},
     {0x0159591Du, &override_0159591D},
+    {0x01595E30u, &override_01595E30},
     {0x006B167Du, &override_006B167D},
     {0x006C6E2Cu, &override_006C6E2C},
     {0x006C8637u, &override_006C8637},
@@ -23913,9 +24067,12 @@ void sub_008572C5(CPUContext& c) { ac::override_008572C5(c); }
 void sub_008572ED(CPUContext& c) { ac::override_008572ED(c); }
 void sub_00857371(CPUContext& c) { ac::override_00857371(c); }
 void sub_0085B4F9(CPUContext& c) { ac::override_0085B4F9(c); }
+void sub_01594FB7(CPUContext& c) { ac::override_01594FB7(c); }
+void sub_01594FE0(CPUContext& c) { ac::override_01594FE0(c); }
 void sub_0159516A(CPUContext& c) { ac::override_0159516A(c); }
 void sub_01595746(CPUContext& c) { ac::override_01595746(c); }
 void sub_0159591D(CPUContext& c) { ac::override_0159591D(c); }
+void sub_01595E30(CPUContext& c) { ac::override_01595E30(c); }
 void sub_006B167D(CPUContext& c) { ac::override_006B167D(c); }
 void sub_006C6E2C(CPUContext& c) { ac::override_006C6E2C(c); }
 void sub_006C8637(CPUContext& c) { ac::override_006C8637(c); }
