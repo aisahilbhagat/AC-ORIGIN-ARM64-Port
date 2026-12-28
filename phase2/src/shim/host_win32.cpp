@@ -614,6 +614,7 @@ extern "C" uint64_t sh_ClipCursor(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_ShowCursor(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetAsyncKeyState(CPUContext&, uint64_t* a) {
     static uint32_t s_n = 0;
+    static uint32_t s_hit = 0;
     const uint32_t k = U32(a, 0) & 0xFF;
     if (s_n < 4u) {
         ++s_n;
@@ -622,10 +623,24 @@ extern "C" uint64_t sh_GetAsyncKeyState(CPUContext&, uint64_t* a) {
 #endif
     }
     const InputState& s = input_state();
-    return s.keys[k] ? 0x8000u : 0;
+    if (s.keys[k]) {
+        if (s_hit < 8u) {
+            ++s_hit;
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "input-hit: GetAsyncKeyState vk=0x%x down", k);
+#endif
+        }
+        return 0x8000u;
+    }
+    return 0;
 }
 extern "C" uint64_t sh_GetKeyboardState(CPUContext&, uint64_t* a) {
-    if (a[0]) std::memcpy(guest_buf(a[0]), input_state().keys, 256);
+    if (a[0]) {
+        // postlift199: Win32 GetKeyboardState uses high bit (0x80) for key-down, not 0x01.
+        const InputState& s = input_state();
+        uint8_t* dst = (uint8_t*)guest_buf(a[0]);
+        for (int i = 0; i < 256; ++i) dst[i] = s.keys[i] ? 0x80u : 0x00u;
+    }
     return 1;
 }
 extern "C" uint64_t sh_GetKeyNameTextW(CPUContext&, uint64_t*) { return 0; }
@@ -663,7 +678,28 @@ extern "C" uint64_t sh_SetForegroundWindow(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_GetWindowThreadProcessId(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], (uint32_t)getpid()); return 1; }
 extern "C" uint64_t sh_DefWindowProcA(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_CallWindowProcW(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_PeekMessageA(CPUContext&, uint64_t*) {
+extern "C" uint64_t sh_PeekMessageA(CPUContext&, uint64_t* a) {
+    // postlift199: Deliver queued WM_KEYDOWN/WM_KEYUP messages before sleeping.
+    uint32_t msg = 0, vk = 0;
+    const bool remove = (U32(a, 4) & 1u) != 0; // PM_REMOVE
+    if (ac_input_pop_wm_key(msg, vk, remove)) {
+        if (a[0]) {
+            zero_guest(a[0], 48);
+            s64(a[0] + 0x00, 0x9006ull);  // hwnd
+            s32(a[0] + 0x08, msg);        // message (WM_KEYDOWN=0x100, WM_KEYUP=0x101)
+            s64(a[0] + 0x10, vk);         // wParam
+            s64(a[0] + 0x18, 0ull);       // lParam
+            s32(a[0] + 0x20, now_ms());   // time
+        }
+        static uint32_t s_wm = 0;
+        if (s_wm < 8u) {
+            ++s_wm;
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "input-wm: msg=0x%x vk=0x%x rm=%d", msg, vk, (int)remove);
+#endif
+        }
+        return 1;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     return 0;
 }
@@ -989,24 +1025,46 @@ extern "C" uint64_t sh_XInputGetState(CPUContext&, uint64_t* a) {
         __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "input-poll: XInputGetState idx=%u", (unsigned)a[0]);
 #endif
     }
-    const InputState& s = input_state();
-    if (a[0] != 0 || !s.connected) return kErrorDeviceNotConnected;
+    // postlift199: Correct Win32 16-byte XINPUT_STATE layout:
+    //   +0 DWORD dwPacketNumber, +4 WORD wButtons, +6 BYTE bLeftTrigger,
+    //   +7 BYTE bRightTrigger, +8..+15 SHORT sThumbLX/LY/RX/RY.
+    AcXInputSnapshot snap{};
+    if (!ac_input_get_xinput(U32(a, 0), snap)) return kErrorDeviceNotConnected;
     if (a[1]) {
-        zero_guest(a[1], 16);
-        s32(a[1], (uint32_t)s.buttons);
-        *(uint8_t*)guest_buf(a[1] + 4) = (uint8_t)(int)((s.lt < 0 ? 0 : s.lt) * 255);
-        *(uint8_t*)guest_buf(a[1] + 5) = (uint8_t)(int)((s.rt < 0 ? 0 : s.rt) * 255);
-        int16_t lx = (int16_t)(s.lx * 32767), ly = (int16_t)(s.ly * 32767);
-        int16_t rx = (int16_t)(s.rx * 32767), ry = (int16_t)(s.ry * 32767);
-        std::memcpy(guest_buf(a[1] + 8), &lx, 2); std::memcpy(guest_buf(a[1] + 10), &ly, 2);
-        std::memcpy(guest_buf(a[1] + 12), &rx, 2); std::memcpy(guest_buf(a[1] + 14), &ry, 2);
+        uint8_t* p = (uint8_t*)guest_buf(a[1]);
+        std::memset(p, 0, 16);
+        std::memcpy(p + 0,  &snap.packet,  4);
+        std::memcpy(p + 4,  &snap.buttons, 2);
+        p[6] = snap.lt;
+        p[7] = snap.rt;
+        std::memcpy(p + 8,  &snap.lx, 2);
+        std::memcpy(p + 10, &snap.ly, 2);
+        std::memcpy(p + 12, &snap.rx, 2);
+        std::memcpy(p + 14, &snap.ry, 2);
     }
     return 0;
 }
-extern "C" uint64_t sh_XInputSetState(CPUContext&, uint64_t* a) { return input_state().connected ? 0 : kErrorDeviceNotConnected; }
+extern "C" uint64_t sh_XInputSetState(CPUContext&, uint64_t* a) {
+    AcXInputSnapshot snap{};
+    return ac_input_get_xinput(U32(a, 0), snap) ? 0 : kErrorDeviceNotConnected;
+}
 extern "C" uint64_t sh_XInputGetCapabilities(CPUContext&, uint64_t* a) {
-    if (!input_state().connected) return kErrorDeviceNotConnected;
-    if (a[2]) { zero_guest(a[2], 20); s32(a[2], 4); s32(a[2] + 4, 0xF3FF); }
+    AcXInputSnapshot snap{};
+    if (!ac_input_get_xinput(U32(a, 0), snap)) return kErrorDeviceNotConnected;
+    if (a[2]) {
+        uint8_t* p = (uint8_t*)guest_buf(a[2]);
+        std::memset(p, 0, 20);
+        p[0] = 1; // XINPUT_DEVTYPE_GAMEPAD
+        p[1] = 1; // XINPUT_DEVSUBTYPE_GAMEPAD
+        uint16_t btns = 0xF3FFu;
+        int16_t thumb = -1;
+        uint16_t vib = 0xFFFFu;
+        std::memcpy(p + 4,  &btns, 2);
+        p[6] = 0xFF; p[7] = 0xFF;
+        std::memcpy(p + 8,  &thumb, 2); std::memcpy(p + 10, &thumb, 2);
+        std::memcpy(p + 12, &thumb, 2); std::memcpy(p + 14, &thumb, 2);
+        std::memcpy(p + 16, &vib, 2);   std::memcpy(p + 18, &vib, 2);
+    }
     return 0;
 }
 // postlift101: [STUB:headless-dinput8] minimal IDirectInput8W so sub_00824E50 allocates

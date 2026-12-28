@@ -96,4 +96,20 @@ extern std::atomic<bool> g_io_uring_available;  // Runtime fallback flag
 // Phase 4: unified asset path resolver with mods/ override
 std::string resolve_asset_path(std::string_view rel_path);
 
+// postlift199: Phase 3 keyboard + Xbox-layout XInput bridge (internal linkage; exports.map stays 5).
+struct AcXInputSnapshot {
+    uint32_t packet;
+    uint16_t buttons;
+    uint8_t  lt;
+    uint8_t  rt;
+    int16_t  lx, ly, rx, ry;
+    bool     connected;
+};
+void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count, int32_t source);
+void ac_input_on_motion_event(float lx, float ly, float rx, float ry, float lt, float rt, float hat_x, float hat_y);
+void ac_input_clear_all();
+bool ac_input_get_xinput(uint32_t user_idx, AcXInputSnapshot& out);
+bool ac_input_pop_wm_key(uint32_t& msg, uint32_t& vk, bool remove);
+void ac_input_run_selftest(); // Phase 3 removable check (removed in Phase 5)
+
 } // namespace acshim

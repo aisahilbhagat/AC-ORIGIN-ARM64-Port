@@ -28,4 +28,14 @@ public final class NativeBridge {
 
     /** Launch ac_host_main on a detached engine thread. Idempotent. */
     public static native void nativeStart();
+
+    /** Forward Android KeyEvent (keyboard + gamepad buttons) to input_bridge. */
+    public static native void nativeKeyEvent(int action, int keyCode, int repeatCount, int source);
+
+    /** Forward Android MotionEvent joystick/trigger/hat axes to XInput slot 0. */
+    public static native void nativeMotionEvent(float lx, float ly, float rx, float ry,
+                                                float lt, float rt, float hatX, float hatY);
+
+    /** Clear all pressed keys/buttons/axes on pause or focus loss. */
+    public static native void nativeClearInput();
 }

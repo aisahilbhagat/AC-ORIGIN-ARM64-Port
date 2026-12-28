@@ -172,12 +172,29 @@ static void JNI_NativeStart(JNIEnv*, jclass) {
     }).detach();
 }
 
+static void JNI_KeyEvent(JNIEnv*, jclass, jint action, jint keyCode, jint repeatCount, jint source) {
+    ac_input_on_key_event((int32_t)action, (int32_t)keyCode, (int32_t)repeatCount, (int32_t)source);
+}
+
+static void JNI_MotionEvent(JNIEnv*, jclass, jfloat lx, jfloat ly, jfloat rx, jfloat ry,
+                            jfloat lt, jfloat rt, jfloat hatX, jfloat hatY) {
+    ac_input_on_motion_event((float)lx, (float)ly, (float)rx, (float)ry,
+                             (float)lt, (float)rt, (float)hatX, (float)hatY);
+}
+
+static void JNI_ClearInput(JNIEnv*, jclass) {
+    ac_input_clear_all();
+}
+
 static JNINativeMethod g_native_methods[] = {
     {"nativeGetAssetRoot", "()Ljava/lang/String;", (void*)JNI_GetAssetRoot},
     {"nativeSetAssetRoot", "(Ljava/lang/String;)V", (void*)JNI_SetAssetRoot},
     {"nativeGetProfileConfig", "(Lcom/acorigins/port/ProfileConfig;)V", (void*)JNI_GetProfileConfig},
     {"nativeSetSurface", "(Landroid/view/Surface;)V", (void*)JNI_SetSurface},
     {"nativeStart", "()V", (void*)JNI_NativeStart},
+    {"nativeKeyEvent", "(IIII)V", (void*)JNI_KeyEvent},
+    {"nativeMotionEvent", "(FFFFFFFF)V", (void*)JNI_MotionEvent},
+    {"nativeClearInput", "()V", (void*)JNI_ClearInput},
 };
 
 // ---------------------------------------------------------------------
@@ -256,6 +273,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         __android_log_print(ANDROID_LOG_ERROR, "ACOrigins",
                             "RegisterNatives failed: %d", (int)rc);
     }
+    ac_input_run_selftest(); // Phase 3 removable self-test (removed in Phase 5)
     return JNI_VERSION_1_6;
 }
 #endif

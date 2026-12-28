@@ -6,6 +6,7 @@
 //   - Touchscreen -> ac_register_touch_callback hook (dropped when nullptr)
 
 #include "ac_input_bridge.h"
+#include "host_internal.hpp"
 #include "ac_runtime.hpp"
 #include "ac_shims.hpp"
 #include <android/input.h>
@@ -35,8 +36,19 @@ struct InternalInputState {
     int64_t mouse_dx = 0, mouse_dy = 0;
     uint32_t mouse_buttons = 0;
 
-    // Keyboard state (256 VK codes)
+    // Keyboard state (256 VK codes; 1 when down -> GetKeyboardState maps to 0x80)
     uint8_t keys[256] = {};
+
+    // postlift199: XInput packet counter (increments ONLY when slot state changes).
+    uint32_t xinput_packet = 1;
+    uint16_t prev_buttons = 0;
+    uint8_t  prev_lt = 0, prev_rt = 0;
+    int16_t  prev_lx = 0, prev_ly = 0, prev_rx = 0, prev_ry = 0;
+
+    // postlift199: Pending WM_KEYDOWN / WM_KEYUP messages for PeekMessageA.
+    struct WmKeyMsg { uint32_t msg; uint32_t vk; };
+    WmKeyMsg wm_q[64] = {};
+    uint32_t wm_head = 0, wm_tail = 0;
 };
 
 static InternalInputState g_input{};
@@ -48,17 +60,48 @@ static std::mutex g_input_mutex;
 static AInputQueue* g_input_queue = nullptr;
 
 // ---------------------------------------------------------------------
-// Helpers
-static inline int16_t norm_axis_to_i16(float v) {
-    if (std::fabs(v) < 0.08f) return 0; // deadzone
+// Helpers (standard XInput deadzones: L=7849/32767, R=8689/32767, trigger=30/255)
+static inline int16_t norm_axis_to_i16(float v, float dz = 0.24f) {
     v = std::clamp(v, -1.0f, 1.0f);
-    return static_cast<int16_t>(v >= 0.0f ? v * 32767.0f : v * 32768.0f);
+    const float av = std::fabs(v);
+    if (av < dz) return 0;
+    const float scaled = (av - dz) / (1.0f - dz);
+    const float out = (v < 0.0f) ? -scaled : scaled;
+    const float lim = out >= 0.0f ? 32767.0f : 32768.0f;
+    return static_cast<int16_t>(std::clamp(out * lim, -32768.0f, 32767.0f));
 }
 
 static inline uint8_t norm_trigger_to_u8(float v) {
-    if (v < 0.02f) return 0;
     v = std::clamp(v, 0.0f, 1.0f);
-    return static_cast<uint8_t>(v * 255.0f + 0.5f);
+    constexpr float kDz = 30.0f / 255.0f;
+    if (v < kDz) return 0;
+    const float scaled = (v - kDz) / (1.0f - kDz);
+    return static_cast<uint8_t>(std::clamp(scaled * 255.0f + 0.5f, 0.0f, 255.0f));
+}
+
+static void bump_xinput_packet_locked() {
+    const uint16_t buttons = static_cast<uint16_t>(g_input.gamepad[0].buttons | g_input.gamepad[1].buttons);
+    const uint8_t lt = std::max(g_input.gamepad[0].lt, g_input.gamepad[1].lt);
+    const uint8_t rt = std::max(g_input.gamepad[0].rt, g_input.gamepad[1].rt);
+    const int16_t lx = (std::abs((int)g_input.gamepad[1].lx) > std::abs((int)g_input.gamepad[0].lx)) ? g_input.gamepad[1].lx : g_input.gamepad[0].lx;
+    const int16_t ly = (std::abs((int)g_input.gamepad[1].ly) > std::abs((int)g_input.gamepad[0].ly)) ? g_input.gamepad[1].ly : g_input.gamepad[0].ly;
+    const int16_t rx = (std::abs((int)g_input.gamepad[1].rx) > std::abs((int)g_input.gamepad[0].rx)) ? g_input.gamepad[1].rx : g_input.gamepad[0].rx;
+    const int16_t ry = (std::abs((int)g_input.gamepad[1].ry) > std::abs((int)g_input.gamepad[0].ry)) ? g_input.gamepad[1].ry : g_input.gamepad[0].ry;
+    if (buttons != g_input.prev_buttons || lt != g_input.prev_lt || rt != g_input.prev_rt ||
+        lx != g_input.prev_lx || ly != g_input.prev_ly || rx != g_input.prev_rx || ry != g_input.prev_ry) {
+        g_input.prev_buttons = buttons;
+        g_input.prev_lt = lt; g_input.prev_rt = rt;
+        g_input.prev_lx = lx; g_input.prev_ly = ly;
+        g_input.prev_rx = rx; g_input.prev_ry = ry;
+        ++g_input.xinput_packet;
+    }
+}
+
+static void push_wm_key_locked(uint32_t msg, uint32_t vk) {
+    uint32_t next = (g_input.wm_head + 1u) & 63u;
+    if (next == g_input.wm_tail) return; // drop oldest-safe if queue full
+    g_input.wm_q[g_input.wm_head] = {msg, vk};
+    g_input.wm_head = next;
 }
 
 static inline float pick_dominant_stick(int16_t phys, int16_t virt) {
@@ -93,24 +136,40 @@ static uint32_t android_key_to_xinput(int32_t keycode) {
 // Android keycode -> Win32 VK
 static uint8_t android_key_to_vk(int32_t keycode) {
     switch (keycode) {
-        case AKEYCODE_ESCAPE:      return 0x1B;
-        case AKEYCODE_TAB:         return 0x09;
-        case AKEYCODE_ENTER:       return 0x0D;
-        case AKEYCODE_SPACE:       return 0x20;
-        case AKEYCODE_SHIFT_LEFT:  return 0x10;
-        case AKEYCODE_SHIFT_RIGHT: return 0x10;
-        case AKEYCODE_CTRL_LEFT:   return 0x11;
-        case AKEYCODE_CTRL_RIGHT:  return 0x11;
-        case AKEYCODE_ALT_LEFT:    return 0x12;
-        case AKEYCODE_ALT_RIGHT:   return 0x12;
-        case AKEYCODE_DPAD_UP:     return 0x26;
-        case AKEYCODE_DPAD_DOWN:   return 0x28;
-        case AKEYCODE_DPAD_LEFT:   return 0x25;
-        case AKEYCODE_DPAD_RIGHT:  return 0x27;
-        case AKEYCODE_F1:          return 0x70;
-        case AKEYCODE_F2:          return 0x71;
-        case AKEYCODE_F3:          return 0x72;
-        case AKEYCODE_F4:          return 0x73;
+        case AKEYCODE_ESCAPE:       return 0x1B;
+        case AKEYCODE_BACK:         return 0x1B;
+        case AKEYCODE_TAB:          return 0x09;
+        case AKEYCODE_ENTER:        return 0x0D;
+        case AKEYCODE_NUMPAD_ENTER: return 0x0D;
+        case AKEYCODE_DEL:          return 0x08;
+        case AKEYCODE_SPACE:        return 0x20;
+        case AKEYCODE_SHIFT_LEFT:   return 0x10;
+        case AKEYCODE_SHIFT_RIGHT:  return 0x10;
+        case AKEYCODE_CTRL_LEFT:    return 0x11;
+        case AKEYCODE_CTRL_RIGHT:   return 0x11;
+        case AKEYCODE_ALT_LEFT:     return 0x12;
+        case AKEYCODE_ALT_RIGHT:    return 0x12;
+        case AKEYCODE_DPAD_UP:      return 0x26;
+        case AKEYCODE_DPAD_DOWN:    return 0x28;
+        case AKEYCODE_DPAD_LEFT:    return 0x25;
+        case AKEYCODE_DPAD_RIGHT:   return 0x27;
+        case AKEYCODE_MINUS:        return 0xBD;
+        case AKEYCODE_EQUALS:       return 0xBB;
+        case AKEYCODE_COMMA:        return 0xBC;
+        case AKEYCODE_PERIOD:       return 0xBE;
+        case AKEYCODE_SLASH:        return 0xBF;
+        case AKEYCODE_F1:           return 0x70;
+        case AKEYCODE_F2:           return 0x71;
+        case AKEYCODE_F3:           return 0x72;
+        case AKEYCODE_F4:           return 0x73;
+        case AKEYCODE_F5:           return 0x74;
+        case AKEYCODE_F6:           return 0x75;
+        case AKEYCODE_F7:           return 0x76;
+        case AKEYCODE_F8:           return 0x77;
+        case AKEYCODE_F9:           return 0x78;
+        case AKEYCODE_F10:          return 0x79;
+        case AKEYCODE_F11:          return 0x7A;
+        case AKEYCODE_F12:          return 0x7B;
         case AKEYCODE_A: return 'A'; case AKEYCODE_B: return 'B'; case AKEYCODE_C: return 'C';
         case AKEYCODE_D: return 'D'; case AKEYCODE_E: return 'E'; case AKEYCODE_F: return 'F';
         case AKEYCODE_G: return 'G'; case AKEYCODE_H: return 'H'; case AKEYCODE_I: return 'I';
@@ -124,7 +183,7 @@ static uint8_t android_key_to_vk(int32_t keycode) {
         case AKEYCODE_4: return '4'; case AKEYCODE_5: return '5'; case AKEYCODE_6: return '6';
         case AKEYCODE_7: return '7'; case AKEYCODE_8: return '8'; case AKEYCODE_9: return '9';
         case AKEYCODE_0: return '0';
-        default: return static_cast<uint8_t>(keycode & 0xFF);
+        default: return 0;
     }
 }
 
@@ -350,6 +409,127 @@ const InputState& input_state() {
 
 bool raw_input_available() {
     return g_input_queue != nullptr;
+}
+
+// ---------------------------------------------------------------------
+// postlift199: Phase 3 JNI entry points + XINPUT_STATE snapshot + WM_KEY queue
+
+void ac_input_on_motion_event(float lx, float ly, float rx, float ry,
+                              float lt, float rt, float hat_x, float hat_y) {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    g_input.gamepad[0].lx = norm_axis_to_i16(lx, 7849.0f / 32767.0f);
+    g_input.gamepad[0].ly = norm_axis_to_i16(-ly, 7849.0f / 32767.0f);
+    g_input.gamepad[0].rx = norm_axis_to_i16(rx, 8689.0f / 32767.0f);
+    g_input.gamepad[0].ry = norm_axis_to_i16(-ry, 8689.0f / 32767.0f);
+    g_input.gamepad[0].lt = norm_trigger_to_u8(lt);
+    g_input.gamepad[0].rt = norm_trigger_to_u8(rt);
+    constexpr uint32_t kDpadMask = 0x000Fu;
+    g_input.gamepad[0].buttons &= ~kDpadMask;
+    if (hat_y < -0.5f) g_input.gamepad[0].buttons |= 0x0001u;
+    if (hat_y >  0.5f) g_input.gamepad[0].buttons |= 0x0002u;
+    if (hat_x < -0.5f) g_input.gamepad[0].buttons |= 0x0004u;
+    if (hat_x >  0.5f) g_input.gamepad[0].buttons |= 0x0008u;
+    g_input.gamepad[0].connected = true;
+    bump_xinput_packet_locked();
+}
+
+void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count, int32_t source) {
+    if (action != AKEY_EVENT_ACTION_DOWN && action != AKEY_EVENT_ACTION_UP) return;
+    const bool is_down = (action == AKEY_EVENT_ACTION_DOWN);
+    const bool is_repeat = is_down && (repeat_count > 0);
+    static uint32_t s_log = 0;
+    const uint32_t xbit = android_key_to_xinput(keycode);
+    const uint8_t vk = android_key_to_vk(keycode);
+    const bool from_pad = (source & (AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK)) != 0;
+    const bool is_pad_btn = (keycode >= AKEYCODE_BUTTON_A && keycode <= AKEYCODE_BUTTON_MODE);
+
+    if (s_log < 16u && !is_repeat) {
+        ++s_log;
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "input-key: act=%d kc=%d src=0x%x vk=0x%x xbit=0x%x",
+                            action, keycode, source, (unsigned)vk, xbit);
+#endif
+    }
+
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    if (xbit && (from_pad || is_pad_btn)) {
+        if (is_down && !is_repeat) g_input.gamepad[0].buttons |= xbit;
+        else if (!is_down) g_input.gamepad[0].buttons &= ~xbit;
+        // Also mirror digital L2/R2 onto trigger bytes when analog triggers are idle.
+        if (keycode == AKEYCODE_BUTTON_L2) g_input.gamepad[0].lt = is_down ? 255 : 0;
+        if (keycode == AKEYCODE_BUTTON_R2) g_input.gamepad[0].rt = is_down ? 255 : 0;
+        g_input.gamepad[0].connected = true;
+        bump_xinput_packet_locked();
+    }
+    if (vk && !is_pad_btn) {
+        const uint8_t prev = g_input.keys[vk];
+        g_input.keys[vk] = is_down ? 1 : 0;
+        if (!is_repeat && prev != g_input.keys[vk]) {
+            push_wm_key_locked(is_down ? 0x0100u : 0x0101u, vk); // WM_KEYDOWN / WM_KEYUP
+        }
+    }
+}
+
+void ac_input_clear_all() {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    std::memset(g_input.keys, 0, sizeof(g_input.keys));
+    g_input.gamepad[0].buttons = 0;
+    g_input.gamepad[0].lt = g_input.gamepad[0].rt = 0;
+    g_input.gamepad[0].lx = g_input.gamepad[0].ly = 0;
+    g_input.gamepad[0].rx = g_input.gamepad[0].ry = 0;
+    bump_xinput_packet_locked();
+}
+
+bool ac_input_get_xinput(uint32_t user_idx, AcXInputSnapshot& out) {
+    if (user_idx != 0u) return false;
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    if (!g_input.gamepad[0].connected && !g_input.gamepad[1].connected) return false;
+    out.packet = g_input.xinput_packet;
+    out.buttons = static_cast<uint16_t>(g_input.gamepad[0].buttons | g_input.gamepad[1].buttons);
+    out.lt = std::max(g_input.gamepad[0].lt, g_input.gamepad[1].lt);
+    out.rt = std::max(g_input.gamepad[0].rt, g_input.gamepad[1].rt);
+    out.lx = (std::abs((int)g_input.gamepad[1].lx) > std::abs((int)g_input.gamepad[0].lx)) ? g_input.gamepad[1].lx : g_input.gamepad[0].lx;
+    out.ly = (std::abs((int)g_input.gamepad[1].ly) > std::abs((int)g_input.gamepad[0].ly)) ? g_input.gamepad[1].ly : g_input.gamepad[0].ly;
+    out.rx = (std::abs((int)g_input.gamepad[1].rx) > std::abs((int)g_input.gamepad[0].rx)) ? g_input.gamepad[1].rx : g_input.gamepad[0].rx;
+    out.ry = (std::abs((int)g_input.gamepad[1].ry) > std::abs((int)g_input.gamepad[0].ry)) ? g_input.gamepad[1].ry : g_input.gamepad[0].ry;
+    out.connected = true;
+    return true;
+}
+
+bool ac_input_pop_wm_key(uint32_t& msg, uint32_t& vk, bool remove) {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    if (g_input.wm_tail == g_input.wm_head) return false;
+    msg = g_input.wm_q[g_input.wm_tail].msg;
+    vk  = g_input.wm_q[g_input.wm_tail].vk;
+    if (remove) g_input.wm_tail = (g_input.wm_tail + 1u) & 63u;
+    return true;
+}
+
+// Phase 3 removable self-test (verifies XInput deadzones/packet increment/mapping, resets clean).
+void ac_input_run_selftest() {
+    AcXInputSnapshot s0{}, s1{}, s2{};
+    bool ok = true;
+    ok = ok && !ac_input_get_xinput(0, s0); // initially disconnected
+    ac_input_on_motion_event(0.10f, 0.0f, 0.0f, 0.0f, 0.05f, 0.90f, 0.0f, -1.0f);
+    ok = ok && ac_input_get_xinput(0, s0) && s0.lx == 0 && s0.lt == 0 && s0.rt > 200 && (s0.buttons & 0x0001u);
+    const uint32_t p0 = s0.packet;
+    // Duplicate identical state must NOT bump packet number.
+    ac_input_on_motion_event(0.10f, 0.0f, 0.0f, 0.0f, 0.05f, 0.90f, 0.0f, -1.0f);
+    ok = ok && ac_input_get_xinput(0, s1) && s1.packet == p0;
+    // Real state change MUST bump packet number.
+    ac_input_on_key_event(AKEY_EVENT_ACTION_DOWN, AKEYCODE_BUTTON_A, 0, AINPUT_SOURCE_GAMEPAD);
+    ok = ok && ac_input_get_xinput(0, s2) && s2.packet == p0 + 1u && (s2.buttons & 0x1000u);
+    ac_input_on_key_event(AKEY_EVENT_ACTION_UP, AKEYCODE_BUTTON_A, 0, AINPUT_SOURCE_GAMEPAD);
+    {
+        std::lock_guard<std::mutex> lk(g_input_mutex);
+        g_input = InternalInputState{};
+    }
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "input-selftest: %s (p0=%u p1=%u p2=%u rt=%u btn=0x%x)",
+                        ok ? "PASS" : "FAIL", p0, s1.packet, s2.packet, (unsigned)s0.rt, (unsigned)s2.buttons);
+#endif
 }
 
 } // namespace acshim
