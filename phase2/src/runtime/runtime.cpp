@@ -20318,6 +20318,44 @@ static void override_00B3EC80(CPUContext& c) {
     c.rsp = orig_rsp + 8ull;
 }
 
+// postlift159: PE 0x00A465D0..0x00A4667D (NO_PDATA spinlocked per-frame 0xB0 entry allocator).
+static void override_00A465D0(CPUContext& c) {
+    const uint64_t obj = c.rcx;
+    uint32_t* lock_p = (uint32_t*)xlate(obj + 0x1bcull);
+    for (;;) {
+        uint32_t expected = 0u;
+        if (__atomic_load_n(lock_p, __ATOMIC_RELAXED) == 0u &&
+            __atomic_compare_exchange_n(lock_p, &expected, 1u, false,
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+            break;
+        }
+        __asm__ __volatile__("yield");
+    }
+    const uint64_t frame_id_addr = kImageBase + 0x047FF990ull;
+    const uint64_t base_addr     = kImageBase + 0x047FF998ull;
+    const uint64_t next_idx_addr = kImageBase + 0x047FF9A0ull;
+    const uint32_t frame_id = l32(frame_id_addr);
+    uint64_t entry = 0;
+    if (l32(obj + 0x1b0ull) != frame_id) {
+        const uint32_t idx = __atomic_fetch_add((uint32_t*)xlate(next_idx_addr), 1u, __ATOMIC_SEQ_CST);
+        s32(obj + 0x1b8ull, l32(obj + 0x1b4ull));
+        s32(obj + 0x1b4ull, idx);
+        s32(obj + 0x1b0ull, l32(frame_id_addr));
+        entry = l64(base_addr) + (uint64_t)(int64_t)(int32_t)idx * 0xb0ull;
+        s64(entry + 0xa8ull, 0ull);
+        s64(entry + 0x60ull, l64(obj + 0x1a8ull));
+        s64(entry + 0x68ull, obj);
+    } else {
+        const int32_t idx = (int32_t)l32(obj + 0x1b4ull);
+        entry = l64(base_addr) + (uint64_t)(int64_t)idx * 0xb0ull;
+    }
+    __atomic_store_n(lock_p, 0u, __ATOMIC_SEQ_CST);
+    c.r9 = obj;
+    c.rdx = obj + 0x1bcull;
+    c.rax = entry;
+    c.rsp += 8ull;
+}
+
 // postlift157: PE 0x02F9FC40..0x02F9FD01 (NO_PDATA lock-free 64-slot tagged freelist pop; stride 0x750).
 static void override_02F9FC40(CPUContext& c) {
     const uint64_t pool = c.rcx;
@@ -22098,6 +22136,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00857E46u, &override_00857E46},
     {0x00857E6Du, &override_00857E6D},
     {0x008580C2u, &override_008580C2},
+    {0x00A465D0u, &override_00A465D0},
     {0x00A49F00u, &override_00A49F00},
     {0x00B3EC80u, &override_00B3EC80},
     {0x01E97CADu, &override_01E97CAD},
@@ -24863,6 +24902,7 @@ void sub_02C705C0(CPUContext& c) { ac::override_02C705C0(c); }
 void sub_02CA62EF(CPUContext& c) { ac::override_02CA62EF(c); }
 void sub_0076FFDC(CPUContext& c) { ac::override_0076FFDC(c); }
 void sub_020E63A0(CPUContext& c) { ac::override_020E63A0(c); }
+void sub_00A465D0(CPUContext& c) { ac::override_00A465D0(c); }
 void sub_00A49F00(CPUContext& c) { ac::override_00A49F00(c); }
 void sub_008580C2(CPUContext& c) { ac::override_008580C2(c); }
 void sub_00857B35(CPUContext& c) { ac::override_00857B35(c); }
