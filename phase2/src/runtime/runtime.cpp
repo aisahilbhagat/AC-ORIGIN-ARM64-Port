@@ -22053,6 +22053,40 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
     }
 
     if (lock) {
+        if (op == 0x80 || op == 0x81 || op == 0x83) { // postlift154: lock add/or/and/sub/xor [mem], imm
+            int mw = (op == 0x80) ? 1 : w;
+            uint32_t imm_sz = (op == 0x80 || op == 0x83) ? 1u : (p66 ? 2u : 4u);
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || m.is_reg) return false;
+            uint32_t sub = m.reg & 7;
+            if (sub != 0 && sub != 1 && sub != 4 && sub != 5 && sub != 6) return false;
+            if (avail - i - m.len < imm_sz) return false;
+            uint32_t total = i + m.len + imm_sz;
+            if (commit) {
+                uint64_t imm = 0;
+                if (imm_sz == 1) imm = (uint64_t)(int64_t)(int8_t)p[i + m.len];
+                else if (imm_sz == 2) { int16_t s; std::memcpy(&s, p + i + m.len, 2); imm = (uint64_t)(int64_t)s; }
+                else { int32_t s; std::memcpy(&s, p + i + m.len, 4); imm = (uint64_t)(int64_t)s; }
+                uint64_t ea = resolve_ea(m, i, total);
+                uint64_t old = 0;
+                auto do_atomic = [&](auto* ptr, auto val) -> uint64_t {
+                    switch (sub) {
+                        case 0: return (uint64_t)__atomic_fetch_add(ptr, val, __ATOMIC_SEQ_CST);
+                        case 1: return (uint64_t)__atomic_fetch_or (ptr, val, __ATOMIC_SEQ_CST);
+                        case 4: return (uint64_t)__atomic_fetch_and(ptr, val, __ATOMIC_SEQ_CST);
+                        case 5: return (uint64_t)__atomic_fetch_sub(ptr, val, __ATOMIC_SEQ_CST);
+                        default:return (uint64_t)__atomic_fetch_xor(ptr, val, __ATOMIC_SEQ_CST);
+                    }
+                };
+                if (mw == 1)      old = do_atomic((uint8_t*)xlate(ea),  (uint8_t)imm);
+                else if (mw == 2) old = do_atomic((uint16_t*)xlate(ea), (uint16_t)imm);
+                else if (mw == 4) old = do_atomic((uint32_t*)xlate(ea), (uint32_t)imm);
+                else if (mw == 8) old = do_atomic((uint64_t*)xlate(ea), imm);
+                else return false;
+                (void)leaf_alu(c, sub, old, imm, mw);
+            }
+            return fin(total, imm_sz);
+        }
         if (op == 0xFF) {
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m) || m.is_reg) return false;
