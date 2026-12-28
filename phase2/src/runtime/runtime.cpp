@@ -20318,6 +20318,16 @@ static void override_00B3EC80(CPUContext& c) {
     c.rsp = orig_rsp + 8ull;
 }
 
+// postlift160: PE 0x025E8326..0x025E8338 (quarantined epilogue of sub_025E8210).
+static void override_025E8326(CPUContext& c) {
+    s32(c.rsi + 0x2b8ull, l32(c.rsi + 0x2b8ull) & 0x1ffffu);
+    c.rsp += 0x20ull;
+    c.r14 = pop64(c);
+    c.rsi = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift159: PE 0x00A465D0..0x00A4667D (NO_PDATA spinlocked per-frame 0xB0 entry allocator).
 static void override_00A465D0(CPUContext& c) {
     const uint64_t obj = c.rcx;
@@ -22140,6 +22150,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00A49F00u, &override_00A49F00},
     {0x00B3EC80u, &override_00B3EC80},
     {0x01E97CADu, &override_01E97CAD},
+    {0x025E8326u, &override_025E8326},
     {0x02F9FC40u, &override_02F9FC40},
     {0x02F9FD10u, &override_02F9FD10},
     {0x020E63A0u, &override_020E63A0},
@@ -24915,5 +24926,6 @@ void sub_00857E46(CPUContext& c) { ac::override_00857E46(c); }
 void sub_00857E6D(CPUContext& c) { ac::override_00857E6D(c); }
 void sub_00B3EC80(CPUContext& c) { ac::override_00B3EC80(c); }
 void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
+void sub_025E8326(CPUContext& c) { ac::override_025E8326(c); }
 void sub_02F9FC40(CPUContext& c) { ac::override_02F9FC40(c); }
 void sub_02F9FD10(CPUContext& c) { ac::override_02F9FD10(c); }
