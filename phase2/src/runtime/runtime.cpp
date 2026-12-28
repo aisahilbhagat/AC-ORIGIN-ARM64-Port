@@ -20022,6 +20022,66 @@ static void hsm_ev1_override(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift193: 73 additional structurally-verified HSM event dispatchers
+// (1-arg noderef/r9=1/u32 and 2-arg u64/u32 variants including 0x019B00B0)
+// broken by lifter's `call qword ptr [rsp + 0x70]` bug.
+template <uint32_t EvRva, bool Deref, uint8_t R9Flag, uint32_t NArgs,
+          bool Arg1Is32, bool Arg2Is32, bool SaveRsi,
+          uint64_t Ret1, uint64_t Ret2, uint64_t Ret3, uint64_t Ret4, uint64_t Ret5>
+static void hsm_evn_override(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    s64(entry_rsp + 8ull, c.rbx);
+    if constexpr (SaveRsi) s64(entry_rsp + 0x10ull, c.rsi);
+    push64(c, c.rdi);
+    c.rsp -= 0x90ull;
+    const uint64_t arg1 = (NArgs == 1u && Arg1Is32) ? (uint64_t)(uint32_t)c.rdx : c.rdx;
+    const uint64_t arg2 = Arg2Is32 ? (uint64_t)(uint32_t)c.r8 : c.r8;
+    if constexpr (NArgs == 2u) { c.rsi = arg1; c.rdi = arg2; }
+    else { c.rdi = arg1; }
+    const uint64_t owner_ptr = Deref ? l64(c.rcx) : c.rcx;
+    if (Deref && !owner_ptr) {
+        c.rax = 3ull;
+        c.rbx = l64(c.rsp + 0xa0ull);
+        if constexpr (SaveRsi) c.rsi = l64(c.rsp + 0xa8ull);
+        c.rsp += 0x90ull;
+        c.rdi = pop64(c);
+        c.rsp += 8ull;
+        return;
+    }
+    const uint64_t iter = c.rsp + 0x20ull;
+    c.rcx = iter;
+    c.rdx = owner_ptr;
+    c.r8 = l32(kImageBase + EvRva);
+    c.r9 = R9Flag;
+    push64(c, Ret1); ac_dispatch(c, 0x0084C130ull);
+    uint32_t ret = 3u;
+    c.rcx = iter;
+    push64(c, Ret2); ac_dispatch(c, 0x00873DC0ull);
+    while ((c.rax & 0xFFull) != 0ull) {
+        const uint64_t obj = l64(c.rsp + 0x68ull);
+        const uint64_t fn  = l64(c.rsp + 0x70ull);
+        c.rcx = obj;
+        c.rdx = arg1;
+        if constexpr (NArgs == 2u) c.r8 = arg2;
+        push64(c, Ret3); ac_dispatch(c, fn);
+        const uint32_t r = (uint32_t)c.rax;
+        if (r != 3u) {
+            ret = r;
+            if (r != 2u) break;
+        }
+        c.rcx = iter;
+        push64(c, Ret4); ac_dispatch(c, 0x00873DC0ull);
+    }
+    c.rcx = iter;
+    push64(c, Ret5); ac_dispatch(c, 0x0084E6A0ull);
+    c.rax = ret;
+    c.rbx = l64(c.rsp + 0xa0ull);
+    if constexpr (SaveRsi) c.rsi = l64(c.rsp + 0xa8ull);
+    c.rsp += 0x90ull;
+    c.rdi = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift103: 68 strictly proven pure-epilogue overrides from quarantine.json (verified vs E:\ACOrigins.exe + UNW_FLAG_CHAININFO).
 static void override_006B167D(CPUContext& c) { c.rbx = l64(c.rsp + 0x48ull); c.rsi = l64(c.rsp + 0x50ull); c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull; }
 static void override_006C6E2C(CPUContext& c) { c.rsp += 0x20ull; c.r15 = pop64(c); c.r14 = pop64(c); c.rdi = pop64(c); c.rsp += 8ull; }
@@ -22719,6 +22779,79 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x01595129u, &override_01595129},
     {0x01C41850u, &override_01C41850},
     {0x0111E5F0u, &hsm_ev1_override<0x4B8E818u, 0x111E64Full>},
+    {0x0112D060u, &hsm_evn_override<0x4B91A28u, false, 0u, 1u, false, false, false, 0x112D090ull, 0x112D09Aull, 0x112D0AFull, 0x112D0C1ull, 0x112D0CFull>},
+    {0x0114E550u, &hsm_evn_override<0x4B91C20u, false, 0u, 1u, false, false, false, 0x114E57Cull, 0x114E586ull, 0x114E59Cull, 0x114E5B2ull, 0x114E5C0ull>},
+    {0x0114E5E0u, &hsm_evn_override<0x4B92104u, true, 1u, 1u, false, false, false, 0x114E625ull, 0x114E62Full, 0x114E63Full, 0x114E655ull, 0x114E663ull>},
+    {0x0114E7D0u, &hsm_evn_override<0x4B91B10u, true, 0u, 2u, false, true, true, 0x114E80Eull, 0x114E818ull, 0x114E82Full, 0x114E845ull, 0x114E853ull>},
+    {0x018B0A20u, &hsm_evn_override<0x4BE557Cu, true, 1u, 2u, false, false, true, 0x18B0A5Eull, 0x18B0A68ull, 0x18B0A7Full, 0x18B0A95ull, 0x18B0AA3ull>},
+    {0x018B0AC0u, &hsm_evn_override<0x4BE553Cu, true, 0u, 2u, false, false, true, 0x18B0AFEull, 0x18B0B08ull, 0x18B0B1Full, 0x18B0B35ull, 0x18B0B43ull>},
+    {0x018B0C20u, &hsm_evn_override<0x4BE59ACu, true, 0u, 2u, false, true, true, 0x18B0C5Eull, 0x18B0C68ull, 0x18B0C7Full, 0x18B0C95ull, 0x18B0CA3ull>},
+    {0x018B0D80u, &hsm_evn_override<0x4BE6BA8u, true, 0u, 2u, false, false, true, 0x18B0DBEull, 0x18B0DC8ull, 0x18B0DDFull, 0x18B0DF5ull, 0x18B0E03ull>},
+    {0x018B0E20u, &hsm_evn_override<0x4BE5694u, true, 1u, 1u, false, false, false, 0x18B0E65ull, 0x18B0E6Full, 0x18B0E7Full, 0x18B0E95ull, 0x18B0EA3ull>},
+    {0x018B0EC0u, &hsm_evn_override<0x4BE5608u, true, 1u, 2u, false, false, true, 0x18B0EFEull, 0x18B0F08ull, 0x18B0F1Full, 0x18B0F35ull, 0x18B0F43ull>},
+    {0x01903EB0u, &hsm_evn_override<0x4BEADB8u, true, 0u, 2u, false, false, true, 0x1903EEEull, 0x1903EF8ull, 0x1903F0Full, 0x1903F25ull, 0x1903F33ull>},
+    {0x01903F50u, &hsm_evn_override<0x4BEBC94u, true, 1u, 1u, false, false, false, 0x1903F95ull, 0x1903F9Full, 0x1903FAFull, 0x1903FC5ull, 0x1903FD3ull>},
+    {0x01903FF0u, &hsm_evn_override<0x4BEBBA8u, true, 1u, 2u, false, true, true, 0x190402Eull, 0x1904038ull, 0x190404Full, 0x1904065ull, 0x1904073ull>},
+    {0x019041D0u, &hsm_evn_override<0x4BEBE68u, true, 0u, 2u, false, false, true, 0x190420Eull, 0x1904218ull, 0x190422Full, 0x1904245ull, 0x1904253ull>},
+    {0x019043B0u, &hsm_evn_override<0x4BEBAE0u, true, 1u, 1u, false, false, false, 0x19043F5ull, 0x19043FFull, 0x190440Full, 0x1904425ull, 0x1904433ull>},
+    {0x01961330u, &hsm_evn_override<0x4BF270Cu, true, 1u, 1u, false, false, false, 0x1961375ull, 0x196137Full, 0x196138Full, 0x19613A5ull, 0x19613B3ull>},
+    {0x019615D0u, &hsm_evn_override<0x4BEF2DCu, true, 1u, 1u, false, false, false, 0x1961615ull, 0x196161Full, 0x196162Full, 0x1961645ull, 0x1961653ull>},
+    {0x01961770u, &hsm_evn_override<0x4BEF164u, true, 1u, 1u, false, false, false, 0x19617B5ull, 0x19617BFull, 0x19617CFull, 0x19617E5ull, 0x19617F3ull>},
+    {0x01961810u, &hsm_evn_override<0x4BEF0B8u, true, 1u, 1u, false, false, false, 0x1961855ull, 0x196185Full, 0x196186Full, 0x1961885ull, 0x1961893ull>},
+    {0x019618B0u, &hsm_evn_override<0x4BF0DE4u, true, 1u, 1u, false, false, false, 0x19618F5ull, 0x19618FFull, 0x196190Full, 0x1961925ull, 0x1961933ull>},
+    {0x01961D80u, &hsm_evn_override<0x4BEF1BCu, true, 1u, 1u, false, false, false, 0x1961DC5ull, 0x1961DCFull, 0x1961DDFull, 0x1961DF5ull, 0x1961E03ull>},
+    {0x01961E20u, &hsm_evn_override<0x4BEE418u, true, 1u, 1u, false, false, false, 0x1961E65ull, 0x1961E6Full, 0x1961E7Full, 0x1961E95ull, 0x1961EA3ull>},
+    {0x019620A0u, &hsm_evn_override<0x4BEE3BCu, true, 1u, 1u, false, false, false, 0x19620E5ull, 0x19620EFull, 0x19620FFull, 0x1962115ull, 0x1962123ull>},
+    {0x019622C0u, &hsm_evn_override<0x4BEE3E0u, true, 1u, 1u, false, false, false, 0x1962305ull, 0x196230Full, 0x196231Full, 0x1962335ull, 0x1962343ull>},
+    {0x01962F10u, &hsm_evn_override<0x4BEE3FCu, true, 1u, 2u, false, false, true, 0x1962F4Eull, 0x1962F58ull, 0x1962F6Full, 0x1962F85ull, 0x1962F93ull>},
+    {0x019AF5A0u, &hsm_evn_override<0x4BF6050u, false, 0u, 1u, false, false, false, 0x19AF5E5ull, 0x19AF5EFull, 0x19AF5FFull, 0x19AF615ull, 0x19AF623ull>},
+    {0x019AF6E0u, &hsm_evn_override<0x4BF6514u, true, 1u, 1u, false, false, false, 0x19AF725ull, 0x19AF72Full, 0x19AF73Full, 0x19AF755ull, 0x19AF763ull>},
+    {0x019AFF40u, &hsm_evn_override<0x4BF60D8u, true, 0u, 1u, true, false, false, 0x19AFF84ull, 0x19AFF8Eull, 0x19AFF9Dull, 0x19AFFB3ull, 0x19AFFC1ull>},
+    {0x019B00B0u, &hsm_evn_override<0x4BF3DC8u, true, 0u, 2u, false, false, true, 0x19B00EEull, 0x19B00F8ull, 0x19B010Full, 0x19B0125ull, 0x19B0133ull>},
+    {0x019B06D0u, &hsm_evn_override<0x4BF41D8u, true, 0u, 1u, true, false, false, 0x19B0714ull, 0x19B071Eull, 0x19B072Dull, 0x19B0743ull, 0x19B0751ull>},
+    {0x019B0A70u, &hsm_evn_override<0x4BF60E8u, true, 0u, 1u, true, false, false, 0x19B0AB4ull, 0x19B0ABEull, 0x19B0ACDull, 0x19B0AE3ull, 0x19B0AF1ull>},
+    {0x019E82F0u, &hsm_evn_override<0x4BF8788u, true, 1u, 2u, false, true, true, 0x19E832Eull, 0x19E8338ull, 0x19E834Full, 0x19E8365ull, 0x19E8373ull>},
+    {0x019E8570u, &hsm_evn_override<0x4BF9104u, true, 1u, 1u, false, false, false, 0x19E85B5ull, 0x19E85BFull, 0x19E85CFull, 0x19E85E5ull, 0x19E85F3ull>},
+    {0x019EAAD0u, &hsm_evn_override<0x4BF934Cu, true, 0u, 1u, true, false, false, 0x19EAB14ull, 0x19EAB1Eull, 0x19EAB2Dull, 0x19EAB43ull, 0x19EAB51ull>},
+    {0x019EAB70u, &hsm_evn_override<0x4BF9310u, true, 0u, 1u, true, false, false, 0x19EABB4ull, 0x19EABBEull, 0x19EABCDull, 0x19EABE3ull, 0x19EABF1ull>},
+    {0x019EAD10u, &hsm_evn_override<0x4BF93A8u, true, 0u, 1u, true, false, false, 0x19EAD54ull, 0x19EAD5Eull, 0x19EAD6Dull, 0x19EAD83ull, 0x19EAD91ull>},
+    {0x019EAEC0u, &hsm_evn_override<0x4BF9214u, true, 0u, 2u, false, false, true, 0x19EAEFEull, 0x19EAF08ull, 0x19EAF1Full, 0x19EAF35ull, 0x19EAF43ull>},
+    {0x019EAF60u, &hsm_evn_override<0x4BF9218u, true, 0u, 2u, false, false, true, 0x19EAF9Eull, 0x19EAFA8ull, 0x19EAFBFull, 0x19EAFD5ull, 0x19EAFE3ull>},
+    {0x019EB2C0u, &hsm_evn_override<0x4BF9234u, true, 0u, 2u, false, false, true, 0x19EB2FEull, 0x19EB308ull, 0x19EB31Full, 0x19EB335ull, 0x19EB343ull>},
+    {0x01A8FBC0u, &hsm_evn_override<0x4BFE62Cu, true, 1u, 2u, false, false, true, 0x1A8FBFEull, 0x1A8FC08ull, 0x1A8FC1Full, 0x1A8FC35ull, 0x1A8FC43ull>},
+    {0x01A8FC60u, &hsm_evn_override<0x4BFE684u, true, 1u, 1u, false, false, false, 0x1A8FCA5ull, 0x1A8FCAFull, 0x1A8FCBFull, 0x1A8FCD5ull, 0x1A8FCE3ull>},
+    {0x01A8FD00u, &hsm_evn_override<0x4BFD434u, true, 0u, 2u, false, false, true, 0x1A8FD3Eull, 0x1A8FD48ull, 0x1A8FD5Full, 0x1A8FD75ull, 0x1A8FD83ull>},
+    {0x01A8FEC0u, &hsm_evn_override<0x4BFE618u, true, 0u, 2u, false, false, true, 0x1A8FEFEull, 0x1A8FF08ull, 0x1A8FF1Full, 0x1A8FF35ull, 0x1A8FF43ull>},
+    {0x01A90160u, &hsm_evn_override<0x4BFD44Cu, true, 0u, 2u, false, false, true, 0x1A9019Eull, 0x1A901A8ull, 0x1A901BFull, 0x1A901D5ull, 0x1A901E3ull>},
+    {0x01A902A0u, &hsm_evn_override<0x4BFD470u, true, 0u, 2u, false, false, true, 0x1A902DEull, 0x1A902E8ull, 0x1A902FFull, 0x1A90315ull, 0x1A90323ull>},
+    {0x01A90340u, &hsm_evn_override<0x4BFD41Cu, true, 0u, 2u, false, false, true, 0x1A9037Eull, 0x1A90388ull, 0x1A9039Full, 0x1A903B5ull, 0x1A903C3ull>},
+    {0x01A90660u, &hsm_evn_override<0x4BFE65Cu, true, 1u, 1u, false, false, false, 0x1A906A5ull, 0x1A906AFull, 0x1A906BFull, 0x1A906D5ull, 0x1A906E3ull>},
+    {0x01A908E0u, &hsm_evn_override<0x4BFE638u, true, 1u, 1u, false, false, false, 0x1A90925ull, 0x1A9092Full, 0x1A9093Full, 0x1A90955ull, 0x1A90963ull>},
+    {0x01B2A160u, &hsm_evn_override<0x4C0874Cu, false, 0u, 1u, false, false, false, 0x1B2A18Cull, 0x1B2A196ull, 0x1B2A1ACull, 0x1B2A1C2ull, 0x1B2A1D0ull>},
+    {0x01B2A1F0u, &hsm_evn_override<0x4C08810u, false, 0u, 1u, false, false, false, 0x1B2A21Cull, 0x1B2A226ull, 0x1B2A23Cull, 0x1B2A252ull, 0x1B2A260ull>},
+    {0x01B2A280u, &hsm_evn_override<0x4C06A30u, false, 0u, 1u, false, false, false, 0x1B2A2ACull, 0x1B2A2B6ull, 0x1B2A2CCull, 0x1B2A2E2ull, 0x1B2A2F0ull>},
+    {0x01B2A310u, &hsm_evn_override<0x4BFEE44u, false, 0u, 1u, false, false, false, 0x1B2A33Cull, 0x1B2A346ull, 0x1B2A35Cull, 0x1B2A372ull, 0x1B2A380ull>},
+    {0x01B2A3A0u, &hsm_evn_override<0x4C06AECu, false, 0u, 1u, false, false, false, 0x1B2A3CCull, 0x1B2A3D6ull, 0x1B2A3ECull, 0x1B2A402ull, 0x1B2A410ull>},
+    {0x01B2A430u, &hsm_evn_override<0x4C08910u, false, 0u, 1u, false, false, false, 0x1B2A45Cull, 0x1B2A466ull, 0x1B2A47Cull, 0x1B2A492ull, 0x1B2A4A0ull>},
+    {0x01B2A4C0u, &hsm_evn_override<0x4C08938u, false, 0u, 1u, false, false, false, 0x1B2A4ECull, 0x1B2A4F6ull, 0x1B2A50Cull, 0x1B2A522ull, 0x1B2A530ull>},
+    {0x01B2A550u, &hsm_evn_override<0x4C03F80u, false, 0u, 1u, false, false, false, 0x1B2A57Cull, 0x1B2A586ull, 0x1B2A59Cull, 0x1B2A5B2ull, 0x1B2A5C0ull>},
+    {0x01B2A5E0u, &hsm_evn_override<0x4C03FB4u, false, 0u, 1u, false, false, false, 0x1B2A60Cull, 0x1B2A616ull, 0x1B2A62Cull, 0x1B2A642ull, 0x1B2A650ull>},
+    {0x01B2A670u, &hsm_evn_override<0x4C08578u, false, 0u, 1u, false, false, false, 0x1B2A69Cull, 0x1B2A6A6ull, 0x1B2A6BCull, 0x1B2A6D2ull, 0x1B2A6E0ull>},
+    {0x01B2A700u, &hsm_evn_override<0x4C0864Cu, false, 0u, 1u, false, false, false, 0x1B2A72Cull, 0x1B2A736ull, 0x1B2A74Cull, 0x1B2A762ull, 0x1B2A770ull>},
+    {0x01B2A790u, &hsm_evn_override<0x4C03FF4u, false, 0u, 1u, false, false, false, 0x1B2A7BCull, 0x1B2A7C6ull, 0x1B2A7DCull, 0x1B2A7F2ull, 0x1B2A800ull>},
+    {0x01BA5D20u, &hsm_evn_override<0x4C0A5D8u, true, 0u, 2u, false, false, true, 0x1BA5D5Eull, 0x1BA5D68ull, 0x1BA5D7Full, 0x1BA5D95ull, 0x1BA5DA3ull>},
+    {0x01BA5DC0u, &hsm_evn_override<0x4C0A494u, true, 0u, 2u, false, true, true, 0x1BA5DFEull, 0x1BA5E08ull, 0x1BA5E1Full, 0x1BA5E35ull, 0x1BA5E43ull>},
+    {0x01BA60B0u, &hsm_evn_override<0x4C0A5D4u, true, 0u, 1u, true, false, false, 0x1BA60F4ull, 0x1BA60FEull, 0x1BA610Dull, 0x1BA6123ull, 0x1BA6131ull>},
+    {0x01BA6290u, &hsm_evn_override<0x4C0A5B8u, true, 0u, 1u, true, false, false, 0x1BA62D4ull, 0x1BA62DEull, 0x1BA62EDull, 0x1BA6303ull, 0x1BA6311ull>},
+    {0x01BDE4C0u, &hsm_evn_override<0x4C0B7C4u, false, 0u, 1u, false, false, false, 0x1BDE4ECull, 0x1BDE4F6ull, 0x1BDE50Cull, 0x1BDE522ull, 0x1BDE530ull>},
+    {0x01BDE550u, &hsm_evn_override<0x4C0B7C0u, false, 0u, 1u, false, false, false, 0x1BDE57Cull, 0x1BDE586ull, 0x1BDE59Cull, 0x1BDE5B2ull, 0x1BDE5C0ull>},
+    {0x01BDE5E0u, &hsm_evn_override<0x4C0B7DCu, false, 0u, 2u, false, false, true, 0x1BDE614ull, 0x1BDE61Eull, 0x1BDE63Full, 0x1BDE655ull, 0x1BDE663ull>},
+    {0x01BDE7C0u, &hsm_evn_override<0x4C0B7D0u, false, 0u, 1u, false, false, false, 0x1BDE7ECull, 0x1BDE7F6ull, 0x1BDE80Cull, 0x1BDE822ull, 0x1BDE830ull>},
+    {0x01C417B0u, &hsm_evn_override<0x4C0DBA0u, true, 0u, 2u, false, false, true, 0x1C417EEull, 0x1C417F8ull, 0x1C4180Full, 0x1C41825ull, 0x1C41833ull>},
+    {0x01C89200u, &hsm_evn_override<0x4C0F278u, true, 0u, 2u, false, false, true, 0x1C8923Eull, 0x1C89248ull, 0x1C8925Full, 0x1C89275ull, 0x1C89283ull>},
+    {0x01C892A0u, &hsm_evn_override<0x4C0F2D8u, true, 1u, 1u, false, false, false, 0x1C892E5ull, 0x1C892EFull, 0x1C892FFull, 0x1C89315ull, 0x1C89323ull>},
+    {0x01DC1900u, &hsm_evn_override<0x4C13740u, false, 0u, 1u, false, false, false, 0x1DC192Cull, 0x1DC1936ull, 0x1DC194Cull, 0x1DC1962ull, 0x1DC1970ull>},
+    {0x020BF910u, &hsm_evn_override<0x4C22E70u, false, 1u, 2u, false, false, true, 0x20BF94Eull, 0x20BF958ull, 0x20BF96Full, 0x20BF985ull, 0x20BF993ull>},
     {0x0114E9B0u, &hsm_ev1_override<0x4B91D0Cu, 0x114EA0Full>},
     {0x0114EA50u, &hsm_ev1_override<0x4B91D44u, 0x114EAAFull>},
     {0x0114EAF0u, &hsm_ev1_override<0x4B920F8u, 0x114EB4Full>},
@@ -25916,6 +26049,79 @@ void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
 void sub_01595129(CPUContext& c) { ac::override_01595129(c); }
 void sub_01C41850(CPUContext& c) { ac::override_01C41850(c); }
 void sub_0111E5F0(CPUContext& c) { ac::hsm_ev1_override<0x4B8E818u, 0x111E64Full>(c); }
+void sub_0112D060(CPUContext& c) { ac::hsm_evn_override<0x4B91A28u, false, 0u, 1u, false, false, false, 0x112D090ull, 0x112D09Aull, 0x112D0AFull, 0x112D0C1ull, 0x112D0CFull>(c); }
+void sub_0114E550(CPUContext& c) { ac::hsm_evn_override<0x4B91C20u, false, 0u, 1u, false, false, false, 0x114E57Cull, 0x114E586ull, 0x114E59Cull, 0x114E5B2ull, 0x114E5C0ull>(c); }
+void sub_0114E5E0(CPUContext& c) { ac::hsm_evn_override<0x4B92104u, true, 1u, 1u, false, false, false, 0x114E625ull, 0x114E62Full, 0x114E63Full, 0x114E655ull, 0x114E663ull>(c); }
+void sub_0114E7D0(CPUContext& c) { ac::hsm_evn_override<0x4B91B10u, true, 0u, 2u, false, true, true, 0x114E80Eull, 0x114E818ull, 0x114E82Full, 0x114E845ull, 0x114E853ull>(c); }
+void sub_018B0A20(CPUContext& c) { ac::hsm_evn_override<0x4BE557Cu, true, 1u, 2u, false, false, true, 0x18B0A5Eull, 0x18B0A68ull, 0x18B0A7Full, 0x18B0A95ull, 0x18B0AA3ull>(c); }
+void sub_018B0AC0(CPUContext& c) { ac::hsm_evn_override<0x4BE553Cu, true, 0u, 2u, false, false, true, 0x18B0AFEull, 0x18B0B08ull, 0x18B0B1Full, 0x18B0B35ull, 0x18B0B43ull>(c); }
+void sub_018B0C20(CPUContext& c) { ac::hsm_evn_override<0x4BE59ACu, true, 0u, 2u, false, true, true, 0x18B0C5Eull, 0x18B0C68ull, 0x18B0C7Full, 0x18B0C95ull, 0x18B0CA3ull>(c); }
+void sub_018B0D80(CPUContext& c) { ac::hsm_evn_override<0x4BE6BA8u, true, 0u, 2u, false, false, true, 0x18B0DBEull, 0x18B0DC8ull, 0x18B0DDFull, 0x18B0DF5ull, 0x18B0E03ull>(c); }
+void sub_018B0E20(CPUContext& c) { ac::hsm_evn_override<0x4BE5694u, true, 1u, 1u, false, false, false, 0x18B0E65ull, 0x18B0E6Full, 0x18B0E7Full, 0x18B0E95ull, 0x18B0EA3ull>(c); }
+void sub_018B0EC0(CPUContext& c) { ac::hsm_evn_override<0x4BE5608u, true, 1u, 2u, false, false, true, 0x18B0EFEull, 0x18B0F08ull, 0x18B0F1Full, 0x18B0F35ull, 0x18B0F43ull>(c); }
+void sub_01903EB0(CPUContext& c) { ac::hsm_evn_override<0x4BEADB8u, true, 0u, 2u, false, false, true, 0x1903EEEull, 0x1903EF8ull, 0x1903F0Full, 0x1903F25ull, 0x1903F33ull>(c); }
+void sub_01903F50(CPUContext& c) { ac::hsm_evn_override<0x4BEBC94u, true, 1u, 1u, false, false, false, 0x1903F95ull, 0x1903F9Full, 0x1903FAFull, 0x1903FC5ull, 0x1903FD3ull>(c); }
+void sub_01903FF0(CPUContext& c) { ac::hsm_evn_override<0x4BEBBA8u, true, 1u, 2u, false, true, true, 0x190402Eull, 0x1904038ull, 0x190404Full, 0x1904065ull, 0x1904073ull>(c); }
+void sub_019041D0(CPUContext& c) { ac::hsm_evn_override<0x4BEBE68u, true, 0u, 2u, false, false, true, 0x190420Eull, 0x1904218ull, 0x190422Full, 0x1904245ull, 0x1904253ull>(c); }
+void sub_019043B0(CPUContext& c) { ac::hsm_evn_override<0x4BEBAE0u, true, 1u, 1u, false, false, false, 0x19043F5ull, 0x19043FFull, 0x190440Full, 0x1904425ull, 0x1904433ull>(c); }
+void sub_01961330(CPUContext& c) { ac::hsm_evn_override<0x4BF270Cu, true, 1u, 1u, false, false, false, 0x1961375ull, 0x196137Full, 0x196138Full, 0x19613A5ull, 0x19613B3ull>(c); }
+void sub_019615D0(CPUContext& c) { ac::hsm_evn_override<0x4BEF2DCu, true, 1u, 1u, false, false, false, 0x1961615ull, 0x196161Full, 0x196162Full, 0x1961645ull, 0x1961653ull>(c); }
+void sub_01961770(CPUContext& c) { ac::hsm_evn_override<0x4BEF164u, true, 1u, 1u, false, false, false, 0x19617B5ull, 0x19617BFull, 0x19617CFull, 0x19617E5ull, 0x19617F3ull>(c); }
+void sub_01961810(CPUContext& c) { ac::hsm_evn_override<0x4BEF0B8u, true, 1u, 1u, false, false, false, 0x1961855ull, 0x196185Full, 0x196186Full, 0x1961885ull, 0x1961893ull>(c); }
+void sub_019618B0(CPUContext& c) { ac::hsm_evn_override<0x4BF0DE4u, true, 1u, 1u, false, false, false, 0x19618F5ull, 0x19618FFull, 0x196190Full, 0x1961925ull, 0x1961933ull>(c); }
+void sub_01961D80(CPUContext& c) { ac::hsm_evn_override<0x4BEF1BCu, true, 1u, 1u, false, false, false, 0x1961DC5ull, 0x1961DCFull, 0x1961DDFull, 0x1961DF5ull, 0x1961E03ull>(c); }
+void sub_01961E20(CPUContext& c) { ac::hsm_evn_override<0x4BEE418u, true, 1u, 1u, false, false, false, 0x1961E65ull, 0x1961E6Full, 0x1961E7Full, 0x1961E95ull, 0x1961EA3ull>(c); }
+void sub_019620A0(CPUContext& c) { ac::hsm_evn_override<0x4BEE3BCu, true, 1u, 1u, false, false, false, 0x19620E5ull, 0x19620EFull, 0x19620FFull, 0x1962115ull, 0x1962123ull>(c); }
+void sub_019622C0(CPUContext& c) { ac::hsm_evn_override<0x4BEE3E0u, true, 1u, 1u, false, false, false, 0x1962305ull, 0x196230Full, 0x196231Full, 0x1962335ull, 0x1962343ull>(c); }
+void sub_01962F10(CPUContext& c) { ac::hsm_evn_override<0x4BEE3FCu, true, 1u, 2u, false, false, true, 0x1962F4Eull, 0x1962F58ull, 0x1962F6Full, 0x1962F85ull, 0x1962F93ull>(c); }
+void sub_019AF5A0(CPUContext& c) { ac::hsm_evn_override<0x4BF6050u, false, 0u, 1u, false, false, false, 0x19AF5E5ull, 0x19AF5EFull, 0x19AF5FFull, 0x19AF615ull, 0x19AF623ull>(c); }
+void sub_019AF6E0(CPUContext& c) { ac::hsm_evn_override<0x4BF6514u, true, 1u, 1u, false, false, false, 0x19AF725ull, 0x19AF72Full, 0x19AF73Full, 0x19AF755ull, 0x19AF763ull>(c); }
+void sub_019AFF40(CPUContext& c) { ac::hsm_evn_override<0x4BF60D8u, true, 0u, 1u, true, false, false, 0x19AFF84ull, 0x19AFF8Eull, 0x19AFF9Dull, 0x19AFFB3ull, 0x19AFFC1ull>(c); }
+void sub_019B00B0(CPUContext& c) { ac::hsm_evn_override<0x4BF3DC8u, true, 0u, 2u, false, false, true, 0x19B00EEull, 0x19B00F8ull, 0x19B010Full, 0x19B0125ull, 0x19B0133ull>(c); }
+void sub_019B06D0(CPUContext& c) { ac::hsm_evn_override<0x4BF41D8u, true, 0u, 1u, true, false, false, 0x19B0714ull, 0x19B071Eull, 0x19B072Dull, 0x19B0743ull, 0x19B0751ull>(c); }
+void sub_019B0A70(CPUContext& c) { ac::hsm_evn_override<0x4BF60E8u, true, 0u, 1u, true, false, false, 0x19B0AB4ull, 0x19B0ABEull, 0x19B0ACDull, 0x19B0AE3ull, 0x19B0AF1ull>(c); }
+void sub_019E82F0(CPUContext& c) { ac::hsm_evn_override<0x4BF8788u, true, 1u, 2u, false, true, true, 0x19E832Eull, 0x19E8338ull, 0x19E834Full, 0x19E8365ull, 0x19E8373ull>(c); }
+void sub_019E8570(CPUContext& c) { ac::hsm_evn_override<0x4BF9104u, true, 1u, 1u, false, false, false, 0x19E85B5ull, 0x19E85BFull, 0x19E85CFull, 0x19E85E5ull, 0x19E85F3ull>(c); }
+void sub_019EAAD0(CPUContext& c) { ac::hsm_evn_override<0x4BF934Cu, true, 0u, 1u, true, false, false, 0x19EAB14ull, 0x19EAB1Eull, 0x19EAB2Dull, 0x19EAB43ull, 0x19EAB51ull>(c); }
+void sub_019EAB70(CPUContext& c) { ac::hsm_evn_override<0x4BF9310u, true, 0u, 1u, true, false, false, 0x19EABB4ull, 0x19EABBEull, 0x19EABCDull, 0x19EABE3ull, 0x19EABF1ull>(c); }
+void sub_019EAD10(CPUContext& c) { ac::hsm_evn_override<0x4BF93A8u, true, 0u, 1u, true, false, false, 0x19EAD54ull, 0x19EAD5Eull, 0x19EAD6Dull, 0x19EAD83ull, 0x19EAD91ull>(c); }
+void sub_019EAEC0(CPUContext& c) { ac::hsm_evn_override<0x4BF9214u, true, 0u, 2u, false, false, true, 0x19EAEFEull, 0x19EAF08ull, 0x19EAF1Full, 0x19EAF35ull, 0x19EAF43ull>(c); }
+void sub_019EAF60(CPUContext& c) { ac::hsm_evn_override<0x4BF9218u, true, 0u, 2u, false, false, true, 0x19EAF9Eull, 0x19EAFA8ull, 0x19EAFBFull, 0x19EAFD5ull, 0x19EAFE3ull>(c); }
+void sub_019EB2C0(CPUContext& c) { ac::hsm_evn_override<0x4BF9234u, true, 0u, 2u, false, false, true, 0x19EB2FEull, 0x19EB308ull, 0x19EB31Full, 0x19EB335ull, 0x19EB343ull>(c); }
+void sub_01A8FBC0(CPUContext& c) { ac::hsm_evn_override<0x4BFE62Cu, true, 1u, 2u, false, false, true, 0x1A8FBFEull, 0x1A8FC08ull, 0x1A8FC1Full, 0x1A8FC35ull, 0x1A8FC43ull>(c); }
+void sub_01A8FC60(CPUContext& c) { ac::hsm_evn_override<0x4BFE684u, true, 1u, 1u, false, false, false, 0x1A8FCA5ull, 0x1A8FCAFull, 0x1A8FCBFull, 0x1A8FCD5ull, 0x1A8FCE3ull>(c); }
+void sub_01A8FD00(CPUContext& c) { ac::hsm_evn_override<0x4BFD434u, true, 0u, 2u, false, false, true, 0x1A8FD3Eull, 0x1A8FD48ull, 0x1A8FD5Full, 0x1A8FD75ull, 0x1A8FD83ull>(c); }
+void sub_01A8FEC0(CPUContext& c) { ac::hsm_evn_override<0x4BFE618u, true, 0u, 2u, false, false, true, 0x1A8FEFEull, 0x1A8FF08ull, 0x1A8FF1Full, 0x1A8FF35ull, 0x1A8FF43ull>(c); }
+void sub_01A90160(CPUContext& c) { ac::hsm_evn_override<0x4BFD44Cu, true, 0u, 2u, false, false, true, 0x1A9019Eull, 0x1A901A8ull, 0x1A901BFull, 0x1A901D5ull, 0x1A901E3ull>(c); }
+void sub_01A902A0(CPUContext& c) { ac::hsm_evn_override<0x4BFD470u, true, 0u, 2u, false, false, true, 0x1A902DEull, 0x1A902E8ull, 0x1A902FFull, 0x1A90315ull, 0x1A90323ull>(c); }
+void sub_01A90340(CPUContext& c) { ac::hsm_evn_override<0x4BFD41Cu, true, 0u, 2u, false, false, true, 0x1A9037Eull, 0x1A90388ull, 0x1A9039Full, 0x1A903B5ull, 0x1A903C3ull>(c); }
+void sub_01A90660(CPUContext& c) { ac::hsm_evn_override<0x4BFE65Cu, true, 1u, 1u, false, false, false, 0x1A906A5ull, 0x1A906AFull, 0x1A906BFull, 0x1A906D5ull, 0x1A906E3ull>(c); }
+void sub_01A908E0(CPUContext& c) { ac::hsm_evn_override<0x4BFE638u, true, 1u, 1u, false, false, false, 0x1A90925ull, 0x1A9092Full, 0x1A9093Full, 0x1A90955ull, 0x1A90963ull>(c); }
+void sub_01B2A160(CPUContext& c) { ac::hsm_evn_override<0x4C0874Cu, false, 0u, 1u, false, false, false, 0x1B2A18Cull, 0x1B2A196ull, 0x1B2A1ACull, 0x1B2A1C2ull, 0x1B2A1D0ull>(c); }
+void sub_01B2A1F0(CPUContext& c) { ac::hsm_evn_override<0x4C08810u, false, 0u, 1u, false, false, false, 0x1B2A21Cull, 0x1B2A226ull, 0x1B2A23Cull, 0x1B2A252ull, 0x1B2A260ull>(c); }
+void sub_01B2A280(CPUContext& c) { ac::hsm_evn_override<0x4C06A30u, false, 0u, 1u, false, false, false, 0x1B2A2ACull, 0x1B2A2B6ull, 0x1B2A2CCull, 0x1B2A2E2ull, 0x1B2A2F0ull>(c); }
+void sub_01B2A310(CPUContext& c) { ac::hsm_evn_override<0x4BFEE44u, false, 0u, 1u, false, false, false, 0x1B2A33Cull, 0x1B2A346ull, 0x1B2A35Cull, 0x1B2A372ull, 0x1B2A380ull>(c); }
+void sub_01B2A3A0(CPUContext& c) { ac::hsm_evn_override<0x4C06AECu, false, 0u, 1u, false, false, false, 0x1B2A3CCull, 0x1B2A3D6ull, 0x1B2A3ECull, 0x1B2A402ull, 0x1B2A410ull>(c); }
+void sub_01B2A430(CPUContext& c) { ac::hsm_evn_override<0x4C08910u, false, 0u, 1u, false, false, false, 0x1B2A45Cull, 0x1B2A466ull, 0x1B2A47Cull, 0x1B2A492ull, 0x1B2A4A0ull>(c); }
+void sub_01B2A4C0(CPUContext& c) { ac::hsm_evn_override<0x4C08938u, false, 0u, 1u, false, false, false, 0x1B2A4ECull, 0x1B2A4F6ull, 0x1B2A50Cull, 0x1B2A522ull, 0x1B2A530ull>(c); }
+void sub_01B2A550(CPUContext& c) { ac::hsm_evn_override<0x4C03F80u, false, 0u, 1u, false, false, false, 0x1B2A57Cull, 0x1B2A586ull, 0x1B2A59Cull, 0x1B2A5B2ull, 0x1B2A5C0ull>(c); }
+void sub_01B2A5E0(CPUContext& c) { ac::hsm_evn_override<0x4C03FB4u, false, 0u, 1u, false, false, false, 0x1B2A60Cull, 0x1B2A616ull, 0x1B2A62Cull, 0x1B2A642ull, 0x1B2A650ull>(c); }
+void sub_01B2A670(CPUContext& c) { ac::hsm_evn_override<0x4C08578u, false, 0u, 1u, false, false, false, 0x1B2A69Cull, 0x1B2A6A6ull, 0x1B2A6BCull, 0x1B2A6D2ull, 0x1B2A6E0ull>(c); }
+void sub_01B2A700(CPUContext& c) { ac::hsm_evn_override<0x4C0864Cu, false, 0u, 1u, false, false, false, 0x1B2A72Cull, 0x1B2A736ull, 0x1B2A74Cull, 0x1B2A762ull, 0x1B2A770ull>(c); }
+void sub_01B2A790(CPUContext& c) { ac::hsm_evn_override<0x4C03FF4u, false, 0u, 1u, false, false, false, 0x1B2A7BCull, 0x1B2A7C6ull, 0x1B2A7DCull, 0x1B2A7F2ull, 0x1B2A800ull>(c); }
+void sub_01BA5D20(CPUContext& c) { ac::hsm_evn_override<0x4C0A5D8u, true, 0u, 2u, false, false, true, 0x1BA5D5Eull, 0x1BA5D68ull, 0x1BA5D7Full, 0x1BA5D95ull, 0x1BA5DA3ull>(c); }
+void sub_01BA5DC0(CPUContext& c) { ac::hsm_evn_override<0x4C0A494u, true, 0u, 2u, false, true, true, 0x1BA5DFEull, 0x1BA5E08ull, 0x1BA5E1Full, 0x1BA5E35ull, 0x1BA5E43ull>(c); }
+void sub_01BA60B0(CPUContext& c) { ac::hsm_evn_override<0x4C0A5D4u, true, 0u, 1u, true, false, false, 0x1BA60F4ull, 0x1BA60FEull, 0x1BA610Dull, 0x1BA6123ull, 0x1BA6131ull>(c); }
+void sub_01BA6290(CPUContext& c) { ac::hsm_evn_override<0x4C0A5B8u, true, 0u, 1u, true, false, false, 0x1BA62D4ull, 0x1BA62DEull, 0x1BA62EDull, 0x1BA6303ull, 0x1BA6311ull>(c); }
+void sub_01BDE4C0(CPUContext& c) { ac::hsm_evn_override<0x4C0B7C4u, false, 0u, 1u, false, false, false, 0x1BDE4ECull, 0x1BDE4F6ull, 0x1BDE50Cull, 0x1BDE522ull, 0x1BDE530ull>(c); }
+void sub_01BDE550(CPUContext& c) { ac::hsm_evn_override<0x4C0B7C0u, false, 0u, 1u, false, false, false, 0x1BDE57Cull, 0x1BDE586ull, 0x1BDE59Cull, 0x1BDE5B2ull, 0x1BDE5C0ull>(c); }
+void sub_01BDE5E0(CPUContext& c) { ac::hsm_evn_override<0x4C0B7DCu, false, 0u, 2u, false, false, true, 0x1BDE614ull, 0x1BDE61Eull, 0x1BDE63Full, 0x1BDE655ull, 0x1BDE663ull>(c); }
+void sub_01BDE7C0(CPUContext& c) { ac::hsm_evn_override<0x4C0B7D0u, false, 0u, 1u, false, false, false, 0x1BDE7ECull, 0x1BDE7F6ull, 0x1BDE80Cull, 0x1BDE822ull, 0x1BDE830ull>(c); }
+void sub_01C417B0(CPUContext& c) { ac::hsm_evn_override<0x4C0DBA0u, true, 0u, 2u, false, false, true, 0x1C417EEull, 0x1C417F8ull, 0x1C4180Full, 0x1C41825ull, 0x1C41833ull>(c); }
+void sub_01C89200(CPUContext& c) { ac::hsm_evn_override<0x4C0F278u, true, 0u, 2u, false, false, true, 0x1C8923Eull, 0x1C89248ull, 0x1C8925Full, 0x1C89275ull, 0x1C89283ull>(c); }
+void sub_01C892A0(CPUContext& c) { ac::hsm_evn_override<0x4C0F2D8u, true, 1u, 1u, false, false, false, 0x1C892E5ull, 0x1C892EFull, 0x1C892FFull, 0x1C89315ull, 0x1C89323ull>(c); }
+void sub_01DC1900(CPUContext& c) { ac::hsm_evn_override<0x4C13740u, false, 0u, 1u, false, false, false, 0x1DC192Cull, 0x1DC1936ull, 0x1DC194Cull, 0x1DC1962ull, 0x1DC1970ull>(c); }
+void sub_020BF910(CPUContext& c) { ac::hsm_evn_override<0x4C22E70u, false, 1u, 2u, false, false, true, 0x20BF94Eull, 0x20BF958ull, 0x20BF96Full, 0x20BF985ull, 0x20BF993ull>(c); }
 void sub_0114E9B0(CPUContext& c) { ac::hsm_ev1_override<0x4B91D0Cu, 0x114EA0Full>(c); }
 void sub_0114EA50(CPUContext& c) { ac::hsm_ev1_override<0x4B91D44u, 0x114EAAFull>(c); }
 void sub_0114EAF0(CPUContext& c) { ac::hsm_ev1_override<0x4B920F8u, 0x114EB4Full>(c); }
