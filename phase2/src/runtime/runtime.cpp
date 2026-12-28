@@ -114,17 +114,37 @@ static void log_info(const char* what, uint64_t a = 0, uint64_t b = 0) {
 #endif
 }
 
+#ifndef AC_ENABLE_DISPATCH_ABI_GUARDS
+#define AC_ENABLE_DISPATCH_ABI_GUARDS 0
+#endif
+
 // Phase 4: per-thread ring buffer of guest dispatches. Dumped by the SIGSEGV
 // handler to identify the guest call chain that led to a fault.
+// postlift185: thread-local relaxed dispatch counters eliminate global atomic
+// cache-line bouncing across worker threads; hb-disp aggregates on tick.
 struct AcGuestTrace { uint64_t rva; uint64_t ret; uint32_t kind; };
 static constexpr uint32_t kGuestTraceCount = 64;
 static thread_local AcGuestTrace g_guest_trace[kGuestTraceCount];
 static thread_local uint32_t g_guest_trace_pos = 0;
-static std::atomic<uint64_t> g_disp_seq{0};
-static std::atomic<uint64_t> g_disp_rva{0};
+struct alignas(64) DispSlot {
+    std::atomic<uint64_t> seq{0};
+    std::atomic<uint64_t> rva{0};
+};
+static constexpr uint32_t kMaxDispSlots = 512u;
+static DispSlot g_disp_slots[kMaxDispSlots];
+static std::atomic<uint32_t> g_disp_slot_count{0};
+static thread_local DispSlot* t_disp_slot = nullptr;
+static inline DispSlot* get_disp_slot() {
+    if (__builtin_expect(!t_disp_slot, 0)) {
+        uint32_t idx = g_disp_slot_count.fetch_add(1u, std::memory_order_relaxed);
+        t_disp_slot = &g_disp_slots[idx < kMaxDispSlots ? idx : (kMaxDispSlots - 1u)];
+    }
+    return t_disp_slot;
+}
 static inline void guest_trace(uint64_t rva, uint32_t kind) {
-    g_disp_seq.fetch_add(1, std::memory_order_relaxed);
-    g_disp_rva.store(rva, std::memory_order_relaxed);
+    DispSlot* s = get_disp_slot();
+    s->seq.store(s->seq.load(std::memory_order_relaxed) + 1ull, std::memory_order_relaxed);
+    s->rva.store(rva, std::memory_order_relaxed);
     uint32_t p = g_guest_trace_pos++ & (kGuestTraceCount - 1u);
     g_guest_trace[p].rva  = rva;
     g_guest_trace[p].ret  = (uint64_t)__builtin_return_address(0);
@@ -493,6 +513,8 @@ static void init_static_tls() {
     log_info("tls-ready", start_rva, len);
 }
 
+static void init_dispatch_tables();
+
 void ac_init_image() {
     install_segv_handler();
     // 1. Map PE sections with correct permissions
@@ -539,6 +561,7 @@ void ac_init_image() {
 
     // 4. Lock section permissions now that all image patching is complete.
     protect_pe_sections();
+    init_dispatch_tables();
 }
 
 CPUContext* ac_make_context() {
@@ -611,14 +634,28 @@ uint64_t ac_run(uint32_t rva) {
     pthread_t eng = pthread_self();
     std::thread hb([&]() {
         uint64_t prev_seq = 0;
+        uint64_t prev_slots[kMaxDispSlots] = {};
         int stalled = 0;
         // postlift79: 2s cadence for 0..30s, then 10s cadence up to 330s (checked every 2s).
         for (int tick = 0; tick < 165 && !done.load(std::memory_order_relaxed); ++tick) {
             sleep(2);
             if (done.load(std::memory_order_relaxed)) break;
             if (tick >= 15 && ((tick - 15) % 5) != 0) continue;
-            uint64_t cur_seq = g_disp_seq.load(std::memory_order_relaxed);
-            uint64_t cur_rva = g_disp_rva.load(std::memory_order_relaxed);
+            uint32_t nslots = g_disp_slot_count.load(std::memory_order_relaxed);
+            if (nslots > kMaxDispSlots) nslots = kMaxDispSlots;
+            uint64_t cur_seq = 0;
+            uint64_t cur_rva = 0;
+            uint64_t best_delta = 0;
+            for (uint32_t i = 0; i < nslots; ++i) {
+                uint64_t sq = g_disp_slots[i].seq.load(std::memory_order_relaxed);
+                cur_seq += sq;
+                uint64_t d = sq - prev_slots[i];
+                prev_slots[i] = sq;
+                if (d >= best_delta) {
+                    best_delta = d;
+                    cur_rva = g_disp_slots[i].rva.load(std::memory_order_relaxed);
+                }
+            }
             log_info("hb-disp", cur_seq, cur_rva);
             uint32_t ipos = g_import_trace_pos.load(std::memory_order_relaxed);
             uint32_t last_imp = g_import_trace[(ipos + 11) % 12].idx;
@@ -690,6 +727,9 @@ extern "C" uint64_t ac_host_tramp_alloc(void (*fn)(CPUContext&)) {
 // with c.rsp pointing at the pushed return address; "ret" = c.rsp += 8.
 static bool thunk_dispatch(CPUContext& c, uint32_t rva);
 static bool try_rva_override(CPUContext& c, uint32_t rva);
+static void init_dispatch_tables();
+static void (*find_rva_override(uint32_t rva))(CPUContext&);
+static void (*lookup_ac_func(uint32_t rva))(CPUContext&);
 
 // Resolve target WITHOUT pushing a return address (used for tail-jmp chains so
 // exactly one retaddr — the caller's — exists on the guest stack). Accepts
@@ -710,15 +750,10 @@ static void dispatch_direct(CPUContext& c, uint64_t target) {
     uint32_t rva = (uint32_t)(target < kImageBase ? target : target - kImageBase);
     if (target >= kImageBase && (uint64_t)rva >= kSizeOfImage) { unknown_target(c, target); return; }
     guest_trace(rva, 1);
-    if (try_rva_override(c, rva)) return;
-    uint32_t lo = 0, hi = kFuncCount;
-    while (lo < hi) {
-        uint32_t mid = (lo + hi) >> 1;
-        if (g_ac_function_table[mid].rva < rva) lo = mid + 1; else hi = mid;
-    }
-    if (lo < kFuncCount && g_ac_function_table[lo].rva == rva) {
+    if (auto ov = find_rva_override(rva)) { ov(c); return; }
+    if (auto fn = lookup_ac_func(rva)) {
         c.rip = rva;
-        g_ac_function_table[lo].fn(c);
+        fn(c);
         return;
     }
     if (!thunk_dispatch(c, rva)) unknown_target(c, target);
@@ -24283,16 +24318,8 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
 // stubs into compiled/overridden function entries (< 64 KiB ahead, e.g.
 // 0x015456C0 -> 0x0154CF30) so Pass 1 does not try to interpret the callee prologue.
 static bool leaf_is_func_entry(uint32_t rva) {
-    uint32_t lo = 0, hi = kFuncCount;
-    while (lo < hi) {
-        uint32_t mid = (lo + hi) >> 1;
-        if (g_ac_function_table[mid].rva < rva) lo = mid + 1; else hi = mid;
-    }
-    if (lo < kFuncCount && g_ac_function_table[lo].rva == rva) return true;
-    for (const auto& ov : kRvaOverrides) {
-        if (ov.rva == rva) return true;
-    }
-    return false;
+    if (lookup_ac_func(rva) != nullptr) return true;
+    return find_rva_override(rva) != nullptr;
 }
 
 static bool leaf_dispatch(CPUContext& c, uint32_t start_rva, int& depth) {
@@ -24459,9 +24486,77 @@ static bool thunk_prologue(CPUContext& c, uint64_t va, const uint8_t* p,
     return thunk_prologue_pass(c, va, p, avail, again, true) && again == used;
 }
 
+// postlift185: O(1) open-addressed override hash table (separate key array keeps
+// misses inside 8 KB / L1D) + 4096-entry thread_local function-table cache.
+static constexpr uint32_t kOvHashCap = 2048u;
+static constexpr uint32_t kOvHashMask = kOvHashCap - 1u;
+static uint32_t g_ov_keys[kOvHashCap];
+static void (*g_ov_fns[kOvHashCap])(CPUContext&);
+static std::atomic<bool> g_ov_init_done{false};
+static std::mutex g_ov_init_mtx;
+
+static void init_dispatch_tables() {
+    if (g_ov_init_done.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lk(g_ov_init_mtx);
+    if (g_ov_init_done.load(std::memory_order_relaxed)) return;
+    std::memset(g_ov_keys, 0xFF, sizeof(g_ov_keys));
+    std::memset(g_ov_fns, 0, sizeof(g_ov_fns));
+    const size_t n = sizeof(kRvaOverrides) / sizeof(kRvaOverrides[0]);
+    if (n >= (kOvHashCap * 3u) / 4u) {
+        log_fatal("ov-hash-full", (uint64_t)n, (uint64_t)kOvHashCap);
+        __builtin_trap();
+    }
+    uint32_t dups = 0;
+    for (const auto& o : kRvaOverrides) {
+        uint32_t slot = (o.rva * 0x9E3779B1u) >> 21;
+        while (g_ov_keys[slot] != 0xFFFFFFFFu) {
+            if (g_ov_keys[slot] == o.rva) { ++dups; goto next_ov; } // preserve first-wins
+            slot = (slot + 1u) & kOvHashMask;
+        }
+        g_ov_keys[slot] = o.rva;
+        g_ov_fns[slot] = o.fn;
+    next_ov:;
+    }
+    if (dups) log_info("ov-hash-dups", (uint64_t)dups, (uint64_t)n);
+    g_ov_init_done.store(true, std::memory_order_release);
+}
+
+static inline void (*find_rva_override(uint32_t rva))(CPUContext&) {
+    if (__builtin_expect(!g_ov_init_done.load(std::memory_order_acquire), 0)) {
+        init_dispatch_tables();
+    }
+    uint32_t slot = (rva * 0x9E3779B1u) >> 21;
+    while (true) {
+        uint32_t k = g_ov_keys[slot];
+        if (k == rva) return g_ov_fns[slot];
+        if (__builtin_expect(k == 0xFFFFFFFFu, 1)) return nullptr;
+        slot = (slot + 1u) & kOvHashMask;
+    }
+}
+
+struct FnCacheSlot { uint32_t rva; void (*fn)(CPUContext&); };
+static constexpr uint32_t kFnCacheCap = 4096u;
+static thread_local FnCacheSlot t_fn_cache[kFnCacheCap];
+
+static inline void (*lookup_ac_func(uint32_t rva))(CPUContext&) {
+    if (__builtin_expect(rva == 0u, 0)) return nullptr;
+    FnCacheSlot& slot = t_fn_cache[(rva * 0x9E3779B1u) >> 20];
+    if (__builtin_expect(slot.rva == rva, 1)) return slot.fn;
+    uint32_t lo = 0, hi = kFuncCount;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) >> 1;
+        if (g_ac_function_table[mid].rva < rva) lo = mid + 1; else hi = mid;
+    }
+    void (*fn)(CPUContext&) = (lo < kFuncCount && g_ac_function_table[lo].rva == rva)
+                                  ? g_ac_function_table[lo].fn
+                                  : nullptr;
+    slot.rva = rva;
+    slot.fn = fn;
+    return fn;
+}
+
 static bool try_rva_override(CPUContext& c, uint32_t rva) {
-    for (const auto& o : kRvaOverrides)
-        if (o.rva == rva) { o.fn(c); return true; }
+    if (auto fn = find_rva_override(rva)) { fn(c); return true; }
     return false;
 }
 
@@ -24547,6 +24642,7 @@ void ac_dispatch(CPUContext& c, uint64_t target) {
     }
     uint64_t rva = target;
     if (target >= kImageBase && target - kImageBase < kSizeOfImage) rva = target - kImageBase;
+#if AC_ENABLE_DISPATCH_ABI_GUARDS
     struct InittermAbiGuard {
         CPUContext& c;
         bool active;
@@ -24588,7 +24684,9 @@ void ac_dispatch(CPUContext& c, uint64_t target) {
         }
     } crash_abi(c, rva);
     audit_603aa0_stack(c);
+#endif
     guest_trace(rva, 0);
+#if AC_ENABLE_DISPATCH_ABI_GUARDS
     struct AbiWatch {
         CPUContext& c;
         uint64_t rva, rsp, rbx, rdi;
@@ -24606,18 +24704,16 @@ void ac_dispatch(CPUContext& c, uint64_t target) {
             }
         }
     } abi_watch(c, rva);
-    if (rva < kSizeOfImage && try_rva_override(c, (uint32_t)rva)) return;
-    uint32_t lo = 0, hi = kFuncCount;
-    while (lo < hi) {
-        uint32_t mid = (lo + hi) >> 1;
-        if (g_ac_function_table[mid].rva < rva) lo = mid + 1; else hi = mid;
+#endif
+    if (__builtin_expect(rva < kSizeOfImage, 1)) {
+        if (auto ov = find_rva_override((uint32_t)rva)) { ov(c); return; }
+        if (auto fn = lookup_ac_func((uint32_t)rva)) {
+            c.rip = (uint64_t)rva;
+            fn(c);
+            return;
+        }
+        if (thunk_dispatch(c, (uint32_t)rva)) return;
     }
-    if (lo < kFuncCount && g_ac_function_table[lo].rva == rva) {
-        c.rip = (uint64_t)rva;
-        g_ac_function_table[lo].fn(c);
-        return;
-    }
-    if (rva < kSizeOfImage && thunk_dispatch(c, (uint32_t)rva)) return;
     unknown_target(c, target);
 }
 
