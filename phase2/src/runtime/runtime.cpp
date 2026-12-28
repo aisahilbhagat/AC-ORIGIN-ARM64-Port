@@ -19823,6 +19823,36 @@ static void override_02C46FB0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift140: PE 0x0076FFDC..0x00770033 (quarantined JudyL chained chunk -> epilogue 0x0076F98F).
+static void override_0076FFDC(CPUContext& c) {
+    if (c.rax == 1ull) {
+        c.r10 &= ~7ull;
+        if (c.r12 > l64(c.r10)) {
+            c.rax = 0ull;
+        } else {
+            const uint64_t val = l64(c.r10 + c.rdx * 8ull);
+            s64(c.r8, val);
+            const uint64_t pop_cnt = l64(c.r10);
+            const uint64_t rcx = (uint64_t)l8(kImageBase + 0x034E69F9ull + pop_cnt) + c.r12;
+            c.rcx = rcx;
+            c.rax = c.r10 + rcx * 8ull;
+        }
+    } else {
+        if (c.r9) {
+            s32(c.r9, 6u);
+            s32(c.r9 + 4ull, 0xC7u);
+        }
+        c.rax = ~0ull;
+    }
+    // Shared epilogue 0x0076F98F
+    c.r12 = l64(c.rsp + 0x48ull);
+    c.rbx = l64(c.rsp + 0x78ull);
+    c.r14 = l64(c.rsp + 0x38ull);
+    c.rsp += 0x60ull;
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift136: PE 0x0209DAC0..0x0209DAD1 (NO_PDATA tail-jmp to sub_020A3860).
 static void override_0209DAC0(CPUContext& c) {
     c.rcx += 0x98ull;
@@ -21285,6 +21315,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x02C46FB0u, &override_02C46FB0},
     {0x02C48DD0u, &override_02C48DD0},
     {0x00760170u, &override_00760170},
+    {0x0076FFDCu, &override_0076FFDC},
     {0x014F5330u, &override_014F5330},
     {0x0209DAC0u, &override_0209DAC0},
     {0x020E7540u, &override_020E7540},
@@ -23895,3 +23926,4 @@ void sub_00E45E83(CPUContext& c) { ac::override_00E45E83(c); }
 void sub_005D1052(CPUContext& c) { ac::override_005D1052(c); }
 void sub_02C705C0(CPUContext& c) { ac::override_02C705C0(c); }
 void sub_02CA62EF(CPUContext& c) { ac::override_02CA62EF(c); }
+void sub_0076FFDC(CPUContext& c) { ac::override_0076FFDC(c); }
