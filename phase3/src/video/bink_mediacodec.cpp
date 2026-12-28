@@ -797,12 +797,13 @@ AC_EXPORT int BinkNextFrame(uint64_t handle) {
             constexpr uint64_t kBase = 0x140000000ULL;
             const uint64_t mgr_s = rd64(kBase + 0x047B0540ULL); // 0x00872C40 / 0x0086C440 / 0x00868280
             const uint64_t ui_q  = rd64(kBase + 0x04BAF220ULL); // 0x0159B9B0
-            const uint64_t w_dst = rd64(kBase + 0x04BAC970ULL); // 0x01599BA0
+            const uint64_t wm    = rd64(kBase + 0x04BAC970ULL); // world manager
             const uint64_t w_cur = rd64(kBase + 0x047F4170ULL); // 0x008AE300
             const uint64_t vmgr  = rd64(kBase + 0x04BAF268ULL); // video player holder
             const uint64_t plist = rd64(kBase + 0x04BAF278ULL); // boot video playlist
             const uint64_t vobj  = vmgr ? rd64(vmgr + 0x70) : 0;
-            const uint64_t d_c0  = w_dst ? rd64(w_dst + 0xc0) : 0;
+            const uint64_t d_c0  = wm ? rd64(wm + 0xc0) : 0;
+            const uint64_t d_b8  = wm ? rd64(wm + 0xb8) : 0;
             const uint64_t d_1f  = d_c0 ? rd64(d_c0 + 0x1f50) : 0;
             const uint64_t d_id  = d_1f ? rd64(d_1f + 0x10) : 0;
             const uint64_t c_0   = w_cur ? rd64(w_cur) : 0;
@@ -810,25 +811,38 @@ AC_EXPORT int BinkNextFrame(uint64_t handle) {
             const uint64_t c_f   = c_0 ? rd64(c_0 + 8) : 0;
             const uint64_t c_p   = (c_f ? (uint64_t)((int64_t)(c_f << 32) >> 63) : 0ULL) & c_v;
             const uint64_t c_id  = c_p ? rd64(c_p + 0x10) : 0;
+            const uint32_t f8cnt = mgr_s ? (rd32(mgr_s + 0xf8) >> 17) : 0u;
+            const uint64_t wm_a0 = wm ? rd64(wm + 0xa0) : 0;
+            const uint64_t wm_acnt = wm ? (rd32(wm + 0xa8) >> 17) : 0u;
+            const uint64_t a0_h = (wm_a0 && wm_acnt) ? rd64(wm_a0) : 0;
+            const uint64_t a0_p = a0_h ? rd64(a0_h) : 0;
+            const uint64_t a0_id = a0_p ? rd64(a0_p + 0x10) : 0;
             __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                                "ws-gate #%u: g47b0540=%llx(3d0=%u,2e8=%u,288=%u,188=%u) ui=%llx(e0=%x,f0=%d) dst=%llx cur=%llx",
+                                "ws-gate #%u: g47b=%llx(3d0=%u,2e8=%u,288=%u,188=%u,f8c=%u) ui=%llx(e0=%x,f0=%d) f240=%u/%u g81277c=%d dst=%llx cur=%llx",
                                 n, (unsigned long long)mgr_s,
                                 mgr_s ? rd32(mgr_s + 0x3d0) : 0u,
                                 mgr_s ? rd32(mgr_s + 0x2e8) : 0u,
                                 mgr_s ? rd32(mgr_s + 0x288) : 0u,
                                 mgr_s ? rd32(mgr_s + 0x188) : 0u,
+                                f8cnt,
                                 (unsigned long long)ui_q,
                                 ui_q ? rd32(ui_q + 0xe0) : 0u,
                                 ui_q ? (int)rd32(ui_q + 0xf0) : -1,
+                                rd8(kBase + 0x04BAF240ULL),
+                                rd8(kBase + 0x04BAF241ULL),
+                                (int)rd32(kBase + 0x0481277CULL),
                                 (unsigned long long)d_id, (unsigned long long)c_id);
             __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                                "ws-gate-v #%u: vobj=%llx(st=%u,rdy=%u,c0=%d,c4=%d,c8=%d,d7=%x,d8=%x,d9=%x) plist=%llx(50=%x,54=%u,5e=%u,5f=%u)",
-                                n, (unsigned long long)vobj,
+                                "ws-gate-wm #%u: wm=%llx(q30=%u,seq=%u,ac=%llu,a0=%llx/%llx,b8=%llx,c0=%llx) v=%llx(st=%u,rdy=%u,d7=%x,d8=%x,d9=%x) plist=%llx(50=%x,54=%u,5e=%u,5f=%u,cb=%llx)",
+                                n, (unsigned long long)wm,
+                                wm ? rd32(wm + 0x30) : 0u,
+                                wm ? rd32(wm + 0x4c) : 0u,
+                                (unsigned long long)wm_acnt,
+                                (unsigned long long)a0_p, (unsigned long long)a0_id,
+                                (unsigned long long)d_b8, (unsigned long long)d_c0,
+                                (unsigned long long)vobj,
                                 vobj ? rd32(vobj + 0x68) : 0u,
                                 vobj ? rd32(vobj + 0x70) : 0u,
-                                vobj ? (int)rd32(vobj + 0xc0) : -1,
-                                vobj ? (int)rd32(vobj + 0xc4) : -1,
-                                vobj ? (int)rd32(vobj + 0xc8) : -1,
                                 vobj ? rd8(vobj + 0xd7) : 0u,
                                 vobj ? rd8(vobj + 0xd8) : 0u,
                                 vobj ? rd8(vobj + 0xd9) : 0u,
@@ -836,7 +850,8 @@ AC_EXPORT int BinkNextFrame(uint64_t handle) {
                                 plist ? rd32(plist + 0x50) : 0u,
                                 plist ? rd32(plist + 0x54) : 0u,
                                 plist ? rd8(plist + 0x5e) : 0u,
-                                plist ? rd8(plist + 0x5f) : 0u);
+                                plist ? rd8(plist + 0x5f) : 0u,
+                                (unsigned long long)(plist ? rd64(plist + 0x68) : 0));
         }
 #endif
     }

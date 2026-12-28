@@ -19109,6 +19109,15 @@ static void override_01595746(CPUContext& c) {
     c.rdx = l64(l64(rbx + 8ull) + 0x10ull);
     push64(c, 0x0159579Dull); ac_dispatch(c, 0x014EF560ull);
     const uint8_t in_audio = (uint8_t)c.rax;
+    static std::atomic<uint32_t> s_wm8_logs{0};
+    if (s_wm8_logs.fetch_add(1u) < 6u) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "wm-c8: in_audio=%u flag=%u r31=%u r33=%u r34=%u g81277c=%d id=%llx",
+                            (unsigned)in_audio, (unsigned)flag,
+                            (unsigned)l8(rbx + 0x31ull), (unsigned)l8(rbx + 0x33ull), (unsigned)l8(rbx + 0x34ull),
+                            (int)l32(0x0481277Cull),
+                            (unsigned long long)l64(l64(rbx + 8ull) + 0x10ull));
+    }
     if (in_audio == 0u && flag == 0u) {
         if (l8(rbx + 0x33ull) == 0u) {
             s8(rbx + 0x33ull, 1u);
@@ -19207,6 +19216,13 @@ static void override_01595A1E(CPUContext& c) {
     const uint64_t new_b8 = l64(slot_b8);
     const int64_t nm = (int64_t)(l64(new_b8 + 8ull) << 32) >> 63;
     s64(rsi + 0xC0ull, (uint64_t)nm & l64(new_b8));
+    static std::atomic<uint32_t> s_wm5_logs{0};
+    if (s_wm5_logs.fetch_add(1u) < 6u) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "wm-c5: new_b8=%llx dst_c0=%llx r30=%u",
+                            (unsigned long long)new_b8, (unsigned long long)((uint64_t)nm & l64(new_b8)),
+                            (unsigned)l8(orig_rbx + 0x30ull));
+    }
     if (l8(orig_rbx + 0x30ull) != 0u) {
         const uint32_t acnt = l32(rsi + 0xA8ull) >> 17;
         for (uint32_t i = 0; i < acnt; ++i) {
@@ -19408,6 +19424,10 @@ static void override_01594FB7(CPUContext& c) {
     const uint64_t rax = l64(rbx + 8ull);
     const int64_t mask = (int64_t)(l64(rax + 8ull) << 32) >> 63;
     c.rcx = (uint64_t)mask & l64(rax);
+    static std::atomic<uint32_t> s_wm0_logs{0};
+    if (s_wm0_logs.fetch_add(1u) < 4u) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "wm-c0: w=%llx", (unsigned long long)c.rcx);
+    }
     push64(c, 0x01594FCFull); ac_dispatch(c, 0x01373A90ull);
     c.rcx = rsi; c.rdx = rbx + 8ull;
     push64(c, 0x01594FDBull); ac_dispatch(c, 0x015AED40ull);
@@ -19420,6 +19440,10 @@ static void override_01594FE0(CPUContext& c) {
     const uint64_t rbp = c.rbp;
     const uint64_t rbx_slot = c.rbx + 8ull;
     const uint64_t sentinel = kImageBase + 0x047B05A0ull;
+    static std::atomic<uint32_t> s_wm1_logs{0};
+    if (s_wm1_logs.fetch_add(1u) < 4u) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "wm-c1: slot=%llx", (unsigned long long)l64(rbx_slot));
+    }
     s64(rbp + 0x170ull, rbx_slot);
     const uint64_t p = l64(rbx_slot);
     s8(rsi + 0x2349ull, (uint8_t)(l8(rsi + 0x2349ull) + 1u));
@@ -19560,6 +19584,13 @@ static void override_0159591D(CPUContext& c) {
     const uint64_t rax = l64(rbx + 8ull);
     const int64_t mask = (int64_t)(l64(rax + 8ull) << 32) >> 63;
     uint64_t rdi = (uint64_t)mask & l64(rax);
+    static std::atomic<uint32_t> s_wm9_logs{0};
+    if (s_wm9_logs.fetch_add(1u) < 6u) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "wm-c9: r31=%u cb=%llx rdi=%llx",
+                            (unsigned)l8(rbx + 0x31ull), (unsigned long long)l64(rbx + 0x28ull),
+                            (unsigned long long)rdi);
+    }
     s64(rbp + 0x170ull, rdi);
     if (l8(rbx + 0x31ull) != 0u) {
         c.rcx = rsi; c.rdx = rbx + 8ull; c.r8 = 1ull; c.r9 = 0ull;
