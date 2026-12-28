@@ -20073,6 +20073,28 @@ static void override_0209DAC0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift151: PE 0x008580C2..0x008582AA (quarantined type-sized copy + epilogue).
+static void override_008580C2(CPUContext& c) {
+    const uint64_t r8 = c.r8;
+    size_t n = 0;
+    if (r8 == 0xDull || r8 == 0xEull) {
+        n = 16;
+    } else if (r8 == 0x10ull) {
+        n = 64;
+    } else {
+        n = (size_t)l16(kImageBase + 0x03C10038ull + r8 * 2ull);
+    }
+    if (n != 0) std::memmove(reinterpret_cast<void*>(xlate(c.rbx)),
+                             reinterpret_cast<const void*>(xlate(c.rsi)), n);
+    c.rdx = n;
+    c.rax = c.rbx;
+    c.rsp += 0x90ull;
+    c.rdi = pop64(c);
+    c.rsi = pop64(c);
+    c.rbx = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift149: PE 0x00A49F00..0x00A49F0D (NO_PDATA tail-jmp to sub_00A4FBC0).
 static void override_00A49F00(CPUContext& c) {
     if ((l8(c.rcx + 0x1ABull) & 2u) == 0u) {
@@ -21555,6 +21577,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0076FFDCu, &override_0076FFDC},
     {0x014F5330u, &override_014F5330},
     {0x0209DAC0u, &override_0209DAC0},
+    {0x008580C2u, &override_008580C2},
     {0x00A49F00u, &override_00A49F00},
     {0x020E63A0u, &override_020E63A0},
     {0x020E7540u, &override_020E7540},
@@ -24226,3 +24249,4 @@ void sub_02CA62EF(CPUContext& c) { ac::override_02CA62EF(c); }
 void sub_0076FFDC(CPUContext& c) { ac::override_0076FFDC(c); }
 void sub_020E63A0(CPUContext& c) { ac::override_020E63A0(c); }
 void sub_00A49F00(CPUContext& c) { ac::override_00A49F00(c); }
+void sub_008580C2(CPUContext& c) { ac::override_008580C2(c); }
