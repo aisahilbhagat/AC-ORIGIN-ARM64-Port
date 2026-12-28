@@ -184,6 +184,10 @@ enum CmdOpKind : uint32_t {
     kCmdDrawInstanced,
     kCmdDrawIndexedInstanced,
     kCmdDispatch,
+    kCmdCopyResource,
+    kCmdCopySubresourceRegion,
+    kCmdClearUAVUint,
+    kCmdClearUAVFloat,
 };
 
 struct CmdOp {
@@ -191,6 +195,7 @@ struct CmdOp {
     uint64_t obj0 = 0;
     uint64_t obj1 = 0;
     uint32_t u0 = 0, u1 = 0, u2 = 0, u3 = 0;
+    uint32_t extra[8]{};
     float f[6]{};
 };
 
@@ -4054,6 +4059,149 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             log_draw_diag("Dispatch", st, op.u0, op.u1, op.u2);
             try_execute_dispatch_locked(st, op.u0, op.u1, op.u2);
             break;
+        case kCmdCopyResource:
+        case kCmdCopySubresourceRegion: {
+            if (!g->initialized || g->device_lost || !op.obj0 || !op.obj1 || op.obj0 == op.obj1) break;
+            const bool is_sub = (op.kind == kCmdCopySubresourceRegion);
+            if (is_sub && (op.u0 != 0u || op.u1 != 0u)) break; // base subresource only
+            const uint32_t dx = is_sub ? op.u2 : 0u;
+            const uint32_t dy = is_sub ? op.u3 : 0u;
+            const uint32_t dz = is_sub ? op.extra[0] : 0u;
+            const bool has_box = is_sub && (op.extra[1] != 0u);
+            const uint32_t bx0 = op.extra[2], by0 = op.extra[3], bz0 = op.extra[4];
+            const uint32_t bx1 = op.extra[5], by1 = op.extra[6], bz1 = op.extra[7];
+            auto dbit = g->buffers.find(op.obj0);
+            auto sbit = g->buffers.find(op.obj1);
+            if (dbit != g->buffers.end() && sbit != g->buffers.end() &&
+                dbit->second.buffer && sbit->second.buffer && ensure_frame_cmd_locked()) {
+                const uint64_t soff = has_box ? bx0 : 0ull;
+                const uint64_t doff = dx;
+                if (soff < sbit->second.size && doff < dbit->second.size) {
+                    const uint64_t want = has_box ? (uint64_t)(bx1 > bx0 ? (bx1 - bx0) : 0u) : sbit->second.size;
+                    const uint64_t len = std::min<uint64_t>(want, std::min(sbit->second.size - soff, dbit->second.size - doff));
+                    if (len > 0) {
+                        end_active_rp_locked();
+                        VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
+                        VkMemoryBarrier b0{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                        b0.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                        b0.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b0, 0, nullptr, 0, nullptr);
+                        VkBufferCopy bc{soff, doff, len};
+                        vkCmdCopyBuffer(cmd, sbit->second.buffer, dbit->second.buffer, 1, &bc);
+                        VkMemoryBarrier b1{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                        b1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                        b1.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b1, 0, nullptr, 0, nullptr);
+                        static uint64_t s_cbuf_ok = 0;
+                        if (++s_cbuf_ok <= 4u) VKLOG("CopyBuf #%llu sub=%d off=(%llu->%llu) len=%llu [REAL]", (unsigned long long)s_cbuf_ok, (int)is_sub, (unsigned long long)soff, (unsigned long long)doff, (unsigned long long)len);
+                    }
+                }
+                break;
+            }
+            auto dtit = g->textures.find(op.obj0);
+            auto stit = g->textures.find(op.obj1);
+            if (dtit != g->textures.end() && stit != g->textures.end() &&
+                dtit->second.image && stit->second.image &&
+                !dtit->second.swapchain_owned && !stit->second.swapchain_owned &&
+                stit->second.layout != VK_IMAGE_LAYOUT_UNDEFINED &&
+                is_depth_vk(dtit->second.vk_format) == is_depth_vk(stit->second.vk_format) &&
+                dtit->second.vk_format == stit->second.vk_format &&
+                ensure_frame_cmd_locked()) {
+                const uint32_t sx = has_box ? bx0 : 0u;
+                const uint32_t sy = has_box ? by0 : 0u;
+                if (sx < stit->second.width && sy < stit->second.height &&
+                    dx < dtit->second.width && dy < dtit->second.height && dz == 0u && bz0 == 0u) {
+                    uint32_t cw = has_box ? (bx1 > bx0 ? (bx1 - bx0) : 0u) : stit->second.width;
+                    uint32_t ch = has_box ? (by1 > by0 ? (by1 - by0) : 0u) : stit->second.height;
+                    cw = std::min(cw, std::min(stit->second.width - sx, dtit->second.width - dx));
+                    ch = std::min(ch, std::min(stit->second.height - sy, dtit->second.height - dy));
+                    if (cw > 0 && ch > 0 && (!has_box || bz1 >= 1u)) {
+                        end_active_rp_locked();
+                        VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
+                        const bool is_d = is_depth_vk(dtit->second.vk_format);
+                        const VkImageAspectFlags asp = is_d ? depth_aspect_vk(dtit->second.vk_format) : VK_IMAGE_ASPECT_COLOR_BIT;
+                        const VkImageLayout final_l = is_d ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                        const VkImageLayout old_d = dtit->second.layout;
+                        const VkImageLayout old_s = stit->second.layout;
+                        image_barrier_aspect(cmd, stit->second.image, old_s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, asp);
+                        image_barrier_aspect(cmd, dtit->second.image, old_d, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                             old_d == VK_IMAGE_LAYOUT_UNDEFINED ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                             old_d == VK_IMAGE_LAYOUT_UNDEFINED ? 0u : (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
+                                             VK_ACCESS_TRANSFER_WRITE_BIT, asp);
+                        VkImageCopy ic{};
+                        ic.srcSubresource = {asp, 0, 0, 1};
+                        ic.srcOffset = {(int32_t)sx, (int32_t)sy, 0};
+                        ic.dstSubresource = {asp, 0, 0, 1};
+                        ic.dstOffset = {(int32_t)dx, (int32_t)dy, 0};
+                        ic.extent = {cw, ch, 1};
+                        vkCmdCopyImage(cmd, stit->second.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                       dtit->second.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
+                        image_barrier_aspect(cmd, stit->second.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, final_l,
+                                             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                             VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT, asp);
+                        image_barrier_aspect(cmd, dtit->second.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, final_l,
+                                             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT, asp);
+                        stit->second.layout = final_l;
+                        dtit->second.layout = final_l;
+                        static uint64_t s_cimg_ok = 0;
+                        if (++s_cimg_ok <= 4u) VKLOG("CopyImg #%llu sub=%d %ux%u vk=%d [REAL]", (unsigned long long)s_cimg_ok, (int)is_sub, cw, ch, (int)dtit->second.vk_format);
+                    }
+                }
+            }
+            break;
+        }
+        case kCmdClearUAVUint:
+        case kCmdClearUAVFloat: {
+            if (!g->initialized || g->device_lost || !op.obj0) break;
+            auto uit = g->uavs.find(op.obj0);
+            if (uit == g->uavs.end()) break;
+            auto bit = g->buffers.find(uit->second.resource);
+            if (bit != g->buffers.end() && bit->second.buffer && bit->second.size >= 4 && ensure_frame_cmd_locked()) {
+                end_active_rp_locked();
+                VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
+                VkMemoryBarrier b0{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                b0.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                b0.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b0, 0, nullptr, 0, nullptr);
+                vkCmdFillBuffer(cmd, bit->second.buffer, 0, bit->second.size & ~3ull, op.u0);
+                VkMemoryBarrier b1{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                b1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                b1.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b1, 0, nullptr, 0, nullptr);
+                static uint64_t s_cuavb_ok = 0;
+                if (++s_cuavb_ok <= 4u) VKLOG("ClearUAVBuf #%llu sz=%llu val=0x%08x [REAL]", (unsigned long long)s_cuavb_ok, (unsigned long long)bit->second.size, op.u0);
+                break;
+            }
+            auto tit = g->textures.find(uit->second.resource);
+            if (tit != g->textures.end() && tit->second.image && !tit->second.swapchain_owned &&
+                !is_depth_vk(tit->second.vk_format) && !dxgi_is_bcn((uint32_t)tit->second.dxgi_format) &&
+                ensure_frame_cmd_locked()) {
+                end_active_rp_locked();
+                VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
+                const bool undef = (tit->second.layout == VK_IMAGE_LAYOUT_UNDEFINED);
+                image_barrier(cmd, tit->second.image, tit->second.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                              undef ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              undef ? 0u : (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
+                              VK_ACCESS_TRANSFER_WRITE_BIT);
+                VkClearColorValue cc{};
+                if (op.kind == kCmdClearUAVUint) { cc.uint32[0] = op.u0; cc.uint32[1] = op.u1; cc.uint32[2] = op.u2; cc.uint32[3] = op.u3; }
+                else { cc.float32[0] = op.f[0]; cc.float32[1] = op.f[1]; cc.float32[2] = op.f[2]; cc.float32[3] = op.f[3]; }
+                VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdClearColorImage(cmd, tit->second.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cc, 1, &rng);
+                image_barrier(cmd, tit->second.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                              VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT);
+                tit->second.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                static uint64_t s_cuavt_ok = 0;
+                if (++s_cuavt_ok <= 4u) VKLOG("ClearUAVTex #%llu %ux%u vk=%d [REAL]", (unsigned long long)s_cuavt_ok, tit->second.width, tit->second.height, (int)tit->second.vk_format);
+            }
+            break;
+        }
         default: break;
     }
 }
@@ -4636,10 +4784,59 @@ std::once_flag vtbl_once;
 static HRESULT tramp_unimpl_39(ac::CPUContext&) { g_unimpl_ctx_hits[0]++; return S_OK; }
 static HRESULT tramp_unimpl_40(ac::CPUContext&) { g_unimpl_ctx_hits[1]++; return S_OK; }
 static HRESULT tramp_unimpl_42(ac::CPUContext&) { g_unimpl_ctx_hits[2]++; return S_OK; }
-static HRESULT tramp_unimpl_46(ac::CPUContext&) { g_unimpl_ctx_hits[3]++; return S_OK; }
-static HRESULT tramp_unimpl_47(ac::CPUContext&) { g_unimpl_ctx_hits[4]++; return S_OK; }
-static HRESULT tramp_unimpl_51(ac::CPUContext&) { g_unimpl_ctx_hits[5]++; return S_OK; }
-static HRESULT tramp_unimpl_52(ac::CPUContext&) { g_unimpl_ctx_hits[6]++; return S_OK; }
+static HRESULT tramp_unimpl_46(ac::CPUContext& c) {
+    g_unimpl_ctx_hits[3]++;
+    CmdOp op{}; op.kind = kCmdCopySubresourceRegion;
+    op.obj0 = c.rdx; // pDst
+    op.u0 = (uint32_t)c.r8; // DstSubresource
+    op.u2 = (uint32_t)c.r9; // DstX
+    op.u3 = (uint32_t)host_arg(c, 4); // DstY
+    op.extra[0] = (uint32_t)host_arg(c, 5); // DstZ
+    op.obj1 = host_arg(c, 6); // pSrc
+    op.u1 = (uint32_t)host_arg(c, 7); // SrcSubresource
+    const uint64_t pbox = host_arg(c, 8);
+    if (pbox) {
+        const auto* b = reinterpret_cast<const uint32_t*>(xlate(pbox));
+        if (b) {
+            op.extra[1] = 1u;
+            for (int i = 0; i < 6; ++i) op.extra[2 + i] = b[i];
+        }
+    }
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
+static HRESULT tramp_unimpl_47(ac::CPUContext& c) {
+    g_unimpl_ctx_hits[4]++;
+    CmdOp op{}; op.kind = kCmdCopyResource;
+    op.obj0 = c.rdx; op.obj1 = c.r8;
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
+static HRESULT tramp_unimpl_51(ac::CPUContext& c) {
+    g_unimpl_ctx_hits[5]++;
+    CmdOp op{}; op.kind = kCmdClearUAVUint;
+    op.obj0 = c.rdx;
+    if (c.r8) {
+        const auto* v = reinterpret_cast<const uint32_t*>(xlate(c.r8));
+        if (v) { op.u0 = v[0]; op.u1 = v[1]; op.u2 = v[2]; op.u3 = v[3]; }
+    }
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
+static HRESULT tramp_unimpl_52(ac::CPUContext& c) {
+    g_unimpl_ctx_hits[6]++;
+    CmdOp op{}; op.kind = kCmdClearUAVFloat;
+    op.obj0 = c.rdx;
+    if (c.r8) {
+        const auto* v = reinterpret_cast<const float*>(xlate(c.r8));
+        if (v) {
+            for (int i = 0; i < 4; ++i) op.f[i] = v[i];
+            std::memcpy(&op.u0, &v[0], 4);
+        }
+    }
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
 static HRESULT tramp_unimpl_54(ac::CPUContext&) { g_unimpl_ctx_hits[7]++; return S_OK; }
 static HRESULT tramp_unimpl_57(ac::CPUContext&) { g_unimpl_ctx_hits[8]++; return S_OK; }
 
