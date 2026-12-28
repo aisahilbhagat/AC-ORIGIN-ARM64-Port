@@ -18142,8 +18142,9 @@ static void override_00B75F30(CPUContext& c) {
     else usage = (l64(r13) != 0ull) ? 1u : 0u;
     s32(rsi + 0x1Cull, usage);
 
-    uint32_t bind = (((ebp >> 6) & 1u) << 3) | (((ebp >> 5) & 1u) << 2) |
-                    (((ebp >> 4) & 1u) << 1) | ((ebp >> 3) & 1u);
+    // PE 0x00B76077..0x00B760AA: bit6->0x80(UAV), bit5->0x40(DSV), bit4->0x20(RTV), bit3->0x08(SRV).
+    uint32_t bind = (((ebp >> 6) & 1u) << 4) | (((ebp >> 5) & 1u) << 3) |
+                    (((ebp >> 4) & 1u) << 2) | ((ebp >> 3) & 1u);
     uint32_t r9d = bind << 3;
     s32(rsi + 0x20ull, r9d);
 
