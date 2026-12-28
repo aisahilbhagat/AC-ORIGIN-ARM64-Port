@@ -20073,6 +20073,101 @@ static void override_0209DAC0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift152: mid-chunk switch cases of sub_00857AC0 (table 0x008582AC):
+// 0x00857B35 (0x12/0x1E), 0x00857B5D (0x1C), 0x00857BCF (0x13), 0x00857C12 (0x16).
+static void epilogue_00857AC0(CPUContext& c, uint64_t entry_rsp) {
+    c.rsp = entry_rsp;
+    c.rbp = l64(c.rsp + 0xB8ull);
+    c.rsp += 0x90ull;
+    c.rdi = pop64(c);
+    c.rsi = pop64(c);
+    c.rbx = pop64(c);
+    c.rsp += 8ull;
+}
+
+static void override_00857B35(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t arg5 = l64(entry_rsp + 0xD0ull);
+    c.rcx = c.rbx;
+    c.rdx = c.rsi;
+    if (arg5 != 0ull) {
+        c.r8 = 0ull;
+        push64(c, 0x00857B4Eull); ac_dispatch(c, 0x0086AEF0ull);
+    } else {
+        push64(c, 0x00857B58ull); ac_dispatch(c, 0x00915AB0ull);
+    }
+    epilogue_00857AC0(c, entry_rsp);
+}
+
+static void override_00857B5D(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t arg5 = l64(entry_rsp + 0xD0ull);
+    const uint8_t arg6 = l8(entry_rsp + 0xD8ull);
+    const uint64_t rbx = c.rbx, rsi = c.rsi;
+    if (arg5 != 0ull) {
+        if (arg6 != 0u) {
+            c.rcx = rbx; c.rdx = rsi; c.r8 = l32(arg5);
+            push64(c, 0x00857B82ull); ac_dispatch(c, 0x00840480ull);
+        } else {
+            c.rcx = rbx; c.rdx = rsi; c.r8 = 0ull;
+            push64(c, 0x00857B8Full); ac_dispatch(c, 0x00876630ull);
+        }
+    } else if (arg6 != 0u) {
+        c.rcx = 0ull; c.rdx = 1ull;
+        push64(c, 0x00857BA7ull); ac_dispatch(c, 0x00854F00ull);
+        c.rcx = rbx; c.rdx = rsi; c.r8 = 0ull;
+        push64(c, 0x00857BB5ull); ac_dispatch(c, 0x00840480ull);
+        push64(c, 0x00857BBAull); ac_dispatch(c, 0x0085EEB0ull);
+    } else {
+        c.rcx = rbx; c.rdx = rsi;
+        push64(c, 0x00857BCAull); ac_dispatch(c, 0x0084ED50ull);
+    }
+    epilogue_00857AC0(c, entry_rsp);
+}
+
+static void override_00857BCF(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t arg5 = l64(entry_rsp + 0xD0ull);
+    const uint64_t rbx = c.rbx, rsi = c.rsi;
+    if (arg5 != 0ull) {
+        c.rcx = rsi; c.rdx = rbx; c.r8 = l32(arg5);
+        push64(c, 0x00857BEBull); ac_dispatch(c, l64(l64(rsi) + 0x18ull));
+    } else {
+        c.rcx = 0ull; c.rdx = 1ull;
+        push64(c, 0x00857BF9ull); ac_dispatch(c, 0x00854F00ull);
+        c.rcx = rsi; c.rdx = rbx; c.r8 = 0ull;
+        push64(c, 0x00857C08ull); ac_dispatch(c, l64(l64(rsi) + 0x18ull));
+        push64(c, 0x00857C0Dull); ac_dispatch(c, 0x0085EEB0ull);
+    }
+    epilogue_00857AC0(c, entry_rsp);
+}
+
+static void override_00857C12(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t arg5 = l64(entry_rsp + 0xD0ull);
+    const uint64_t rbx = c.rbx, rsi = c.rsi, rdi = c.rdi;
+    uint64_t rdx_key = (uint64_t)(uint32_t)c.rdx;
+    if (arg5 == 0ull) {
+        c.rcx = 0ull; c.rdx = 1ull;
+        push64(c, 0x00857C57ull); ac_dispatch(c, 0x00854F00ull);
+        rdx_key = (uint64_t)l32(rdi);
+    }
+    c.rcx = l64(kImageBase + 0x047B0820ull);
+    c.rdx = rdx_key;
+    c.r8 = 0ull;
+    push64(c, arg5 ? 0x00857C30ull : 0x00857C6Aull);
+    ac_dispatch(c, 0x00770B10ull);
+    const uint64_t tbl = c.rax ? l64(c.rax) : 0ull;
+    c.rcx = rsi; c.rdx = rbx;
+    c.r8 = arg5 ? (uint64_t)l32(arg5) : 0ull;
+    push64(c, arg5 ? 0x00857C4Cull : 0x00857C7Eull);
+    ac_dispatch(c, l64(tbl + 0x68ull));
+    if (arg5 == 0ull) {
+        push64(c, 0x00857C83ull); ac_dispatch(c, 0x0085EEB0ull);
+    }
+    epilogue_00857AC0(c, entry_rsp);
+}
+
 // postlift151: PE 0x008580C2..0x008582AA (quarantined type-sized copy + epilogue).
 static void override_008580C2(CPUContext& c) {
     const uint64_t r8 = c.r8;
@@ -21577,6 +21672,10 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0076FFDCu, &override_0076FFDC},
     {0x014F5330u, &override_014F5330},
     {0x0209DAC0u, &override_0209DAC0},
+    {0x00857B35u, &override_00857B35},
+    {0x00857B5Du, &override_00857B5D},
+    {0x00857BCFu, &override_00857BCF},
+    {0x00857C12u, &override_00857C12},
     {0x008580C2u, &override_008580C2},
     {0x00A49F00u, &override_00A49F00},
     {0x020E63A0u, &override_020E63A0},
@@ -24250,3 +24349,7 @@ void sub_0076FFDC(CPUContext& c) { ac::override_0076FFDC(c); }
 void sub_020E63A0(CPUContext& c) { ac::override_020E63A0(c); }
 void sub_00A49F00(CPUContext& c) { ac::override_00A49F00(c); }
 void sub_008580C2(CPUContext& c) { ac::override_008580C2(c); }
+void sub_00857B35(CPUContext& c) { ac::override_00857B35(c); }
+void sub_00857B5D(CPUContext& c) { ac::override_00857B5D(c); }
+void sub_00857BCF(CPUContext& c) { ac::override_00857BCF(c); }
+void sub_00857C12(CPUContext& c) { ac::override_00857C12(c); }
