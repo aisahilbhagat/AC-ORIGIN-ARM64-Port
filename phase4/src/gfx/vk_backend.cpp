@@ -297,6 +297,8 @@ struct VkState {
     uint32_t queue_family = UINT32_MAX;
     VkPhysicalDeviceMemoryProperties mem_props{};
     VkSurfaceKHR surface = VK_NULL_HANDLE;
+    ANativeWindow* surface_window = nullptr;
+    bool sc_dirty = false;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat sc_format = VK_FORMAT_B8G8R8A8_UNORM;
     VkExtent2D extent{};
@@ -1177,6 +1179,7 @@ bool create_device_and_swapchain() {
     sci.window = g->window;
     if (!ok(vkCreateAndroidSurfaceKHR(g->instance, &sci, nullptr, &g->surface), "vkCreateAndroidSurfaceKHR"))
         return false;
+    g->surface_window = g->window;
 
     uint32_t dev_count = 0;
     vkEnumeratePhysicalDevices(g->instance, &dev_count, nullptr);
@@ -1569,16 +1572,70 @@ void end_active_rp_locked() {
     g->active_dsv_res = 0;
 }
 
+bool recreate_swapchain_locked() {
+    if (!g || !g->initialized || !g->device || !g->window) return false;
+    const int32_t nw = ANativeWindow_getWidth(g->window);
+    const int32_t nh = ANativeWindow_getHeight(g->window);
+    if (nw <= 0 || nh <= 0) return false;
+    if (!g->sc_dirty && g->surface_window == g->window &&
+        (uint32_t)nw == g->extent.width && (uint32_t)nh == g->extent.height) {
+        return true;
+    }
+    VKLOG("recreate_swapchain: old_sc=%ux%u -> ANativeWindow=%dx%d win_changed=%d",
+          g->extent.width, g->extent.height, nw, nh, (int)(g->surface_window != g->window));
+    vkDeviceWaitIdle(g->device);
+
+    for (auto fb : g->framebuffers) if (fb) vkDestroyFramebuffer(g->device, fb, nullptr);
+    g->framebuffers.clear();
+    if (g->sc_load_rp) { vkDestroyRenderPass(g->device, g->sc_load_rp, nullptr); g->sc_load_rp = VK_NULL_HANDLE; }
+    if (g->render_pass) { vkDestroyRenderPass(g->device, g->render_pass, nullptr); g->render_pass = VK_NULL_HANDLE; }
+    for (auto v : g->views) if (v) vkDestroyImageView(g->device, v, nullptr);
+    g->views.clear();
+    g->images.clear();
+    if (g->swapchain) { vkDestroySwapchainKHR(g->device, g->swapchain, nullptr); g->swapchain = VK_NULL_HANDLE; }
+    if (g->surface_window != g->window) {
+        if (g->surface) { vkDestroySurfaceKHR(g->instance, g->surface, nullptr); g->surface = VK_NULL_HANDLE; }
+        VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+        sci.window = g->window;
+        if (!ok(vkCreateAndroidSurfaceKHR(g->instance, &sci, nullptr, &g->surface), "vkCreateAndroidSurfaceKHR(resize)"))
+            return false;
+        g->surface_window = g->window;
+    }
+    if (!create_swapchain()) return false;
+    for (auto& kv : g->gfx_pipe_cache) if (kv.second) vkDestroyPipeline(g->device, kv.second, nullptr);
+    g->gfx_pipe_cache.clear();
+    for (uint32_t i = 0; i < 8u; ++i) {
+        if (!g->swapchain_tex_obj[i]) continue;
+        auto it = g->textures.find(g->swapchain_tex_obj[i]);
+        if (it == g->textures.end()) continue;
+        it->second.width = g->extent.width;
+        it->second.height = g->extent.height;
+        it->second.vk_format = g->sc_format;
+        it->second.image = (i < g->images.size()) ? g->images[i] : VK_NULL_HANDLE;
+        std::memcpy(it->second.desc_bytes + 0, &it->second.width, 4);
+        std::memcpy(it->second.desc_bytes + 4, &it->second.height, 4);
+    }
+    g->sc_dirty = false;
+    g->frame_index = 0;
+    VKLOG("recreate_swapchain: OK new_sc=%ux%u (%zu images)",
+          g->extent.width, g->extent.height, g->images.size());
+    return true;
+}
+
 bool ensure_frame_cmd_locked() {
     if (!g || !g->initialized) return false;
     if (g->frame_open) return true;
+    if (g->sc_dirty) {
+        if (!recreate_swapchain_locked()) return false;
+    }
     VkFence fence = g->in_flight[g->frame_index];
     vkWaitForFences(g->device, 1, &fence, VK_TRUE, UINT64_MAX);
     VkResult ar = vkAcquireNextImageKHR(g->device, g->swapchain, UINT64_MAX,
                                         g->image_available[g->frame_index], VK_NULL_HANDLE,
                                         &g->image_index);
     if (ar == VK_ERROR_OUT_OF_DATE_KHR || ar == VK_ERROR_SURFACE_LOST_KHR) {
-        VKWARN("acquire returned %d; skipping frame", (int)ar);
+        VKWARN("acquire returned %d; marking swapchain dirty", (int)ar);
+        g->sc_dirty = true;
         return false;
     }
     if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) return false;
@@ -3470,10 +3527,12 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
     else g->counters.offscreen_draws_real++;
     if (diag) {
         if (is_sc) {
-            VKLOG("REAL DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) raw_vp=(%.0f,%.0f %.0fx%.0f) fit_vp=(%.0f,%.0f %.0fx%.0f) vk_vp=(%.0f,%.0f %.0fx%.0f) sc_rect=(0,0 %ux%u) -> sc=%ux%u [REAL]",
+            VKLOG("REAL DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) raw_vp=(%.0f,%.0f %.0fx%.0f) fit_vp=(%.0f,%.0f %.0fx%.0f) vk_vp=(%.0f,%.0f %.0fx%.0f) sc_rect=(0,0 %ux%u) guest_sc=(%d,%d %d,%d) -> sc=%ux%u [REAL]",
                   (unsigned long long)g->counters.real_draws, (unsigned long long)vsh, (unsigned long long)psh,
                   u0, u1, u2, raw_vx, raw_vy, raw_vw, raw_vh, vx, vy, vw, vh,
                   v.x, v.y, v.width, v.height, sc.extent.width, sc.extent.height,
+                  st.num_scissors ? st.scissors[0].left : -1, st.num_scissors ? st.scissors[0].top : -1,
+                  st.num_scissors ? st.scissors[0].right : -1, st.num_scissors ? st.scissors[0].bottom : -1,
                   g->extent.width, g->extent.height);
         } else {
             VKLOG("OFFSCREEN DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) vp=(%.0f,%.0f %.0fx%.0f) -> %ux%u nrt=%u vk=%d [REAL:offscreen]",
@@ -4411,9 +4470,13 @@ bool vk_backend_set_window(ANativeWindow* window) {
     if (!g) return false;
     g->window = window;
     if (window) {
-        VKLOG("vk_backend_set_window: ANativeWindow=%dx%d (cur_sc=%ux%u)",
-              ANativeWindow_getWidth(window), ANativeWindow_getHeight(window),
-              g->extent.width, g->extent.height);
+        const int32_t nw = ANativeWindow_getWidth(window);
+        const int32_t nh = ANativeWindow_getHeight(window);
+        if (g->surface_window != window || (uint32_t)nw != g->extent.width || (uint32_t)nh != g->extent.height) {
+            g->sc_dirty = true;
+        }
+        VKLOG("vk_backend_set_window: ANativeWindow=%dx%d (cur_sc=%ux%u dirty=%d)",
+              nw, nh, g->extent.width, g->extent.height, (int)g->sc_dirty);
     }
     return true;
 }

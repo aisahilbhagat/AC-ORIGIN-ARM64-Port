@@ -672,6 +672,13 @@ AC_EXPORT void BinkClose(uint64_t handle) {
         }
     }
     if (!owned) return;
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "BinkClose: fn=%u/%u eof=%d playing=%d delivered=%u reg=%d",
+                        owned->guest.FrameNum, owned->guest.Frames,
+                        (int)owned->eof, (int)owned->playing,
+                        owned->delivered_frames, owned->reg_total_frames);
+#endif
 
     // Stop decoder thread outside g_bink_mutex so wait/doframe never deadlock.
     owned->thread_running = false;
