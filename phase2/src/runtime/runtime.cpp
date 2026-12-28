@@ -12846,6 +12846,167 @@ static void override_02382AC0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift200: PE 0x0085B1F0..0x0085B503 (13-case switch jump table at 0x0085B504;
+// lifter failed to resolve case target 0x0085B24A).
+static void override_0085B1F0(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    s64(entry_rsp + 0x20ull, c.rbx);
+    push64(c, c.rsi);
+    c.rsp -= 0x50ull;
+    const uint64_t rsi_p = c.rcx;
+    const uint64_t rbx_p = c.rdx;
+    const uint8_t  r8_f  = (uint8_t)c.r8;
+    const uint64_t r9    = l64(rsi_p);
+    c.rsi = rsi_p;
+    c.rbx = rbx_p;
+    const uint32_t tag = (uint32_t)((r9 >> 48) & 0x3Full);
+    auto epilogue_ret = [&]() {
+        c.rbx = l64(c.rsp + 0x78ull);
+        c.rsp += 0x50ull;
+        c.rsi = pop64(c);
+        c.rsp += 8ull;
+    };
+    auto epilogue_tail = [&](uint64_t tgt) {
+        c.rdi = l64(c.rsp + 0x70ull);
+        c.rbx = l64(c.rsp + 0x78ull);
+        c.rsp += 0x50ull;
+        c.rsi = pop64(c);
+        dispatch_direct(c, tgt);
+    };
+    if (l8(kImageBase + 0x03C100D8ull + tag) != 0u || tag < 0x12u || tag > 0x1Eu) {
+        epilogue_ret();
+        return;
+    }
+    s64(c.rsp + 0x70ull, c.rdi);
+    auto tail_v0 = [&]() {
+        const uint64_t vtbl = l64(rbx_p);
+        c.rax = vtbl;
+        c.rdx = 0ull;
+        c.rcx = rbx_p;
+        epilogue_tail(l64(vtbl));
+    };
+    switch (tag) {
+    case 0x12u:
+    case 0x1Eu:
+        if (((r9 >> 47) & 1ull) != 0ull) { tail_v0(); return; }
+        c.rcx = l64(rbx_p);
+        push64(c, 0x0085B260ull); ac_dispatch(c, 0x0081F430ull);
+        c.rdi = 0ull;
+        s64(rbx_p, 0ull);
+        c.rdi = l64(c.rsp + 0x70ull);
+        epilogue_ret();
+        return;
+    case 0x1Cu:
+        if (((r9 >> 47) & 1ull) != 0ull) { tail_v0(); return; }
+        c.rcx = l64(rbx_p);
+        push64(c, 0x0085B287ull); ac_dispatch(c, 0x00801F60ull);
+        c.rdi = 0ull;
+        s64(rbx_p, 0ull);
+        c.rdi = l64(c.rsp + 0x70ull);
+        epilogue_ret();
+        return;
+    case 0x13u:
+    case 0x16u: {
+        if (((r9 >> 47) & 1ull) != 0ull) { tail_v0(); return; }
+        c.rdx = l32(rsi_p);
+        c.r8  = 0ull;
+        c.rcx = l64(kImageBase + 0x047B0820ull);
+        c.rdi = 0ull;
+        push64(c, 0x0085B2B9ull); ac_dispatch(c, 0x00770B10ull);
+        const uint64_t rdi_v = c.rax ? l64(c.rax) : 0ull;
+        const uint64_t tgt = l64(rdi_v + 0x98ull);
+        c.rcx = rbx_p;
+        c.rax = tgt;
+        epilogue_tail(tgt);
+        return;
+    }
+    case 0x14u:
+    case 0x15u:
+        if (((r9 >> 47) & 1ull) != 0ull) { tail_v0(); return; }
+        c.rdi = l64(c.rsp + 0x70ull);
+        epilogue_ret();
+        return;
+    case 0x1Au:
+    case 0x1Bu:
+        c.rdx = 0ull;
+        c.rcx = rbx_p;
+        epilogue_tail(0x0084F5A0ull);
+        return;
+    case 0x17u: {
+        s64(c.rsp + 0x68ull, c.rbp);
+        c.rdx = rbx_p;
+        c.rcx = rsi_p;
+        push64(c, 0x0085B475ull); ac_dispatch(c, 0x008650A0ull);
+        const uint32_t cnt = (uint32_t)c.rax;
+        c.rbp = cnt;
+        for (uint32_t i = 0; i < cnt; ++i) {
+            const uint64_t v = l64(rsi_p);
+            const uint64_t nv = (v & 0xE0408000FFFFFFFFull) | ((v >> 7) & 0x003F000000000000ull);
+            s64(c.rsp + 0x60ull, nv);
+            c.r8  = rbx_p;
+            c.rcx = rsi_p;
+            c.rdx = i;
+            push64(c, 0x0085B4C5ull); ac_dispatch(c, 0x00864FA0ull);
+            c.rdx = c.rax;
+            c.rcx = c.rsp + 0x60ull;
+            c.r8  = 0ull;
+            push64(c, 0x0085B4D5ull); ac_dispatch(c, 0x0085B1F0ull);
+        }
+        c.rbp = l64(c.rsp + 0x68ull);
+        c.rdi = l64(c.rsp + 0x70ull);
+        epilogue_ret();
+        return;
+    }
+    case 0x18u:
+    case 0x1Du: {
+        uint8_t al = l8(c.rsp + 0x30ull);
+        s64(c.rsp + 0x38ull, c.rsp + 0x20ull);
+        s64(c.rsp + 0x20ull, rbx_p);
+        s8(c.rsp + 0x28ull, (tag != 0x18u) ? 1u : 0u);
+        s64(c.rsp + 0x40ull, r9);
+        const uint8_t b1 = (uint8_t)((r8_f & 1u) << 1);
+        al = (uint8_t)((al & ~2u) | b1);
+        const uint32_t t = (uint32_t)((r9 >> 55) & 0x3Full);
+        const bool b0 = (t <= 0x1Eu) && (((0x507C0000u >> t) & 1u) != 0u) &&
+                        ((r9 & 0x0040000000000000ull) == 0ull) &&
+                        (((r9 >> 47) & 1ull) != 0ull);
+        al = (uint8_t)((al & ~1u) | (b0 ? 1u : 0u));
+        s8(c.rsp + 0x30ull, al);
+        s64(c.rsp + 0x48ull, 0ull);
+        c.rcx = c.rsp + 0x30ull;
+        push64(c, 0x0085B3B9ull); ac_dispatch(c, 0x008563E0ull);
+        const uint64_t obj = l64(c.rsp + 0x20ull);
+        const bool is_1d = l8(c.rsp + 0x28ull) != 0u;
+        const bool fire = is_1d ? ((l8(obj + 0x0Aull) & 1u) == 0u)
+                                : (((l32(obj + 0x0Cull) >> 30) & 1u) != 0u);
+        if (fire) {
+            const uint64_t inner = l64(obj);
+            if (inner) {
+                c.rcx = l64(kImageBase + 0x047A6980ull);
+                c.rdx = inner;
+                push64(c, is_1d ? 0x0085B3EEull : 0x0085B43Eull);
+                ac_dispatch(c, 0x0062D560ull);
+                const uint64_t mgr = l64(l64(kImageBase + 0x047A6990ull));
+                const uint64_t vtbl = l64(mgr);
+                c.r8  = c.rax;
+                c.rdx = inner;
+                c.rcx = mgr;
+                push64(c, is_1d ? 0x0085B405ull : 0x0085B455ull);
+                ac_dispatch(c, l64(vtbl + 0x28ull));
+            }
+        }
+        c.rdi = l64(c.rsp + 0x70ull);
+        epilogue_ret();
+        return;
+    }
+    case 0x19u:
+    default:
+        c.rdi = l64(c.rsp + 0x70ull);
+        epilogue_ret();
+        return;
+    }
+}
+
 // postlift196: quarantined .pdata tail-chunk refcount-release epilogue (0x016855C5..0x016855E4).
 static void override_016855C5(CPUContext& c) {
     const uint32_t old = __atomic_fetch_add((uint32_t*)xlate(c.r15 + 8ull), (uint32_t)c.rdi, __ATOMIC_SEQ_CST);
@@ -22936,6 +23097,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x032A85B0u, &override_032A85B0},
     {0x02382AC0u, &override_02382AC0},
     {0x016855C5u, &override_016855C5},
+    {0x0085B1F0u, &override_0085B1F0},
     {0x02F60E30u, &override_02F60E30},
     {0x010C6560u, &override_010C6560},
     {0x02E32A70u, &override_02E32A70},
@@ -26312,6 +26474,7 @@ void sub_01595129(CPUContext& c) { ac::override_01595129(c); }
 void sub_01C41850(CPUContext& c) { ac::override_01C41850(c); }
 void sub_02382AC0(CPUContext& c) { ac::override_02382AC0(c); }
 void sub_016855C5(CPUContext& c) { ac::override_016855C5(c); }
+void sub_0085B1F0(CPUContext& c) { ac::override_0085B1F0(c); }
 void sub_0111E5F0(CPUContext& c) { ac::hsm_ev1_override<0x4B8E818u, 0x111E64Full>(c); }
 void sub_01863F50(CPUContext& c) { ac::hsm_ev1_u8_override<0x4BE3700u, false, 0u, 0x1863F7Cull, 0x1863F86ull, 0x1863F9Dull, 0x1863FB3ull, 0x1863FC1ull>(c); }
 void sub_01863FE0(CPUContext& c) { ac::hsm_ev1_u8_override<0x4BE2A78u, true, 0u, 0x1864025ull, 0x186402Full, 0x1864040ull, 0x1864056ull, 0x1864064ull>(c); }
