@@ -186,8 +186,12 @@ Caller stack on entry to callee:
    Stores `u32[0]` instead of `u64[0]` on 64-bit `movq [mem], xmm`, truncating pointers/iterators across **~408** memory-dest sites in `.text` (bypassed on the boot path by `override_014F5330` at [runtime.cpp:20850](../phase2/src/runtime/runtime.cpp#L20850), `06eca9c`).
 2. **Scalar SSE memory-operand over-read (`sub_00B3EC80`, caught `postlift155`/`156`):**
    `00b3ee48: f3 0f 59 04 02 mulss xmm0, dword ptr [rdx + rax]` (4-byte scalar load) lowers to a 16-byte `ldr q3, [x11]` + `fmul v3.4s, v2.4s, v3.4s`, faulting at exact page boundaries (`far=0x7999e40000`, `x11=0x7999e3fff4`). Bypassed by `override_00B3EC80` ([runtime.cpp:20297](../phase2/src/runtime/runtime.cpp#L20297), `230582b`); audit all scalar `addss`/`subss`/`mulss`/`divss`/`minss`/`maxss`/`sqrtss` emitters before the next full rebuild.
-3. **`cmpxchg16b` alignment warning ([runtime.cpp:24501](../phase2/src/runtime/runtime.cpp#L24501)):**
+3. **`cmpxchg16b` alignment warning ([runtime.cpp:24832](../phase2/src/runtime/runtime.cpp#L24832)):**
    `__atomic_compare_exchange((U128*)p, ...)` triggers `-Watomic-alignment` (8-byte expected vs 16-byte required on AArch64); verify caller alignment / libatomic fallback post-stability (see [POST_REBUILD_RESEARCH.md](../POST_REBUILD_RESEARCH.md#22-cmpxchg16b--16-byte-alignment-known-warning)).
+4. **`call [rsp+N]` / `call reg` push-before-eval ([emitter.py:475-489](../phase2/scripts/lifter/emitter.py#L475-L489), caught `postlift183`):**
+   Both `X86_OP_MEM` (line `477`) and `X86_OP_REG` (line `487`) emit `self.stack_push(out, ...)` *before* evaluating the callee expression (`ac_dispatch(c, l64(c.rsp + 0x70))`), reading `[orig_rsp+0x68]` (`this_obj`) instead of `[orig_rsp+0x70]` (`fn_ptr`). PE `.text` contains **`689`** `ff 54 24` (`call [rsp+disp8]`) sites; currently worked around for all **58** verified HSM dispatchers via `hsm_ev0_override` (both `kRvaOverrides` and link-time `sub_` wrappers).
+5. **Bare-RVA `lea reg, [rip+disp]` vs static `.data` `0x140000000` (caught `postlift182`):**
+   Lifted `lea [rip+disp]` emits bare RVAs (`0x04220410`) while static `.data` holds `0x140000000`-based VAs (`0x144220410`), breaking pointer equality inside `0x00869BC0`. Currently normalized globally for HSM init via `override_0084C2D0` / `override_0084C340` (`norm_pe_va()`).
 
 ### Other Lifter, Clang & Android Host Lessons
 - **Dual-mode `xlate()`:** Translates both bare RVAs (`< kSizeOfImage`) and full VAs (`0x140000000+`), letting host heap pointers pass through untouched.
@@ -219,12 +223,18 @@ Prior to `postlift150`, a frameless `NO_PDATA` stub doing a forward conditional 
 
 ---
 
-## 5. Notable Runtime Overrides & Post-Rebuild Fixes (`postlift1`–`169`)
+## 5. Notable Runtime Overrides & Post-Rebuild Fixes (`postlift1`–`184`)
 
-Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`635` `kRvaOverrides`** (line `21698`) and **`42` `kRvaShims`** (line `1005`), plus **`kHostTrampBase = 0x200000000`** (line `670`).
+Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`697` `kRvaOverrides`** (lines `21966..22665`) and **`42` `kRvaShims`** (lines `1005..1048`), plus **`kHostTrampBase = 0x200000000`**.
 
 | Override / Fix | Location | Commit | Root Cause & Effect |
 |---|---|---|---|
+| `override_0084C2D0` / `C340` | [runtime.cpp:19800](../phase2/src/runtime/runtime.cpp#L19800) | `b402e28` | `norm_pe_va()` normalizes bare-RVA `lea [rip+disp]` pointers to `0x140000000+`, unlocking HSM transitions (`act_cnt=2, tcnt=3→5`, registers `0x01331460`). |
+| `override_005DA460` | [runtime.cpp:10226](../phase2/src/runtime/runtime.cpp#L10226) | `0dadb19` | Complete 5-chunk `.pdata`-split UTF-16 `vsnwprintf`. |
+| `hsm_ev0_override` (×58) | [runtime.cpp:19844](../phase2/src/runtime/runtime.cpp#L19844) | `0dadb19` | Templated fix for `emitter.py:475-489` `call [rsp+0x70]` off-by-8 across 20 `ev0` + 38 `ev0_deref` HSM dispatchers (`kRvaOverrides` + link-time `sub_` wrappers). |
+| `override_027DB2AE` | [runtime.cpp:19826](../phase2/src/runtime/runtime.cpp#L19826) | `0dadb19` | Shared tail for switch cases 3..8 of `sub_027DB090` (jumped via `dispatch_direct`). |
+| `override_00875280` | [runtime.cpp:8833](../phase2/src/runtime/runtime.cpp#L8833) | `468c570` | Fixed `kind == 2u` (`AND` region) child layout offset (`cur_off = child_sz` per PE `0x00875364`), clearing `SIGSEGV 0x10000004c` (`+70s`). |
+| `is_empty_mip_sentinel()` | [runtime.cpp:18354](../phase2/src/runtime/runtime.cpp#L18354) | `01e2b42` | Handles both bare RVA `0x047B05A0` and full VA `0x1447B05A0` across all 6 `override_01594F50` cases. |
 | `override_007FF420` | [runtime.cpp:14218](../phase2/src/runtime/runtime.cpp#L14218) (L`14310`) | `b4ab8de` | Fixed typo `0x034EEF20` (`" J6B "`) → `0x034EEEC0` (`"Data%s.forge"`). Unblocked `DataPC_SharedGroup_00/01/02.forge` mounting. |
 | `override_008136C0` | [runtime.cpp:17982](../phase2/src/runtime/runtime.cpp#L17982) | `8d1ec3b` | Package lookup (`arg7` vector fix stopped overwriting `mgr`'s vtable with vector buffer). |
 | `override_00B75F30` | [runtime.cpp:18080](../phase2/src/runtime/runtime.cpp#L18080) | `3eee9a4` | Fixed 1-bit `BindFlags` right-shift (`RTV 0x20`, `DSV 0x40`, `UAV 0x80` — see [ANVIL_AND_VULKAN.md](ANVIL_AND_VULKAN.md#2-the-113-split-bindflags-bug-override_00b75f30)). |
@@ -279,3 +289,9 @@ Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`635
 | `postlift166`–`167` | `17445c6` / `4be3a07` | Android 15 `setDataSourceFd` + real `GuestBink` / NV12 YUV upload (`Epilepsy` + `UbisoftLogo` decoded) |
 | `postlift168` | `3eee9a4` | Fixed 113-split `override_00B75F30` `BindFlags` shift (`null=0`, `off=3840`) |
 | **`postlift169`** | **`d045ddd`** | **Offscreen RTV/DSV `VkRenderPass` cache → first live rendered golden-bronze Ubisoft logo & disclaimer frames!** |
+| `postlift170`–`173` | `68c8fe2`..`7343f89` | `VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR`, resize `VkSurfaceKHR` recreate, `guest_w`/`guest_h` → upright centered 16:9 framing (`99.0%` crop) |
+| `postlift177`–`179` | `01e2b42`..`17b00a8` | `is_empty_mip_sentinel()` in `override_01594F50`; pinned `0x02BF1E00` spinning on `0x04BAE14F=1 && f1da=0` |
+| `postlift180`–`181` | `938ad89` / `d82df7f` | Confirmed `0x04BAE14F=1` is intentional `.CRT$XCU` ctor (`0x349cda8 → 0x00156880`) and HSM table was empty (`tcnt=0`) |
+| `postlift182` | `b402e28` | `norm_pe_va()` in `override_0084C2D0`/`C340` unlocked HSM transitions (`act_cnt=2, tcnt=3→5`, registered `0x01331460`) |
+| `postlift183` | `0dadb19` | `override_005DA460` + 58 `hsm_ev0_override` (`kRvaOverrides` + `sub_` wrappers) + `override_027DB2AE`; `0x01331460` polled 4× |
+| **`postlift184`** | **`468c570`** | **Fixed `override_00875280` `kind==2` overlap + removed all temp HSM probes (`429s`, `Present(900)`, `bcnHw=2320`); new stop `0x032A85B0`** |
