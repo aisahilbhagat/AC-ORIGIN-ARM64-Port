@@ -22621,6 +22621,37 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
+        // SSE2 pack cluster (postlift145: packsswb 63 / packuswb 67 / packssdw 6B)
+        if (p66 && (op2 == 0x63 || op2 == 0x67 || op2 == 0x6B)) {
+            LeafModRM m{};
+            if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
+            uint32_t total = i + m.len;
+            if (commit) {
+                AcXMM dst = c.xmm[m.reg], src{}, out{};
+                if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
+                if (op2 == 0x63) {
+                    for (int k = 0; k < 8; ++k) {
+                        int32_t v0 = (int16_t)dst.u16[k], v1 = (int16_t)src.u16[k];
+                        out.u8[k]     = (uint8_t)(int8_t)(v0 < -128 ? -128 : v0 > 127 ? 127 : v0);
+                        out.u8[k + 8] = (uint8_t)(int8_t)(v1 < -128 ? -128 : v1 > 127 ? 127 : v1);
+                    }
+                } else if (op2 == 0x67) {
+                    for (int k = 0; k < 8; ++k) {
+                        int32_t v0 = (int16_t)dst.u16[k], v1 = (int16_t)src.u16[k];
+                        out.u8[k]     = (uint8_t)(v0 < 0 ? 0 : v0 > 255 ? 255 : v0);
+                        out.u8[k + 8] = (uint8_t)(v1 < 0 ? 0 : v1 > 255 ? 255 : v1);
+                    }
+                } else {
+                    for (int k = 0; k < 4; ++k) {
+                        int32_t v0 = (int32_t)dst.u32[k], v1 = (int32_t)src.u32[k];
+                        out.u16[k]     = (uint16_t)(int16_t)(v0 < -32768 ? -32768 : v0 > 32767 ? 32767 : v0);
+                        out.u16[k + 4] = (uint16_t)(int16_t)(v1 < -32768 ? -32768 : v1 > 32767 ? 32767 : v1);
+                    }
+                }
+                c.xmm[m.reg] = out;
+            }
+            return fin(total, 0);
+        }
         // SSE2 integer bitwise / compare / add / sub cluster (postlift66)
         if (p66 && (op2 == 0xDB || op2 == 0xDF || op2 == 0xEB || op2 == 0xEF)) {
             LeafModRM m{};
