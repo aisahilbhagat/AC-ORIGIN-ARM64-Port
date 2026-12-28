@@ -2,7 +2,7 @@
 
 An ahead-of-time (AOT) static recompilation of **Assassin's Creed Origins** (**AnvilNext 2.0**, 273,567 unwind-valid x86-64 functions) into `arm64-v8a` C++20 for Android (`android-29`, 16 KB page-aligned), with native **Vulkan 1.1**, **AAudio**, **MediaCodec**, **Oodle (`ooz` + `LZB16`)**, and **LZO1X-1** backends — **zero JIT, zero emulator**.
 
-> **Clean-Room & Copyright Notice:** This repository contains **no game binaries, no `.forge`/`.pck`/`.bnk`/`.bk2`/`.mp4`/`.avi` assets, no `shaders.pack` or shader dumps, no cracked loaders, and no generated lifted C++ shards**. All addresses, struct layouts, ABI findings, and diagnostic notes are original engineering research. The only image files committed are 3 small runtime proof screenshots under `docs/screenshots/`.
+> **Clean-Room & Copyright Notice:** This repository contains **no game binaries, no `.forge`/`.pck`/`.bnk`/`.bk2`/`.mp4`/`.avi` assets, no `shaders.pack` or shader dumps, no cracked loaders, and no generated lifted C++ shards**. All addresses, struct layouts, ABI findings, and diagnostic notes are original engineering research. The only image files committed are 3 small runtime proof screenshots under `docs/screenshots/`. **Developers building the APK locally:** read the [Developer Disclaimer](#developer-disclaimer-building-the-apk-locally) first.
 
 ---
 
@@ -116,6 +116,17 @@ Focused deep-dive guides for systems, recompiler, and Android-port developers:
    - `sub_00B3EC80`: scalar `mulss` 4-byte load emits 16-byte `ldr q3` (page-boundary `SIGSEGV`; bypassed by `override_00B3EC80`).
    - Audit `cmpxchg16b` 16-byte alignment warning at [runtime.cpp:24501](phase2/src/runtime/runtime.cpp#L24501).
 6. **Future optimizations (post-stability):** Zero-copy `AHardwareBuffer` + `VK_KHR_sampler_ycbcr_conversion` video output, modular `.so` split (`libac_shards.so` + `libac_host.so`) to eliminate 902 MB relinks, and pruning redundant `.pdata`-stitching overrides.
+
+---
+
+## Developer Disclaimer: Building the APK Locally
+
+No prebuilt APK or `libacorigins.so` is distributed in this repository or its releases. If you build the Android APK yourself from source, keep the following in mind *(technical context, not formal legal advice)*:
+
+1. **Why no APK is shipped:** While the thin Android shell (`AndroidManifest.xml`, `NativeBridge.java`, `ProfileConfig.java`) and our native Vulkan/Bink2/AAudio/I/O bridges are original code, the compiled `lib/arm64-v8a/libacorigins.so` (~902 MB) contains **statically recompiled machine code derived from `ACOrigins.exe`** (273,567 lifted functions) **plus the embedded `pe_image_blob.bin`** (~91.6 MB of original PE sections, headers, tables, and strings). Redistributing that `.so` or any APK that bundles it redistributes copyrighted game code and data.
+2. **Bring your own legally owned copy:** Only run the lifter, shader translator (`build_shaders_pack.py`), and media conversion workflow (`radvideo64.exe BinkConv` → FFmpeg H.264) locally against **your own legally purchased PC copy** of *Assassin's Creed Origins*. Keep the resulting APK, `libacorigins.so`, `pe_image_blob.bin`, lifted C++ shards, `shaders.pack`, shader dumps, `.forge`/`.pck`/`.bnk` files, converted `.mp4`/`.avi` clips, and local `debug.keystore` **strictly private** (all are excluded by `.gitignore`).
+3. **GPL-3.0-or-later notice (`ooz`):** The local Oodle decompression bridge links vendored `zao/ooz` (GPL-3.0-or-later) alongside MIT-licensed `Lzb16` code — see [phase3/src/io/ooz/THIRD_PARTY_NOTICE.md](phase3/src/io/ooz/THIRD_PARTY_NOTICE.md). If you ever distribute a binary built with `ooz`, GPL source-disclosure obligations apply in addition to the copyright restriction above.
+4. **No warranty / non-affiliation:** This is an experimental research port with **no playable build yet**. Use at your own risk; this project is not affiliated with, endorsed by, or sponsored by Ubisoft, Microsoft, Khronos, Google, Qualcomm, MediaTek, Havok, RAD Game Tools, Tobii, NVIDIA, Valve, or Audiokinetic.
 
 ---
 
