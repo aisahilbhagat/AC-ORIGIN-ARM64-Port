@@ -24,6 +24,7 @@
 #include <string>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <sys/stat.h>
 
@@ -335,17 +336,28 @@ struct VkState {
     uint32_t device_id = 0;
     uint32_t driver_version = 0;
     uint32_t max_ubo_range = 65536;
+    uint32_t max_ssbo_range = 128u << 20;
+    bool device_lost = false;
+    uint32_t device_lost_logs = 0;
+    const char* last_submit_tag = "none";
+    uint64_t last_cs_hash = 0;
+    uint32_t last_cs_gx = 0, last_cs_gy = 0, last_cs_gz = 0;
     bool has_bc6h_uf16 = false;
     bool has_astc_4x4 = false;
     bool has_tex_bc = false;
     bool has_draw_params = false;
     std::unordered_map<uint32_t, bool> fmt_sampled_cache;
+    std::unordered_set<uint64_t> logged_cs_hashes;
     VkImage dummy_image = VK_NULL_HANDLE;
     VkDeviceMemory dummy_image_mem = VK_NULL_HANDLE;
     VkImageView dummy_image_view = VK_NULL_HANDLE;
+    VkImage dummy_storage_image = VK_NULL_HANDLE;
+    VkDeviceMemory dummy_storage_image_mem = VK_NULL_HANDLE;
+    VkImageView dummy_storage_image_view = VK_NULL_HANDLE;
     VkSampler dummy_sampler = VK_NULL_HANDLE;
     VkBuffer dummy_buffer = VK_NULL_HANDLE;
     VkDeviceMemory dummy_buffer_mem = VK_NULL_HANDLE;
+    VkBufferView dummy_texel_buf_view = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool[kFrames]{};
     VkDescriptorPool oneshot_desc_pool = VK_NULL_HANDLE;
     VkClearColorValue next_clear_color{{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -494,7 +506,21 @@ HRESULT query_interface_impl(ac::CPUContext& c) {
 // ---------------------------------------------------------------------
 // Vulkan util
 bool ok(VkResult r, const char* what) {
-    if (r != VK_SUCCESS) { VKERR("%s failed: %d", what, (int)r); return false; }
+    if (r != VK_SUCCESS) {
+        if (r == VK_ERROR_DEVICE_LOST && g) {
+            g->device_lost = true;
+            if (g->device_lost_logs < 8u) {
+                g->device_lost_logs++;
+                VKERR("%s failed: %d (DEVICE_LOST last_tag=%s last_cs=%016llx (%u,%u,%u))",
+                      what, (int)r, g->last_submit_tag ? g->last_submit_tag : "none",
+                      (unsigned long long)g->last_cs_hash,
+                      g->last_cs_gx, g->last_cs_gy, g->last_cs_gz);
+            }
+            return false;
+        }
+        VKERR("%s failed: %d", what, (int)r);
+        return false;
+    }
     return true;
 }
 
@@ -625,8 +651,9 @@ uint64_t astc_payload_size(uint32_t w, uint32_t h, int block) {
     return bw * bh * 16ull;
 }
 
-bool one_shot(const std::function<void(VkCommandBuffer)>& fn) {
-    if (!g || !g->device || !g->primary_pool) return false;
+bool one_shot(const char* tag, const std::function<void(VkCommandBuffer)>& fn) {
+    if (!g || !g->device || !g->primary_pool || g->device_lost) return false;
+    g->last_submit_tag = tag ? tag : "one_shot";
     VkCommandBufferAllocateInfo ai{};
     ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     ai.commandPool = g->primary_pool;
@@ -644,8 +671,13 @@ bool one_shot(const std::function<void(VkCommandBuffer)>& fn) {
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    bool good = ok(vkQueueSubmit(g->queue, 1, &si, VK_NULL_HANDLE), "vkQueueSubmit(one_shot)");
-    if (good) vkQueueWaitIdle(g->queue);
+    char lbl[96];
+    std::snprintf(lbl, sizeof(lbl), "vkQueueSubmit(one_shot:%s)", g->last_submit_tag);
+    bool good = ok(vkQueueSubmit(g->queue, 1, &si, VK_NULL_HANDLE), lbl);
+    if (good) {
+        std::snprintf(lbl, sizeof(lbl), "vkQueueWaitIdle(one_shot:%s)", g->last_submit_tag);
+        good = ok(vkQueueWaitIdle(g->queue), lbl);
+    }
     vkFreeCommandBuffers(g->device, g->primary_pool, 1, &cmd);
     return good;
 }
@@ -1213,10 +1245,11 @@ bool create_device_and_swapchain() {
     g->device_id = props.deviceID;
     g->driver_version = props.driverVersion;
     g->max_ubo_range = props.limits.maxUniformBufferRange ? props.limits.maxUniformBufferRange : 65536u;
-    VKLOG("GPU: %s (vendor=%04x device=%04x driver=%08x API %u.%u.%u, floor=1.1, maxUBO=%u)",
+    g->max_ssbo_range = props.limits.maxStorageBufferRange ? props.limits.maxStorageBufferRange : (128u << 20);
+    VKLOG("GPU: %s (vendor=%04x device=%04x driver=%08x API %u.%u.%u, floor=1.1, maxUBO=%u maxSSBO=%u)",
           props.deviceName, props.vendorID, props.deviceID, props.driverVersion,
           VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
-          VK_VERSION_PATCH(props.apiVersion), g->max_ubo_range);
+          VK_VERSION_PATCH(props.apiVersion), g->max_ubo_range, g->max_ssbo_range);
 
     VkPhysicalDeviceFeatures supported{};
     vkGetPhysicalDeviceFeatures(g->physical, &supported);
@@ -1360,7 +1393,7 @@ bool create_device_and_swapchain() {
             if (mai.memoryTypeIndex != UINT32_MAX &&
                 ok(vkAllocateMemory(g->device, &mai, nullptr, &g->dummy_image_mem), "dummy img mem")) {
                 vkBindImageMemory(g->device, g->dummy_image, g->dummy_image_mem, 0);
-                one_shot([&](VkCommandBuffer cmd) {
+                one_shot("dummy_init", [&](VkCommandBuffer cmd) {
                     image_barrier(cmd, g->dummy_image,
                                   VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1381,6 +1414,42 @@ bool create_device_and_swapchain() {
                 ok(vkCreateImageView(g->device, &vi, nullptr, &g->dummy_image_view), "dummy img view");
             }
         }
+        // Dummy 1x1 storage image (GENERAL layout) so STORAGE_IMAGE bindings are never unwritten.
+        {
+            VkImageCreateInfo sici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            sici.imageType = VK_IMAGE_TYPE_2D;
+            sici.format = VK_FORMAT_R8G8B8A8_UNORM;
+            sici.extent = {1, 1, 1};
+            sici.mipLevels = 1;
+            sici.arrayLayers = 1;
+            sici.samples = VK_SAMPLE_COUNT_1_BIT;
+            sici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            sici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            sici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (ok(vkCreateImage(g->device, &sici, nullptr, &g->dummy_storage_image), "dummy storage img")) {
+                VkMemoryRequirements req{};
+                vkGetImageMemoryRequirements(g->device, g->dummy_storage_image, &req);
+                VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                mai.allocationSize = req.size;
+                mai.memoryTypeIndex = mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                if (mai.memoryTypeIndex != UINT32_MAX &&
+                    ok(vkAllocateMemory(g->device, &mai, nullptr, &g->dummy_storage_image_mem), "dummy simg mem")) {
+                    vkBindImageMemory(g->device, g->dummy_storage_image, g->dummy_storage_image_mem, 0);
+                    one_shot("dummy_storage_init", [&](VkCommandBuffer cmd) {
+                        image_barrier(cmd, g->dummy_storage_image,
+                                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                      0, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+                    });
+                    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                    vi.image = g->dummy_storage_image;
+                    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                    vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+                    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    ok(vkCreateImageView(g->device, &vi, nullptr, &g->dummy_storage_image_view), "dummy simg view");
+                }
+            }
+        }
         VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sci.magFilter = VK_FILTER_NEAREST;
         sci.minFilter = VK_FILTER_NEAREST;
@@ -1390,6 +1459,7 @@ bool create_device_and_swapchain() {
         VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bci.size = 256;
         bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                    VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (ok(vkCreateBuffer(g->device, &bci, nullptr, &g->dummy_buffer), "dummy buffer")) {
@@ -1408,11 +1478,31 @@ bool create_device_and_swapchain() {
                     std::memset(p, 0, 256);
                     vkUnmapMemory(g->device, g->dummy_buffer_mem);
                 }
+                const VkFormat cands[] = {
+                    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32_SFLOAT,
+                    VK_FORMAT_R32_UINT, VK_FORMAT_R8G8B8A8_UNORM
+                };
+                for (VkFormat f : cands) {
+                    VkFormatProperties fp{};
+                    vkGetPhysicalDeviceFormatProperties(g->physical, f, &fp);
+                    if ((fp.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT) &&
+                        (fp.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT)) {
+                        VkBufferViewCreateInfo bvci{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+                        bvci.buffer = g->dummy_buffer;
+                        bvci.format = f;
+                        bvci.offset = 0;
+                        bvci.range = VK_WHOLE_SIZE;
+                        if (ok(vkCreateBufferView(g->device, &bvci, nullptr, &g->dummy_texel_buf_view), "dummy texel view"))
+                            break;
+                    }
+                }
             }
         }
-        VKLOG("dummy fallback resources ready (img=%d view=%d samp=%d buf=%d) [REAL]",
+        VKLOG("dummy fallback resources ready (img=%d view=%d simg=%d samp=%d buf=%d tview=%d) [REAL]",
               g->dummy_image != VK_NULL_HANDLE, g->dummy_image_view != VK_NULL_HANDLE,
-              g->dummy_sampler != VK_NULL_HANDLE, g->dummy_buffer != VK_NULL_HANDLE);
+              g->dummy_storage_image_view != VK_NULL_HANDLE,
+              g->dummy_sampler != VK_NULL_HANDLE, g->dummy_buffer != VK_NULL_HANDLE,
+              g->dummy_texel_buf_view != VK_NULL_HANDLE);
     }
 
     // Per-frame + one-shot descriptor pools (reset safely after fence/idle wait).
@@ -1491,9 +1581,13 @@ void destroy_state() {
             if (g->in_flight[i]) vkDestroyFence(g->device, g->in_flight[i], nullptr);
         }
         if (g->oneshot_desc_pool) vkDestroyDescriptorPool(g->device, g->oneshot_desc_pool, nullptr);
+        if (g->dummy_texel_buf_view) vkDestroyBufferView(g->device, g->dummy_texel_buf_view, nullptr);
         if (g->dummy_buffer) vkDestroyBuffer(g->device, g->dummy_buffer, nullptr);
         if (g->dummy_buffer_mem) vkFreeMemory(g->device, g->dummy_buffer_mem, nullptr);
         if (g->dummy_sampler) vkDestroySampler(g->device, g->dummy_sampler, nullptr);
+        if (g->dummy_storage_image_view) vkDestroyImageView(g->device, g->dummy_storage_image_view, nullptr);
+        if (g->dummy_storage_image) vkDestroyImage(g->device, g->dummy_storage_image, nullptr);
+        if (g->dummy_storage_image_mem) vkFreeMemory(g->device, g->dummy_storage_image_mem, nullptr);
         if (g->dummy_image_view) vkDestroyImageView(g->device, g->dummy_image_view, nullptr);
         if (g->dummy_image) vkDestroyImage(g->device, g->dummy_image, nullptr);
         if (g->dummy_image_mem) vkFreeMemory(g->device, g->dummy_image_mem, nullptr);
@@ -1624,7 +1718,7 @@ bool recreate_swapchain_locked() {
 }
 
 bool ensure_frame_cmd_locked() {
-    if (!g || !g->initialized) return false;
+    if (!g || !g->initialized || g->device_lost) return false;
     if (g->frame_open) return true;
     if (g->sc_dirty) {
         if (!recreate_swapchain_locked()) return false;
@@ -1693,7 +1787,7 @@ bool begin_frame_locked() {
 }
 
 void end_frame_locked() {
-    if (!g || !g->initialized || !g->frame_open) return;
+    if (!g || !g->initialized || !g->frame_open || g->device_lost) return;
     if (!g->sc_rp_opened) begin_sc_rp_locked();
     end_active_rp_locked();
     VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
@@ -1715,8 +1809,14 @@ void end_frame_locked() {
     si.pCommandBuffers = &cmd;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &g->render_finished[g->frame_index];
-    if (vkQueueSubmit(g->queue, 1, &si, g->in_flight[g->frame_index]) != VK_SUCCESS)
-        VKWARN("frame submit failed");
+    g->last_submit_tag = "frame_submit";
+    VkResult sr = vkQueueSubmit(g->queue, 1, &si, g->in_flight[g->frame_index]);
+    if (sr != VK_SUCCESS) {
+        ok(sr, "frame submit");
+        g->frame_open = false;
+        g->sc_rp_opened = false;
+        return;
+    }
 
     VkPresentInfoKHR pi{};
     pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -1889,7 +1989,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
                         }
                     }
                     vkUnmapMemory(g->device, smem);
-                    one_shot([&](VkCommandBuffer cmd) {
+                    one_shot("tex2d_upload", [&](VkCommandBuffer cmd) {
                         image_barrier(cmd, tm.image,
                                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2603,7 +2703,7 @@ HRESULT tramp_unmap(ac::CPUContext& c) {
             if (ok(vkMapMemory(g->device, smem, 0, VK_WHOLE_SIZE, 0, &mapped), "smap(unmap)")) {
                 std::memcpy(mapped, sit->second.data(), (size_t)bytes);
                 vkUnmapMemory(g->device, smem);
-                one_shot([&](VkCommandBuffer cmd) {
+                one_shot("unmap_upload", [&](VkCommandBuffer cmd) {
                     image_barrier(cmd, tm.image,
                                   tm.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2989,9 +3089,11 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
 
     std::vector<VkDescriptorBufferInfo> binfos;
     std::vector<VkDescriptorImageInfo> iinfos;
+    std::vector<VkBufferView> tvinfos;
     std::vector<VkWriteDescriptorSet> writes;
     binfos.reserve(refl.bindings.size());
     iinfos.reserve(refl.bindings.size());
+    tvinfos.reserve(refl.bindings.size());
     writes.reserve(refl.bindings.size());
 
     std::string summary;
@@ -3061,15 +3163,32 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
                 auto bit = g->buffers.find(res);
                 if (bit != g->buffers.end() && bit->second.buffer) {
                     buf = bit->second.buffer;
-                    rng = bit->second.size;
+                    rng = std::min<VkDeviceSize>(bit->second.size, g->max_ssbo_range);
                     real = true;
                 }
             }
             binfos.push_back({buf, 0, rng});
             w.pBufferInfo = &binfos.back();
             if (diag_log) { char t[48]; std::snprintf(t, sizeof(t), " ssbo%u=%s(%llu)", rb.binding, real ? "R" : "D", (unsigned long long)rng); summary += t; }
+        } else if (rb.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+            iinfos.push_back({g->dummy_sampler, g->dummy_image_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            w.pImageInfo = &iinfos.back();
+            static uint32_t s_comb_logs = 0;
+            if (s_comb_logs++ < 8u) VKWARN("binding fallback COMBINED_IMAGE_SAMPLER tag=%s set=%u b=%u", tag, set_idx, rb.binding);
+        } else if (rb.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && g->dummy_storage_image_view) {
+            iinfos.push_back({VK_NULL_HANDLE, g->dummy_storage_image_view, VK_IMAGE_LAYOUT_GENERAL});
+            w.pImageInfo = &iinfos.back();
+            static uint32_t s_simg_logs = 0;
+            if (s_simg_logs++ < 16u) VKWARN("binding fallback STORAGE_IMAGE tag=%s set=%u b=%u", tag, set_idx, rb.binding);
+        } else if ((rb.type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
+                    rb.type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) && g->dummy_texel_buf_view) {
+            tvinfos.push_back(g->dummy_texel_buf_view);
+            w.pTexelBufferView = &tvinfos.back();
+            static uint32_t s_txb_logs = 0;
+            if (s_txb_logs++ < 16u) VKWARN("binding fallback TEXEL_BUFFER(type=%d) tag=%s set=%u b=%u", (int)rb.type, tag, set_idx, rb.binding);
         } else {
-            // Skip texel/storage image bindings not yet backed by real views.
+            static uint32_t s_skip_logs = 0;
+            if (s_skip_logs++ < 16u) VKWARN("unhandled descriptor type=%d tag=%s set=%u b=%u", (int)rb.type, tag, set_idx, rb.binding);
             continue;
         }
         writes.push_back(w);
@@ -3305,11 +3424,19 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
         g->pipelines_created++;
         if (++g->pipelines_since_flush >= 16u) flush_pipeline_cache_locked("16-pipes-cs");
     }
-    const bool diag = (g->counters.real_dispatches < 4u);
+    if (g->device_lost) return false;
+    const bool new_cs = (g->logged_cs_hashes.size() < 32u && g->logged_cs_hashes.insert(csh).second);
+    const bool diag = (g->counters.real_dispatches < 4u) || new_cs;
     vkResetDescriptorPool(g->device, g->oneshot_desc_pool, 0);
     VkDescriptorSet ds = alloc_and_write_set_locked(g->oneshot_desc_pool, dsl2, 2, csit->second.refl, st, diag, "CS");
     if (!ds) return false;
-    one_shot([&](VkCommandBuffer cmd) {
+    g->last_cs_hash = csh;
+    g->last_cs_gx = gx; g->last_cs_gy = gy; g->last_cs_gz = gz;
+    if (new_cs) {
+        VKLOG("CS dispatch new #%zu: cs=%016llx (%u,%u,%u) bindings=%zu",
+              g->logged_cs_hashes.size(), (unsigned long long)csh, gx, gy, gz, csit->second.refl.bindings.size());
+    }
+    const bool submitted = one_shot("cs_dispatch", [&](VkCommandBuffer cmd) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 2, 1, &ds, 0, nullptr);
         vkCmdDispatch(cmd, gx, gy, gz);
@@ -3321,6 +3448,7 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
                              VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     });
+    if (!submitted) return false;
     const uint64_t nd = ++g->counters.real_dispatches;
     if (diag) {
         VKLOG("REAL DISPATCH #%llu: cs=%016llx (%u,%u,%u) [REAL:compute]",
