@@ -20073,6 +20073,15 @@ static void override_0209DAC0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift149: PE 0x00A49F00..0x00A49F0D (NO_PDATA tail-jmp to sub_00A4FBC0).
+static void override_00A49F00(CPUContext& c) {
+    if ((l8(c.rcx + 0x1ABull) & 2u) == 0u) {
+        ac_dispatch(c, 0x00A4FBC0ull);
+        return;
+    }
+    c.rsp += 8ull;
+}
+
 // postlift146: PE 0x020E63A0..0x020E63BC (NO_PDATA weak-ptr tail-jmp to sub_020E6460).
 static void override_020E63A0(CPUContext& c) {
     const uint64_t rax = l64(c.rcx + 0x438ull);
@@ -21546,6 +21555,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0076FFDCu, &override_0076FFDC},
     {0x014F5330u, &override_014F5330},
     {0x0209DAC0u, &override_0209DAC0},
+    {0x00A49F00u, &override_00A49F00},
     {0x020E63A0u, &override_020E63A0},
     {0x020E7540u, &override_020E7540},
     {0x02C85F80u, &override_02C85F80},
@@ -24194,3 +24204,4 @@ void sub_02C705C0(CPUContext& c) { ac::override_02C705C0(c); }
 void sub_02CA62EF(CPUContext& c) { ac::override_02CA62EF(c); }
 void sub_0076FFDC(CPUContext& c) { ac::override_0076FFDC(c); }
 void sub_020E63A0(CPUContext& c) { ac::override_020E63A0(c); }
+void sub_00A49F00(CPUContext& c) { ac::override_00A49F00(c); }
