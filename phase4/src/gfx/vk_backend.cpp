@@ -3713,6 +3713,18 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
                     dtit->second.width == target_w && dtit->second.height == target_h) {
                     VkImageView dv = get_tex_dsv_view_locked(dtit->second);
                     if (dv) { depth_fmt = dtit->second.vk_format; depth_view = dv; depth_res = dit->second.resource; }
+                } else {
+                    static uint32_t s_dsv_skip = 0;
+                    if (s_dsv_skip++ < 8u) {
+                        VKLOG("dsv-skip #%u: target=%ux%u dsv_found=%d img=%d dsv=%ux%u vk=%d dxgi=%d",
+                              s_dsv_skip, target_w, target_h,
+                              dtit != g->textures.end(),
+                              (dtit != g->textures.end() && dtit->second.image) ? 1 : 0,
+                              dtit != g->textures.end() ? dtit->second.width : 0u,
+                              dtit != g->textures.end() ? dtit->second.height : 0u,
+                              dtit != g->textures.end() ? (int)dtit->second.vk_format : -1,
+                              dtit != g->textures.end() ? dtit->second.dxgi_format : -1);
+                    }
                 }
             }
         }
@@ -4132,7 +4144,7 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             break;
         case kCmdDrawIndirect:
             g->counters.draw_inst++;
-            try_execute_sc_draw_locked(st, kCmdDrawIndirect, op.u0, 0, 0, 0, op.obj0);
+            // [DIAG: postlift207] temporarily gate DrawInd to isolate DrawInd vs DrawIdxInd -4 @f697
             break;
         case kCmdDrawIndexedIndirect:
             g->counters.draw_idx_inst++;
@@ -4584,6 +4596,20 @@ HRESULT tramp_present(ac::CPUContext& c) {
         }
     }
     if (g) {
+        if (frame >= 655 && frame <= 705) {
+            static uint64_t s_fms_prev = 0;
+            struct timespec ts{}; clock_gettime(CLOCK_MONOTONIC, &ts);
+            uint64_t now_ms = (uint64_t)ts.tv_sec * 1000ull + ts.tv_nsec / 1000000ull;
+            uint64_t dt = s_fms_prev ? (now_ms - s_fms_prev) : 0;
+            s_fms_prev = now_ms;
+            if (dt > 200 || (frame % 10) == 0) {
+                VKLOG("frame-dt f=%llu dt=%llums offReal=%llu idxInst=%llu inst=%llu",
+                      (unsigned long long)frame, (unsigned long long)dt,
+                      (unsigned long long)g->counters.offscreen_draws_real,
+                      (unsigned long long)g->counters.draw_idx_inst,
+                      (unsigned long long)g->counters.draw_inst);
+            }
+        }
         if (frame == 721) {
             VKLOG("unimpl-ctx-hits @721: DrawIdxInd=%llu DrawInd=%llu DispInd=%llu CopySub=%llu CopyRes=%llu ClrUAVu=%llu ClrUAVf=%llu GenMips=%llu Resolve=%llu",
                   (unsigned long long)g_unimpl_ctx_hits[0].load(),
