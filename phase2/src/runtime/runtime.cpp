@@ -20318,6 +20318,54 @@ static void override_00B3EC80(CPUContext& c) {
     c.rsp = orig_rsp + 8ull;
 }
 
+// postlift157: PE 0x02F9FC40..0x02F9FD01 (NO_PDATA lock-free 64-slot tagged freelist pop; stride 0x750).
+static void override_02F9FC40(CPUContext& c) {
+    const uint64_t pool = c.rcx;
+    uint32_t* head_p = (uint32_t*)xlate(pool + 0xea10ull);
+    uint32_t* slots = (uint32_t*)xlate(pool + 0xea14ull);
+    uint32_t head = __atomic_load_n(head_p, __ATOMIC_SEQ_CST);
+    uint32_t shift = 0u;
+    for (;;) {
+        const uint32_t idx = head & 0x3fu;
+        const uint32_t next = __atomic_load_n(&slots[idx], __ATOMIC_RELAXED);
+        const uint32_t desired = ((head & 0xffffffc0u) + 0x40u) | next;
+        if (__atomic_compare_exchange_n(head_p, &head, desired, false,
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+            __atomic_store_n(&slots[idx], 0x3fu, __ATOMIC_SEQ_CST);
+            c.r10 = pool;
+            c.r9 = head;
+            c.rax = pool + 0x10ull + (uint64_t)idx * 0x750ull;
+            c.rsp += 8ull;
+            return;
+        }
+        const uint32_t n = 1u << shift;
+        for (uint32_t s = 0; s < n; ++s) __asm__ __volatile__("yield");
+        if (shift < 8u) ++shift;
+    }
+}
+
+// postlift157: PE 0x02F9FD10..0x02F9FD88 (NO_PDATA sister lock-free freelist push).
+static void override_02F9FD10(CPUContext& c) {
+    const uint64_t pool = c.rcx;
+    const int64_t idx = (int64_t)(int32_t)l32(c.rdx);
+    uint32_t* head_p = (uint32_t*)xlate(pool + 0xea10ull);
+    uint32_t* slot_p = (uint32_t*)xlate(pool + 0xea14ull + (uint64_t)(idx * 4));
+    uint32_t head = __atomic_load_n(head_p, __ATOMIC_SEQ_CST);
+    uint32_t shift = 0u;
+    for (;;) {
+        __atomic_store_n(slot_p, head & 0x3fu, __ATOMIC_SEQ_CST);
+        const uint32_t desired = (head & 0xffffffc0u) | (uint32_t)idx;
+        if (__atomic_compare_exchange_n(head_p, &head, desired, false,
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+            c.rsp += 8ull;
+            return;
+        }
+        const uint32_t n = 1u << shift;
+        for (uint32_t s = 0; s < n; ++s) __asm__ __volatile__("yield");
+        if (shift < 8u) ++shift;
+    }
+}
+
 // postlift156: PE 0x01E97CAD..0x01E97CBE (quarantined pure epilogue; jump table at 0x01E97CC0).
 static void override_01E97CAD(CPUContext& c) {
     const uint64_t r11 = c.rsp + 0x70ull;
@@ -22053,6 +22101,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00A49F00u, &override_00A49F00},
     {0x00B3EC80u, &override_00B3EC80},
     {0x01E97CADu, &override_01E97CAD},
+    {0x02F9FC40u, &override_02F9FC40},
+    {0x02F9FD10u, &override_02F9FD10},
     {0x020E63A0u, &override_020E63A0},
     {0x020E7540u, &override_020E7540},
     {0x02C85F80u, &override_02C85F80},
@@ -24769,3 +24819,5 @@ void sub_00857E46(CPUContext& c) { ac::override_00857E46(c); }
 void sub_00857E6D(CPUContext& c) { ac::override_00857E6D(c); }
 void sub_00B3EC80(CPUContext& c) { ac::override_00B3EC80(c); }
 void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
+void sub_02F9FC40(CPUContext& c) { ac::override_02F9FC40(c); }
+void sub_02F9FD10(CPUContext& c) { ac::override_02F9FD10(c); }
