@@ -74,18 +74,26 @@ size_t OodleLZ_Decompress(
         }
     }
 
-    // Pad both input and output with SAFE_SPACE (64 bytes) so ooz never overreads/overwrites.
-    std::vector<uint8_t> src_pad(compBufSize + kOozSafeSpace, 0);
-    std::memcpy(src_pad.data(), src, compBufSize);
+    // postlift186: reuse thread_local scratch buffers instead of per-chunk alloc/zero-fill/free.
+    // Zero only the 64-byte SAFE_SPACE tail guard so ooz never overreads/overwrites past bounds.
+    thread_local std::vector<uint8_t> t_src_pad;
+    thread_local std::vector<uint8_t> t_dst_pad;
 
-    std::vector<uint8_t> dst_pad(prefix + rawLen + kOozSafeSpace, 0);
+    const size_t src_need = compBufSize + kOozSafeSpace;
+    if (t_src_pad.size() < src_need) t_src_pad.resize(src_need);
+    std::memcpy(t_src_pad.data(), src, compBufSize);
+    std::memset(t_src_pad.data() + compBufSize, 0, kOozSafeSpace);
+
+    const size_t dst_need = prefix + rawLen + kOozSafeSpace;
+    if (t_dst_pad.size() < dst_need) t_dst_pad.resize(dst_need);
     if (prefix > 0) {
-        std::memcpy(dst_pad.data(), decBufBase, prefix);
+        std::memcpy(t_dst_pad.data(), decBufBase, prefix);
     }
+    std::memset(t_dst_pad.data() + prefix + rawLen, 0, kOozSafeSpace);
 
-    int dec_ret = Kraken_DecompressWindowed(src_pad.data(), compBufSize, dst_pad.data(), prefix, rawLen);
+    int dec_ret = Kraken_DecompressWindowed(t_src_pad.data(), compBufSize, t_dst_pad.data(), prefix, rawLen);
     if (dec_ret == (int)rawLen) {
-        std::memcpy(dst, dst_pad.data() + prefix, rawLen);
+        std::memcpy(dst, t_dst_pad.data() + prefix, rawLen);
         const uint64_t ok = g_oodle_ok.fetch_add(1, std::memory_order_relaxed);
         if (ok < 8 || ok == 99 || ok == 999) {
             const uint8_t b0 = compBufSize > 0 ? src[0] : 0;

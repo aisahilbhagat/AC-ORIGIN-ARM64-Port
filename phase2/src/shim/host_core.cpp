@@ -4,6 +4,8 @@
 #include "hardware_gate.h"
 #include <random>
 #include <shared_mutex>
+#include <unordered_map>
+#include <memory>
 #include <cctype>
 #include <cwctype>
 #include <cstring>
@@ -23,10 +25,21 @@ static const auto t_start = std::chrono::steady_clock::now();
 static Profile g_profile = Profile::B;
 static std::mutex g_handle_mutex;
 static std::vector<HObj*> g_handles;
-static std::mutex g_cs_mutex;
-static std::vector<std::pair<uint64_t, std::recursive_mutex*>> g_cs;
-static std::mutex g_srw_mutex;
-static std::vector<std::pair<uint64_t, std::shared_mutex*>> g_srw;
+// postlift186: 64-sharded O(1) maps replace global mutex + linear std::vector scan.
+static constexpr size_t kSyncShards = 64u;
+struct CsShard {
+    std::mutex mtx;
+    std::unordered_map<uint64_t, std::shared_ptr<std::recursive_mutex>> map;
+};
+struct SrwShard {
+    std::mutex mtx;
+    std::unordered_map<uint64_t, std::shared_ptr<std::shared_mutex>> map;
+};
+static CsShard g_cs_shards[kSyncShards];
+static SrwShard g_srw_shards[kSyncShards];
+static inline size_t sync_shard_idx(uint64_t addr) {
+    return (size_t)(((addr >> 4) ^ (addr >> 13)) & (kSyncShards - 1u));
+}
 static thread_local void* t_tls[128] = {};
 static std::mutex g_tls_mutex;
 static bool t_tls_used[128] = {};
@@ -599,56 +612,60 @@ extern "C" uint64_t sh_Module32Next(CPUContext&, uint64_t*) { return 0; }
 // InitializeCriticalSectionAndSpinCount must report success or the UCRT's
 // __scrt_initialize_crt fails and the process fastfails (int 0x29, code 7).
 extern "C" uint64_t sh_InitializeCriticalSection(CPUContext&, uint64_t* a) {
-    std::lock_guard<std::mutex> g(g_cs_mutex);
-    g_cs.push_back({a[0], new std::recursive_mutex()});
+    CsShard& sh = g_cs_shards[sync_shard_idx(a[0])];
+    std::lock_guard<std::mutex> g(sh.mtx);
+    sh.map[a[0]] = std::make_shared<std::recursive_mutex>();
     return 1;
 }
 extern "C" uint64_t sh_InitializeCriticalSectionEx(CPUContext& c, uint64_t* a) { return sh_InitializeCriticalSection(c, a); }
 extern "C" uint64_t sh_InitializeCriticalSectionAndSpinCount(CPUContext& c, uint64_t* a) { return sh_InitializeCriticalSection(c, a); }
-static std::recursive_mutex* find_cs(uint64_t addr) {
-    std::lock_guard<std::mutex> g(g_cs_mutex);
-    for (auto& e : g_cs) if (e.first == addr) return e.second;
-    return nullptr;
+static std::shared_ptr<std::recursive_mutex> find_cs(uint64_t addr) {
+    CsShard& sh = g_cs_shards[sync_shard_idx(addr)];
+    std::lock_guard<std::mutex> g(sh.mtx);
+    auto it = sh.map.find(addr);
+    return (it != sh.map.end()) ? it->second : nullptr;
 }
 extern "C" uint64_t sh_EnterCriticalSection(CPUContext&, uint64_t* a) {
-    if (auto* m = find_cs(a[0])) m->lock();
+    if (auto m = find_cs(a[0])) m->lock();
     return 0;
 }
 extern "C" uint64_t sh_LeaveCriticalSection(CPUContext&, uint64_t* a) {
-    if (auto* m = find_cs(a[0])) m->unlock();
+    if (auto m = find_cs(a[0])) m->unlock();
     return 0;
 }
 extern "C" uint64_t sh_TryEnterCriticalSection(CPUContext&, uint64_t* a) {
-    auto* m = find_cs(a[0]);
+    auto m = find_cs(a[0]);
     return m && m->try_lock() ? 1 : 0;
 }
 extern "C" uint64_t sh_DeleteCriticalSection(CPUContext&, uint64_t* a) {
-    std::lock_guard<std::mutex> g(g_cs_mutex);
-    for (auto it = g_cs.begin(); it != g_cs.end(); ++it)
-        if (it->first == a[0]) { delete it->second; g_cs.erase(it); break; }
+    CsShard& sh = g_cs_shards[sync_shard_idx(a[0])];
+    std::lock_guard<std::mutex> g(sh.mtx);
+    sh.map.erase(a[0]);
     return 0;
 }
-static std::shared_mutex* find_srw(uint64_t addr) {
+static std::shared_ptr<std::shared_mutex> find_srw(uint64_t addr) {
     if (!addr) return nullptr;
-    std::lock_guard<std::mutex> g(g_srw_mutex);
-    for (auto& e : g_srw) if (e.first == addr) return e.second;
+    SrwShard& sh = g_srw_shards[sync_shard_idx(addr)];
+    std::lock_guard<std::mutex> g(sh.mtx);
+    auto it = sh.map.find(addr);
+    if (it != sh.map.end()) return it->second;
     // Win32 SRWLOCK is valid when zero-initialized (SRWLOCK_INIT) without InitializeSRWLock.
-    auto* m = new std::shared_mutex();
-    g_srw.push_back({addr, m});
+    auto m = std::make_shared<std::shared_mutex>();
+    sh.map.emplace(addr, m);
     return m;
 }
 extern "C" uint64_t sh_InitializeSRWLock(CPUContext&, uint64_t* a) {
     if (!a[0]) return 0;
-    std::lock_guard<std::mutex> g(g_srw_mutex);
-    for (auto& e : g_srw) if (e.first == a[0]) return 0;
-    g_srw.push_back({a[0], new std::shared_mutex()});
+    SrwShard& sh = g_srw_shards[sync_shard_idx(a[0])];
+    std::lock_guard<std::mutex> g(sh.mtx);
+    sh.map.try_emplace(a[0], std::make_shared<std::shared_mutex>());
     return 0;
 }
-extern "C" uint64_t sh_AcquireSRWLockExclusive(CPUContext&, uint64_t* a) { if (auto* m = find_srw(a[0])) m->lock(); return 0; }
-extern "C" uint64_t sh_AcquireSRWLockShared(CPUContext&, uint64_t* a) { if (auto* m = find_srw(a[0])) m->lock_shared(); return 0; }
-extern "C" uint64_t sh_ReleaseSRWLockExclusive(CPUContext&, uint64_t* a) { if (auto* m = find_srw(a[0])) m->unlock(); return 0; }
-extern "C" uint64_t sh_ReleaseSRWLockShared(CPUContext&, uint64_t* a) { if (auto* m = find_srw(a[0])) m->unlock_shared(); return 0; }
-extern "C" uint64_t sh_TryAcquireSRWLockExclusive(CPUContext&, uint64_t* a) { auto* m = find_srw(a[0]); return m && m->try_lock() ? 1 : 0; }
+extern "C" uint64_t sh_AcquireSRWLockExclusive(CPUContext&, uint64_t* a) { if (auto m = find_srw(a[0])) m->lock(); return 0; }
+extern "C" uint64_t sh_AcquireSRWLockShared(CPUContext&, uint64_t* a) { if (auto m = find_srw(a[0])) m->lock_shared(); return 0; }
+extern "C" uint64_t sh_ReleaseSRWLockExclusive(CPUContext&, uint64_t* a) { if (auto m = find_srw(a[0])) m->unlock(); return 0; }
+extern "C" uint64_t sh_ReleaseSRWLockShared(CPUContext&, uint64_t* a) { if (auto m = find_srw(a[0])) m->unlock_shared(); return 0; }
+extern "C" uint64_t sh_TryAcquireSRWLockExclusive(CPUContext&, uint64_t* a) { auto m = find_srw(a[0]); return m && m->try_lock() ? 1 : 0; }
 
 // events / semaphores / mutexes
 static uint64_t make_event(bool manual, bool initial) {

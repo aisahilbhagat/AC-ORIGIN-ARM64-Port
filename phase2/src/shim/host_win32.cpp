@@ -199,18 +199,40 @@ extern "C" uint64_t sh_ReadFile(CPUContext&, uint64_t* a) {
     }
     const uint32_t want = U32(a, 2);
     const uint64_t ov = a[4];
+    char* dst = guest_buf(a[1]);
+    size_t n = 0;
+    bool used_pread = false;
     if (ov != 0) {
+        // postlift186: lock-free concurrent positional read via pread64 (fallback on ESPIPE/bad fd).
         const uint64_t ov_off = (uint64_t)l32(ov + 0x10ull) | ((uint64_t)l32(ov + 0x14ull) << 32);
-        std::fseek(o->fp, (long)ov_off, SEEK_SET);
+        const int fd = fileno(o->fp);
+        if (fd >= 0) {
+            used_pread = true;
+            size_t got = 0;
+            while (got < (size_t)want) {
+                const ssize_t r = ::pread64(fd, dst + got, (size_t)want - got, (off64_t)(ov_off + got));
+                if (r > 0) { got += (size_t)r; continue; }
+                if (r == 0) break;
+                if (errno == EINTR) continue;
+                if (errno == ESPIPE && got == 0) { used_pread = false; break; }
+                break;
+            }
+            if (used_pread) n = got;
+        }
+        if (!used_pread) {
+            std::fseek(o->fp, (long)ov_off, SEEK_SET);
+            n = std::fread(dst, 1, (size_t)want, o->fp);
+        }
+    } else {
+        n = std::fread(dst, 1, (size_t)want, o->fp);
     }
-    size_t n = std::fread(guest_buf(a[1]), 1, (size_t)want, o->fp);
     if (n == 0 && want > 0) {
         static int s_rf_eof = 0;
         if (s_rf_eof++ < 8) {
             __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
                                 "ReadFile 0/eof h=%llx want=%u pos=%ld ov=%llx err=%d",
-                                (unsigned long long)a[0], want, std::ftell(o->fp),
-                                (unsigned long long)ov, std::ferror(o->fp));
+                                (unsigned long long)a[0], want, used_pread ? -1L : std::ftell(o->fp),
+                                (unsigned long long)ov, used_pread ? errno : std::ferror(o->fp));
         }
     }
     if (a[3]) s32(a[3], (uint32_t)n);
@@ -280,16 +302,29 @@ extern "C" uint64_t sh_SetFilePointerEx(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_GetFileSize(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o || !o->fp) return 0xffffffffu;
-    long cur = std::ftell(o->fp);
-    std::fseek(o->fp, 0, SEEK_END); long n = std::ftell(o->fp); std::fseek(o->fp, cur, SEEK_SET);
-    if (a[1]) s32(a[1], (uint32_t)((uint64_t)n >> 32));
+    struct stat st{};
+    uint64_t n = 0;
+    if (::fstat(fileno(o->fp), &st) == 0) {
+        n = (uint64_t)st.st_size;
+    } else {
+        long cur = std::ftell(o->fp);
+        std::fseek(o->fp, 0, SEEK_END); n = (uint64_t)std::ftell(o->fp); std::fseek(o->fp, cur, SEEK_SET);
+    }
+    if (a[1]) s32(a[1], (uint32_t)(n >> 32));
     return (uint64_t)(uint32_t)n;
 }
 extern "C" uint64_t sh_GetFileSizeEx(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o || !o->fp) return 0;
-    long cur = std::ftell(o->fp); std::fseek(o->fp, 0, SEEK_END); long n = std::ftell(o->fp);
-    std::fseek(o->fp, cur, SEEK_SET); s64(a[1], (uint64_t)n); return 1;
+    struct stat st{};
+    uint64_t n = 0;
+    if (::fstat(fileno(o->fp), &st) == 0) {
+        n = (uint64_t)st.st_size;
+    } else {
+        long cur = std::ftell(o->fp); std::fseek(o->fp, 0, SEEK_END); n = (uint64_t)std::ftell(o->fp);
+        std::fseek(o->fp, cur, SEEK_SET);
+    }
+    s64(a[1], n); return 1;
 }
 extern "C" uint64_t sh_FlushFileBuffers(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]); if (o && o->fp) std::fflush(o->fp); return 1;
