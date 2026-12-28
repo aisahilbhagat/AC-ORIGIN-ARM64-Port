@@ -15,16 +15,19 @@ SPAK_MAGIC = 0x4B415053
 STAGE_ID = {"vs": 0, "ps": 1, "cs": 2, "gs": 3, "hs": 4, "ds": 5}
 
 
-def dedup_array_stride(spv_bytes: bytes) -> tuple[bytes, bool]:
-    """Remove duplicate OpDecorate <id> ArrayStride <n> instructions (validates SPIR-V cleanly)."""
+def fix_vkd3d_quirks(spv_bytes: bytes) -> tuple[bytes, bool]:
+    """Fix two vkd3d 2.2 Vulkan 1.1 validation quirks without altering semantics:
+    1) Remove duplicate OpDecorate <id> ArrayStride <n> instructions.
+    2) Rewrite OpCompositeExtract %scalar_t %scalar 0 -> OpCopyObject %scalar_t %scalar.
+    """
     if len(spv_bytes) < 20 or len(spv_bytes) % 4 != 0:
         return spv_bytes, False
     words = list(struct.unpack(f"<{len(spv_bytes)//4}I", spv_bytes))
     if words[0] != 0x07230203:
         return spv_bytes, False
-    out = words[:5]
-    seen_stride = set()
-    changed = False
+    # Collect scalar type IDs (OpTypeBool=20, OpTypeInt=21, OpTypeFloat=22) and result types.
+    scalar_types = set()
+    val_types = {}
     i = 5
     n = len(words)
     while i < n:
@@ -32,6 +35,19 @@ def dedup_array_stride(spv_bytes: bytes) -> tuple[bytes, bool]:
         op = words[i] & 0xFFFF
         if wc == 0 or i + wc > n:
             return spv_bytes, False
+        if op in (20, 21, 22) and wc >= 2:
+            scalar_types.add(words[i + 1])
+        elif op == 61 and wc >= 4:  # OpLoad: res_type, res_id, ptr
+            val_types[words[i + 2]] = words[i + 1]
+        i += wc
+
+    out = words[:5]
+    seen_stride = set()
+    changed = False
+    i = 5
+    while i < n:
+        wc = words[i] >> 16
+        op = words[i] & 0xFFFF
         # OpDecorate = 71, Decoration ArrayStride = 6
         if op == 71 and wc == 4 and words[i + 2] == 6:
             key = (words[i + 1], words[i + 3])
@@ -40,6 +56,17 @@ def dedup_array_stride(spv_bytes: bytes) -> tuple[bytes, bool]:
                 i += wc
                 continue
             seen_stride.add(key)
+        # OpCompositeExtract = 81: res_type, res_id, composite, idx0
+        elif op == 81 and wc == 5 and words[i + 4] == 0:
+            res_t = words[i + 1]
+            src_id = words[i + 3]
+            if res_t in scalar_types and val_types.get(src_id) == res_t:
+                # OpCopyObject = 83, wc = 4
+                out.extend([(4 << 16) | 83, res_t, words[i + 2], src_id])
+                val_types[words[i + 2]] = res_t
+                changed = True
+                i += wc
+                continue
         out.extend(words[i:i + wc])
         i += wc
     if not changed:
@@ -82,7 +109,7 @@ def main():
                 return (st, "comp_fail", dxbc_hash, None, "compile_error")
         with open(out, "rb") as f:
             raw = f.read()
-        fixed, was_fixed = dedup_array_stride(raw)
+        fixed, was_fixed = fix_vkd3d_quirks(raw)
         if was_fixed:
             with open(out, "wb") as f:
                 f.write(fixed)
