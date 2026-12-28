@@ -254,7 +254,8 @@ struct ShaderStats {
 
 struct RenderCounters {
     uint64_t draws = 0, draw_indexed = 0, draw_inst = 0, draw_idx_inst = 0;
-    uint64_t real_draws = 0, real_dispatches = 0, pipe_fails = 0;
+    uint64_t real_draws = 0, real_dispatches = 0, pipe_fails = 0, unmap_uploads = 0;
+    uint64_t draws_null_rtv = 0, draws_offscreen = 0;
     uint64_t dispatches = 0, clears = 0, clear_sc = 0, clear_offscreen = 0;
     uint64_t om_set_rt = 0;
     uint64_t cmdlists_finished = 0, cmdlists_exec = 0, cmdlist_ops = 0;
@@ -2300,7 +2301,87 @@ HRESULT tramp_map(ac::CPUContext& c) {
     return E_FAIL;
 }
 
-HRESULT tramp_unmap(ac::CPUContext&) { return S_OK; }
+HRESULT tramp_unmap(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    if (!g || !g->initialized || !g->device) { c.rax = S_OK; return S_OK; }
+    const uint64_t res = c.rdx;
+    const uint32_t subres = (uint32_t)c.r8;
+    if (subres != 0u) { c.rax = S_OK; return S_OK; }
+    auto tit = g->textures.find(res);
+    if (tit == g->textures.end() || !tit->second.image || tit->second.swapchain_owned) {
+        c.rax = S_OK;
+        return S_OK;
+    }
+    auto sit = tit->second.cpu_staging.find(0u);
+    if (sit == tit->second.cpu_staging.end() || sit->second.empty()) {
+        c.rax = S_OK;
+        return S_OK;
+    }
+    TextureMeta& tm = tit->second;
+    const uint32_t w = tm.width, h = tm.height, fmt = (uint32_t)tm.dxgi_format;
+    const bool is_bcn = dxgi_is_bcn(fmt);
+    const uint32_t bcn_blk = dxgi_bcn_block_bytes(fmt);
+    const uint32_t bpp = dxgi_uncompressed_bpp(fmt);
+    if (!w || !h || (is_bcn && !g->has_tex_bc) || (!is_bcn && bpp == 0u)) {
+        c.rax = S_OK;
+        return S_OK;
+    }
+    const uint32_t row_count = is_bcn ? ((h + 3u) / 4u) : h;
+    const uint64_t row_bytes = is_bcn ? ((uint64_t)((w + 3u) / 4u) * bcn_blk) : ((uint64_t)w * bpp);
+    const uint64_t bytes = row_bytes * (uint64_t)row_count;
+    if (bytes == 0u || bytes > sit->second.size() || bytes > (256ull << 20)) {
+        c.rax = S_OK;
+        return S_OK;
+    }
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = bytes;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    VkBuffer staging = VK_NULL_HANDLE;
+    VkDeviceMemory smem = VK_NULL_HANDLE;
+    if (ok(vkCreateBuffer(g->device, &bci, nullptr, &staging), "staging(unmap)")) {
+        VkMemoryRequirements sreq{};
+        vkGetBufferMemoryRequirements(g->device, staging, &sreq);
+        VkMemoryAllocateInfo smai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        smai.allocationSize = sreq.size;
+        smai.memoryTypeIndex = mem_type(sreq.memoryTypeBits,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (smai.memoryTypeIndex != UINT32_MAX &&
+            ok(vkAllocateMemory(g->device, &smai, nullptr, &smem), "smem(unmap)") &&
+            ok(vkBindBufferMemory(g->device, staging, smem, 0), "sbind(unmap)")) {
+            void* mapped = nullptr;
+            if (ok(vkMapMemory(g->device, smem, 0, VK_WHOLE_SIZE, 0, &mapped), "smap(unmap)")) {
+                std::memcpy(mapped, sit->second.data(), (size_t)bytes);
+                vkUnmapMemory(g->device, smem);
+                one_shot([&](VkCommandBuffer cmd) {
+                    image_barrier(cmd, tm.image,
+                                  tm.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                  0, VK_ACCESS_TRANSFER_WRITE_BIT);
+                    VkBufferImageCopy region{};
+                    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    region.imageExtent = {w, h, 1};
+                    vkCmdCopyBufferToImage(cmd, staging, tm.image,
+                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                    image_barrier(cmd, tm.image,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+                });
+                tm.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                const uint64_t nu = ++g->counters.unmap_uploads;
+                if (nu <= 4u) {
+                    VKLOG("Unmap upload #%llu: %ux%u dxgi=%u %llu B [REAL:tex-unmap-upload]",
+                          (unsigned long long)nu, w, h, fmt, (unsigned long long)bytes);
+                }
+            }
+        }
+    }
+    if (staging) vkDestroyBuffer(g->device, staging, nullptr);
+    if (smem) vkFreeMemory(g->device, smem, nullptr);
+    c.rax = S_OK;
+    return S_OK;
+}
 
 HRESULT tramp_update_subresource(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
@@ -2626,7 +2707,18 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
                                           const ContextState& st, VkPipelineLayout pl) {
     uint64_t key = 1469598103934665603ull;
     auto mix = [&](uint64_t v) { key ^= v; key *= 1099511628211ull; };
-    mix(vs_hash); mix(ps_hash); mix(st.topology); mix(st.input_layout); mix(st.blend_state); mix(st.rs_state);
+    auto mix_bytes = [&](const uint8_t* p, size_t n) {
+        for (size_t i = 0; i < n; ++i) { key ^= p[i]; key *= 1099511628211ull; }
+    };
+    mix(vs_hash); mix(ps_hash); mix(st.topology); mix(st.input_layout);
+    if (st.blend_state) {
+        auto bit = g->blend_states.find(st.blend_state);
+        if (bit != g->blend_states.end()) mix_bytes(bit->second.desc_bytes + 8, 32);
+    }
+    if (st.rs_state) {
+        auto rit = g->rs_states.find(st.rs_state);
+        if (rit != g->rs_states.end()) mix_bytes(rit->second.desc_bytes, 12);
+    }
     for (int i = 0; i < 4; ++i) mix(st.vb_strides[i]);
     auto it = g->gfx_pipe_cache.find(key);
     if (it != g->gfx_pipe_cache.end()) return it->second;
@@ -2790,10 +2882,69 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
     return pipe;
 }
 
+static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uint32_t gy, uint32_t gz) {
+    if (!g || !g->initialized || !st.cs || !gx || !gy || !gz) return false;
+    if ((uint64_t)gx * gy * gz > (1ull << 20)) return false;
+    const uint64_t csh = obj(st.cs)->aux;
+    auto csit = g->shaders.find(csh);
+    if (csit == g->shaders.end() || !csit->second.is_real || !csit->second.module) return false;
+    VkDescriptorSetLayout dsl2 = get_dsl_locked(2, &csit->second.refl, VK_SHADER_STAGE_COMPUTE_BIT);
+    VkPipelineLayout pl = get_pipe_layout_locked(VK_NULL_HANDLE, VK_NULL_HANDLE, dsl2);
+    if (!pl || !g->oneshot_desc_pool) return false;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    auto pit = g->cs_pipe_cache.find(csh);
+    if (pit != g->cs_pipe_cache.end()) {
+        pipe = pit->second;
+    } else {
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.stage.module = csit->second.module;
+        ci.stage.pName = "main";
+        ci.layout = pl;
+        VkResult r = VK_ERROR_UNKNOWN;
+        {
+            std::lock_guard<std::mutex> plk(g->pipeline_mtx);
+            r = vkCreateComputePipelines(g->device, g->pipeline_cache, 1, &ci, nullptr, &pipe);
+        }
+        if (r != VK_SUCCESS || !pipe) {
+            g->counters.pipe_fails++;
+            VKWARN("vkCreateComputePipelines failed (%d) cs=%016llx", (int)r, (unsigned long long)csh);
+            return false;
+        }
+        g->cs_pipe_cache[csh] = pipe;
+        g->pipelines_created++;
+        if (++g->pipelines_since_flush >= 16u) flush_pipeline_cache_locked("16-pipes-cs");
+    }
+    const bool diag = (g->counters.real_dispatches < 4u);
+    vkResetDescriptorPool(g->device, g->oneshot_desc_pool, 0);
+    VkDescriptorSet ds = alloc_and_write_set_locked(g->oneshot_desc_pool, dsl2, 2, csit->second.refl, st, diag, "CS");
+    if (!ds) return false;
+    one_shot([&](VkCommandBuffer cmd) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, nullptr);
+        vkCmdDispatch(cmd, gx, gy, gz);
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
+                           VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    });
+    const uint64_t nd = ++g->counters.real_dispatches;
+    if (diag) {
+        VKLOG("REAL DISPATCH #%llu: cs=%016llx (%u,%u,%u) [REAL:compute]",
+              (unsigned long long)nd, (unsigned long long)csh, gx, gy, gz);
+    }
+    return true;
+}
+
 static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, uint32_t u0, uint32_t u1, uint32_t u2, uint32_t u3, uint64_t obj0) {
-    if (!g || !g->initialized || !st.bound_rtvs[0] || !st.vs || !st.ps) return false;
+    if (!g || !g->initialized || !st.vs || !st.ps) return false;
+    if (!st.bound_rtvs[0]) { g->counters.draws_null_rtv++; return false; }
     auto rit = g->rtvs.find(st.bound_rtvs[0]);
-    if (rit == g->rtvs.end() || !rit->second.is_swapchain) return false;
+    if (rit == g->rtvs.end() || !rit->second.is_swapchain) { g->counters.draws_offscreen++; return false; }
     const uint64_t vsh = obj(st.vs)->aux;
     const uint64_t psh = obj(st.ps)->aux;
     auto vsit = g->shaders.find(vsh);
@@ -3054,6 +3205,7 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
         case kCmdDispatch:
             g->counters.dispatches++;
             log_draw_diag("Dispatch", st, op.u0, op.u1, op.u2);
+            try_execute_dispatch_locked(st, op.u0, op.u1, op.u2);
             break;
         default: break;
     }
@@ -3311,12 +3463,15 @@ HRESULT tramp_present(ac::CPUContext& c) {
                 flush_pipeline_cache_locked("present-60");
             }
             const auto& rc = g->counters;
-            VKLOG("render-stats @frame=%llu: clears=%llu(sc=%llu,off=%llu) draws=%llu real=%llu idx=%llu inst=%llu idxInst=%llu pfail=%llu disp=%llu cmdFin=%llu cmdExec=%llu ops=%llu bcnHw=%llu bcnSkip=%llu",
+            VKLOG("render-stats @frame=%llu: clears=%llu(sc=%llu,off=%llu) draws=%llu(real=%llu,null=%llu,off=%llu) idx=%llu inst=%llu idxInst=%llu pfail=%llu disp=%llu(real=%llu) unmapUp=%llu cmdFin=%llu cmdExec=%llu ops=%llu bcnHw=%llu bcnSkip=%llu",
                   (unsigned long long)frame,
                   (unsigned long long)rc.clears, (unsigned long long)rc.clear_sc, (unsigned long long)rc.clear_offscreen,
-                  (unsigned long long)rc.draws, (unsigned long long)rc.real_draws, (unsigned long long)rc.draw_indexed,
+                  (unsigned long long)rc.draws, (unsigned long long)rc.real_draws,
+                  (unsigned long long)rc.draws_null_rtv, (unsigned long long)rc.draws_offscreen,
+                  (unsigned long long)rc.draw_indexed,
                   (unsigned long long)rc.draw_inst, (unsigned long long)rc.draw_idx_inst, (unsigned long long)rc.pipe_fails,
-                  (unsigned long long)rc.dispatches, (unsigned long long)rc.cmdlists_finished,
+                  (unsigned long long)rc.dispatches, (unsigned long long)rc.real_dispatches,
+                  (unsigned long long)rc.unmap_uploads, (unsigned long long)rc.cmdlists_finished,
                   (unsigned long long)rc.cmdlists_exec, (unsigned long long)rc.cmdlist_ops,
                   (unsigned long long)rc.bcn_hw_uploads, (unsigned long long)rc.bcn_fallback_skips);
         }
