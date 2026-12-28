@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1073,12 +1074,29 @@ bool create_swapchain() {
         return false;
     if (!pick_surface_format(g->sc_format)) return false;
 
+    const int32_t nw = g->window ? ANativeWindow_getWidth(g->window) : 0;
+    const int32_t nh = g->window ? ANativeWindow_getHeight(g->window) : 0;
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == UINT32_MAX) {
-        ext.width = g->cfg->render_width;
-        ext.height = g->cfg->render_height;
+        ext.width = std::max(caps.minImageExtent.width,
+                             std::min(caps.maxImageExtent.width, (nw > 0 ? (uint32_t)nw : g->cfg->render_width)));
+        ext.height = std::max(caps.minImageExtent.height,
+                              std::min(caps.maxImageExtent.height, (nh > 0 ? (uint32_t)nh : g->cfg->render_height)));
     }
     g->extent = ext;
+
+    const VkSurfaceTransformFlagBitsKHR pre_transform =
+        (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : caps.currentTransform;
+
+    VKLOG("swapchain-caps: ANativeWindow=%dx%d curExt=%ux%u minExt=%ux%u maxExt=%ux%u curTrans=0x%x suppTrans=0x%x -> chosenExt=%ux%u preTrans=0x%x",
+          nw, nh,
+          caps.currentExtent.width, caps.currentExtent.height,
+          caps.minImageExtent.width, caps.minImageExtent.height,
+          caps.maxImageExtent.width, caps.maxImageExtent.height,
+          (unsigned)caps.currentTransform, (unsigned)caps.supportedTransforms,
+          ext.width, ext.height, (unsigned)pre_transform);
 
     VkSwapchainCreateInfoKHR ci{};
     ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -1090,7 +1108,7 @@ bool create_swapchain() {
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = caps.currentTransform;
+    ci.preTransform = pre_transform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     ci.clipped = VK_TRUE;
@@ -1650,6 +1668,12 @@ void end_frame_locked() {
     pi.pSwapchains = &g->swapchain;
     pi.pImageIndices = &g->image_index;
     VkResult pr = vkQueuePresentKHR(g->queue, &pi);
+    static uint32_t s_present_rc_logs = 0;
+    if (s_present_rc_logs == 0 || (pr != VK_SUCCESS && s_present_rc_logs < 8)) {
+        VKLOG("vkQueuePresentKHR rc=%d (0=SUCCESS, 1000001003=SUBOPTIMAL, -1000001004=OUT_OF_DATE) ext=%ux%u",
+              (int)pr, g->extent.width, g->extent.height);
+        s_present_rc_logs++;
+    }
     if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR)
         VKWARN("present returned %d", (int)pr);
 
@@ -3387,10 +3411,27 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 2, sets, 0, nullptr);
 
     // D3D11 -> Vulkan 1.1 Y-flip via negative viewport height.
-    float vw = (st.num_viewports && st.viewports[0].w > 0.0f) ? st.viewports[0].w : (float)target_w;
-    float vh = (st.num_viewports && st.viewports[0].h > 0.0f) ? st.viewports[0].h : (float)target_h;
-    float vx = st.num_viewports ? st.viewports[0].x : 0.0f;
-    float vy = st.num_viewports ? st.viewports[0].y : 0.0f;
+    const float raw_vx = st.num_viewports ? st.viewports[0].x : 0.0f;
+    const float raw_vy = st.num_viewports ? st.viewports[0].y : 0.0f;
+    const float raw_vw = (st.num_viewports && st.viewports[0].w > 0.0f) ? st.viewports[0].w : (float)target_w;
+    const float raw_vh = (st.num_viewports && st.viewports[0].h > 0.0f) ? st.viewports[0].h : (float)target_h;
+    float vx = raw_vx, vy = raw_vy, vw = raw_vw, vh = raw_vh;
+    // Aspect-preserving centered fit on swapchain so guest 16:9 composite (e.g. 1920x1080)
+    // is centered cleanly with pillarbox/letterbox instead of flush-left/clipped/stretched.
+    if (is_sc && target_w > 0 && target_h > 0 && raw_vx == 0.0f && raw_vy == 0.0f && raw_vh > 0.0f) {
+        const float src_aspect = raw_vw / raw_vh;
+        const float dst_aspect = (float)target_w / (float)target_h;
+        if (std::fabs(src_aspect - dst_aspect) > 0.02f) {
+            float fit_w = (float)target_w;
+            float fit_h = (float)target_h;
+            if (dst_aspect > src_aspect) fit_w = std::floor(fit_h * src_aspect + 0.5f);
+            else fit_h = std::floor(fit_w / src_aspect + 0.5f);
+            vx = std::floor(((float)target_w - fit_w) * 0.5f + 0.5f);
+            vy = std::floor(((float)target_h - fit_h) * 0.5f + 0.5f);
+            vw = fit_w;
+            vh = fit_h;
+        }
+    }
     VkViewport v{};
     v.x = vx;
     v.y = vy + vh;
@@ -3429,9 +3470,11 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
     else g->counters.offscreen_draws_real++;
     if (diag) {
         if (is_sc) {
-            VKLOG("REAL DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) vp=(%.0f,%.0f %.0fx%.0f) -> sc=%ux%u [REAL]",
+            VKLOG("REAL DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) raw_vp=(%.0f,%.0f %.0fx%.0f) fit_vp=(%.0f,%.0f %.0fx%.0f) vk_vp=(%.0f,%.0f %.0fx%.0f) sc_rect=(0,0 %ux%u) -> sc=%ux%u [REAL]",
                   (unsigned long long)g->counters.real_draws, (unsigned long long)vsh, (unsigned long long)psh,
-                  u0, u1, u2, vx, vy, vw, vh, g->extent.width, g->extent.height);
+                  u0, u1, u2, raw_vx, raw_vy, raw_vw, raw_vh, vx, vy, vw, vh,
+                  v.x, v.y, v.width, v.height, sc.extent.width, sc.extent.height,
+                  g->extent.width, g->extent.height);
         } else {
             VKLOG("OFFSCREEN DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) vp=(%.0f,%.0f %.0fx%.0f) -> %ux%u nrt=%u vk=%d [REAL:offscreen]",
                   (unsigned long long)g->counters.offscreen_draws_real, (unsigned long long)vsh, (unsigned long long)psh,
@@ -4367,6 +4410,11 @@ bool vk_backend_set_window(ANativeWindow* window) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     if (!g) return false;
     g->window = window;
+    if (window) {
+        VKLOG("vk_backend_set_window: ANativeWindow=%dx%d (cur_sc=%ux%u)",
+              ANativeWindow_getWidth(window), ANativeWindow_getHeight(window),
+              g->extent.width, g->extent.height);
+    }
     return true;
 }
 
