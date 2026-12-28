@@ -19326,6 +19326,28 @@ static void override_01595A1E(CPUContext& c) {
     epilogue_01594F50(c, entry_rsp);
 }
 
+// postlift163: PE 0x01595129..0x01595168 (quarantined switch case 2 of sub_01594F50).
+static void override_01595129(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t rbx = l64(c.rbx + 8ull);
+    const uint64_t rsi = c.rsi;
+    const uint64_t rbp = c.rbp;
+    const uint64_t sentinel = kImageBase + 0x047B05A0ull;
+    s64(rbp - 0x18ull, rbx);
+    if (rbx != sentinel && rbx != 0x047B05A0ull) {
+        __atomic_fetch_add(reinterpret_cast<uint64_t*>(xlate(rbx + 8ull)), 0x100000000ull, __ATOMIC_SEQ_CST);
+    }
+    c.rbx = rbx;
+    c.rdi = sentinel;
+    c.rcx = rsi + 0xacull;
+    c.rdx = rbp - 0x18ull;
+    c.r8 = 0ull;
+    push64(c, 0x01595160ull); ac_dispatch(c, 0x019423F0ull);
+    c.rcx = rbx;
+    push64(c, 0x01595168ull); ac_dispatch(c, 0x0081F430ull);
+    epilogue_01594F50(c, entry_rsp);
+}
+
 // postlift148: mid-chunk switch cases 0, 1, 10 of sub_01594F50 (table 0x01595F64).
 static void override_01594FB7(CPUContext& c) {
     const uint64_t entry_rsp = c.rsp;
@@ -22116,6 +22138,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0091A620u, &override_0091A620},
     {0x01594FB7u, &override_01594FB7},
     {0x01594FE0u, &override_01594FE0},
+    {0x01595129u, &override_01595129},
     {0x0159516Au, &override_0159516A},
     {0x01595746u, &override_01595746},
     {0x0159591Du, &override_0159591D},
@@ -25022,6 +25045,7 @@ void sub_00B4DFEB(CPUContext& c) { ac::override_00B4DFEB(c); }
 void sub_00B4E019(CPUContext& c) { ac::override_00B4E019(c); }
 void sub_00B4E07D(CPUContext& c) { ac::override_00B4E07D(c); }
 void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
+void sub_01595129(CPUContext& c) { ac::override_01595129(c); }
 void sub_025E8326(CPUContext& c) { ac::override_025E8326(c); }
 void sub_02F9FC40(CPUContext& c) { ac::override_02F9FC40(c); }
 void sub_02F9FD10(CPUContext& c) { ac::override_02F9FD10(c); }
