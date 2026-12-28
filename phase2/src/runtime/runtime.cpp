@@ -19971,6 +19971,157 @@ static void override_01372010(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift178: diagnostic probes for 0x01331460 / 0x01371B00 / 0x00872C60 (f1da=0 blocker).
+static void override_00872C60(CPUContext& c) {
+    const uint64_t saved_rbx = c.rbx;
+    const uint64_t saved_rsi = c.rsi;
+    const uint64_t saved_rdi = c.rdi;
+    const uint64_t mgr = l64(0x047B0540ull);
+    const uint64_t lock_ptr = mgr + 0xC8ull;
+    if (lock_ptr != 0ull) {
+        ac_rdtsc(c); const uint64_t t0 = (c.rdx << 32) | (uint32_t)c.eax;
+        c.rcx = lock_ptr;
+        push64(c, 0x00872CA2ull); ac_dispatch(c, 0x005D45B0ull);
+        ac_rdtsc(c); const uint64_t t1 = (c.rdx << 32) | (uint32_t)c.eax;
+        c.rcx = 0x03BEF1A8ull; c.rdx = t0; c.r8 = t1;
+        push64(c, 0x00872CBDull); ac_dispatch(c, 0x00D59590ull);
+    }
+    const uint32_t cnt = l32(mgr + 0xF8ull) >> 17;
+    const uint64_t arr = l64(mgr + 0xF0ull);
+    uint8_t ret = 1u;
+    int fail_idx = -1;
+    uint64_t fail_obj = 0ull, fail_fn = 0ull;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const uint64_t obj = l64(arr + (uint64_t)i * 0x10ull);
+        const uint64_t fn = l64(l64(obj) + 0x18ull);
+        c.rcx = obj;
+        push64(c, 0x00872CE9ull); ac_dispatch(c, fn);
+        if ((c.rax & 0xFFull) == 0ull) {
+            ret = 0u;
+            fail_idx = (int)i;
+            fail_obj = obj;
+            fail_fn = fn;
+            break;
+        }
+    }
+    if (lock_ptr != 0ull) {
+        c.rcx = lock_ptr;
+        push64(c, 0x00872D06ull); ac_dispatch(c, 0x005D7E80ull);
+    }
+    static std::atomic<uint32_t> s_logs{0};
+    static std::atomic<uint64_t> s_prev{0xFFFFFFFFFFFFFFFFull};
+    const uint64_t sig = ((uint64_t)ret << 48) ^ ((uint64_t)cnt << 32) ^ fail_fn ^ (uint64_t)(fail_idx & 0xFF);
+    if (s_prev.exchange(sig) != sig && s_logs.fetch_add(1u) < 12u) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "g872c60: cnt=%u ret=%u fail_idx=%d fail_obj=%llx fail_fn=%llx",
+                            (unsigned)cnt, (unsigned)ret, fail_idx,
+                            (unsigned long long)fail_obj, (unsigned long long)fail_fn);
+    }
+    c.rax = ret;
+    c.rbx = saved_rbx;
+    c.rsi = saved_rsi;
+    c.rdi = saved_rdi;
+    c.rsp += 8ull;
+}
+
+static void override_01371B00(CPUContext& c) {
+    const uint64_t saved_rbx = c.rbx;
+    const uint64_t saved_rdi = c.rdi;
+    const uint64_t w = c.rcx;
+    const uint64_t e8 = l64(w + 0xE8ull);
+    const int64_t m = (int64_t)(l64(e8 + 8ull) << 32) >> 63;
+    const uint64_t rbx = (uint64_t)m & l64(e8);
+    const uint64_t w13e0 = l64(w + 0x13E0ull);
+    c.rcx = w13e0;
+    push64(c, 0x01371B2Full); ac_dispatch(c, 0x01473CB0ull);
+    const uint8_t c1 = (uint8_t)c.rax;
+    uint8_t c2 = 0u, c5 = 0u;
+    uint32_t f48 = rbx ? l32(rbx + 0x48ull) : 0xDEADu;
+    uint8_t f4c = rbx ? l8(rbx + 0x4Cull) : 0xFFu;
+    if (c1 != 0u) {
+        c.rcx = w13e0;
+        push64(c, 0x01371B3Full); ac_dispatch(c, 0x01474070ull);
+        c2 = (uint8_t)c.rax;
+        if (c2 != 0u && f48 == 0u && f4c == 0u) {
+            push64(c, 0x01371B54ull); ac_dispatch(c, 0x00872C60ull);
+            c5 = (uint8_t)c.rax;
+        }
+    }
+    const uint8_t ret = (c1 && c2 && f48 == 0u && f4c == 0u && c5) ? 1u : 0u;
+    static std::atomic<uint32_t> s_cnt{0};
+    static std::atomic<uint32_t> s_logs{0};
+    static std::atomic<uint32_t> s_prev{0xFFFFFFFFu};
+    const uint32_t n = s_cnt.fetch_add(1u);
+    const uint32_t sig = ((uint32_t)c1 << 24) | ((uint32_t)c2 << 16) | ((uint32_t)(f48 != 0u) << 12) |
+                         ((uint32_t)(f4c != 0u) << 8) | ((uint32_t)c5 << 4) | ret;
+    if ((n < 3u || s_prev.exchange(sig) != sig || (n % 500u) == 0u) && s_logs.fetch_add(1u) < 16u) {
+        uint64_t g90 = 0ull, f25c = 0ull, p268 = 0ull, bc_cnt = 0ull, f16 = 0ull;
+        int zidx = -1;
+        if (w13e0) {
+            const uint64_t g = l64(0x04BAC978ull);
+            g90 = g ? l32(g + 0x90ull) : 0ull;
+            f25c = l32(w13e0 + 0x25Cull);
+            p268 = l64(w13e0 + 0x268ull);
+            if (p268) {
+                const uint64_t p18 = l64(p268 + 0x18ull);
+                f16 = p18 ? l8(p18 + 0x16ull) : 0xFFull;
+                bc_cnt = l32(w13e0 + 0xC4ull) >> 17;
+                const uint64_t bc = l64(w13e0 + 0xBCull);
+                for (uint32_t i = 0; i < (uint32_t)bc_cnt; ++i) {
+                    if (l8(bc + (uint64_t)i * 0x80ull + 0x78ull) == 0u) { zidx = (int)i; break; }
+                }
+            }
+        }
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "b171b00 #%u: w=%llx rbx=%llx c1=%u c2=%u f48=%u f4c=%u c5=%u ret=%u | g90=%llx f25c=%llx p268=%llx f16=%llx bc=%llu z=%d",
+                            n, (unsigned long long)w, (unsigned long long)rbx,
+                            (unsigned)c1, (unsigned)c2, (unsigned)f48, (unsigned)f4c, (unsigned)c5, (unsigned)ret,
+                            (unsigned long long)g90, (unsigned long long)f25c, (unsigned long long)p268,
+                            (unsigned long long)f16, (unsigned long long)bc_cnt, zidx);
+    }
+    c.rax = ret;
+    c.rbx = saved_rbx;
+    c.rdi = saved_rdi;
+    c.rsp += 8ull;
+}
+
+static void override_01331460(CPUContext& c) {
+    const uint64_t saved_rbx = c.rbx;
+    const uint64_t rbx = c.rcx;
+    const uint64_t g = l64(0x04B9C670ull);
+    const uint64_t rdx = g ? l64(g + 0x28ull) : 0ull;
+    uint64_t w = 0ull;
+    if (rdx && !is_empty_mip_sentinel(rdx)) {
+        const int64_t m = (int64_t)(l64(rdx + 8ull) << 32) >> 63;
+        w = (uint64_t)m & l64(rdx);
+    }
+    static std::atomic<uint32_t> s_cnt{0};
+    static std::atomic<uint32_t> s_logs{0};
+    const uint32_t n = s_cnt.fetch_add(1u);
+    uint8_t ok = 0u;
+    if (w != 0ull) {
+        c.rcx = w;
+        push64(c, 0x01331489ull); ac_dispatch(c, 0x01371B00ull);
+        ok = (uint8_t)c.rax;
+        if (ok != 0u) {
+            c.rdx = l32(0x04B9DF78ull);
+            c.r8 = 0ull;
+            c.rcx = l64(rbx + 0x18ull);
+            push64(c, 0x0133149Full); ac_dispatch(c, 0x0086C0F0ull);
+            s8(l64(0x04B9C670ull) + 0x1DAull, 1u);
+        }
+    }
+    if ((n < 3u || ok != 0u || (n % 500u) == 0u) && s_logs.fetch_add(1u) < 10u) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "b1331460 #%u: g=%llx rdx=%llx w=%llx ok=%u",
+                            n, (unsigned long long)g, (unsigned long long)rdx,
+                            (unsigned long long)w, (unsigned)ok);
+    }
+    c.rax = 0ull;
+    c.rbx = saved_rbx;
+    c.rsp += 8ull;
+}
+
 // postlift103: 68 strictly proven pure-epilogue overrides from quarantine.json (verified vs E:\ACOrigins.exe + UNW_FLAG_CHAININFO).
 static void override_006B167D(CPUContext& c) { c.rbx = l64(c.rsp + 0x48ull); c.rsi = l64(c.rsp + 0x50ull); c.rsp += 0x30ull; c.rdi = pop64(c); c.rsp += 8ull; }
 static void override_006C6E2C(CPUContext& c) { c.rsp += 0x20ull; c.r15 = pop64(c); c.r14 = pop64(c); c.rdi = pop64(c); c.rsp += 8ull; }
@@ -22564,6 +22715,9 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0086C440u, &override_0086C440},
     {0x02BF1E00u, &override_02BF1E00},
     {0x01372010u, &override_01372010},
+    {0x00872C60u, &override_00872C60},
+    {0x01371B00u, &override_01371B00},
+    {0x01331460u, &override_01331460},
     {0x006B167Du, &override_006B167D},
     {0x006C6E2Cu, &override_006C6E2C},
     {0x006C8637u, &override_006C8637},
@@ -25261,6 +25415,9 @@ void sub_02BF1EA0(CPUContext& c) { ac::override_02BF1EA0(c); }
 void sub_0086C440(CPUContext& c) { ac::override_0086C440(c); }
 void sub_02BF1E00(CPUContext& c) { ac::override_02BF1E00(c); }
 void sub_01372010(CPUContext& c) { ac::override_01372010(c); }
+void sub_00872C60(CPUContext& c) { ac::override_00872C60(c); }
+void sub_01371B00(CPUContext& c) { ac::override_01371B00(c); }
+void sub_01331460(CPUContext& c) { ac::override_01331460(c); }
 void sub_00DB0542(CPUContext& c) { ac::override_00DB0542(c); }
 void sub_00DB0570(CPUContext& c) { ac::override_00DB0570(c); }
 void sub_00DB05A9(CPUContext& c) { ac::override_00DB05A9(c); }
