@@ -54,7 +54,7 @@ extern "C" {
     int BinkNextFrame(uint64_t handle);
     int BinkWait(uint64_t handle);
     int BinkCopyToBuffer(uint64_t handle, void* buffer, uint32_t pitch, uint32_t height, uint32_t format, uint32_t flags);
-    void BinkSetVolume(uint64_t handle, int volume);
+    void BinkSetVolume(uint64_t handle, uint32_t trackid, int volume);
     void BinkSetSpeakerVolumes(uint64_t handle, int num_speakers, const int* volumes);
     void BinkPause(uint64_t handle, int pause);
     void BinkGoto(uint64_t handle, uint32_t frame, int pause);
@@ -1088,7 +1088,8 @@ extern "C" uint64_t sh_BinkGoto(CPUContext&, uint64_t* a) {
     return 0;
 }
 extern "C" uint64_t sh_BinkSetVolume(CPUContext&, uint64_t* a) {
-    BinkSetVolume(a[0], (int)a[1]);
+    // postlift198: Bink 2 Win64 ABI is BinkSetVolume(HBINK bnk, U32 trackid, S32 volume).
+    BinkSetVolume(a[0], U32(a, 1), (int)a[2]);
     return 0;
 }
 extern "C" uint64_t sh_BinkSetSpeakerVolumes(CPUContext&, uint64_t* a) {

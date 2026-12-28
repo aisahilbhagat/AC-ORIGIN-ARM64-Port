@@ -790,9 +790,9 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
             bink->eof = true;
             generate_blank_frame(bink.get());
         } else {
-            // postlift197: Open a dedicated dup(fd) extractor for the first audio track (if any).
-            if (audio_tracks > 0 && bink->media_fd >= 0) {
-                int afd = dup(bink->media_fd);
+            // postlift198: Open a fresh O_RDONLY fd (not dup) so video/audio extractors never share seek offsets.
+            if (audio_tracks > 0 && !path.empty()) {
+                int afd = open(path.c_str(), O_RDONLY);
                 if (afd >= 0) {
                     AMediaExtractor* aex = AMediaExtractor_new();
                     if (aex && AMediaExtractor_setDataSourceFd(aex, afd, 0, file_sz) == AMEDIA_OK) {
@@ -1060,11 +1060,22 @@ AC_EXPORT int BinkCopyToBuffer(uint64_t handle, void* buffer, uint32_t pitch, ui
     return 1;
 }
 
-AC_EXPORT void BinkSetVolume(uint64_t handle, int volume) {
+AC_EXPORT void BinkSetVolume(uint64_t handle, uint32_t trackid, int volume) {
     std::lock_guard<std::mutex> lk(g_bink_mutex);
     BinkHandle* bink = lookup_bink_locked(handle);
     if (!bink) return;
-    bink->volume = volume / 10000.0f; // Bink uses 0-10000
+    static uint32_t s_vol_logs = 0;
+    // Bink 2 uses 0..32768 = 0.0..1.0 (0 dB); >32768 is boost, clamped safely to 1.0.
+    const float v = std::clamp((float)volume / 32768.0f, 0.0f, 1.0f);
+    if (s_vol_logs < 6u) {
+        ++s_vol_logs;
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "BinkSetVolume: track=%u raw=%d -> %.4f (%s)",
+                            trackid, volume, v, bink->clip_name.c_str());
+#endif
+    }
+    bink->volume.store(v, std::memory_order_relaxed);
 }
 
 AC_EXPORT void BinkSetSpeakerVolumes(uint64_t handle, int num_speakers, const int* volumes) {
