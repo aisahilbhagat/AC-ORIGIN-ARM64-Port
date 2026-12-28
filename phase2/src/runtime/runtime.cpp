@@ -20217,6 +20217,118 @@ static void override_0209DAC0(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift156: PE 0x00B3EC80..0x00B3F06C (3D float->u8 normalizer + mip generator).
+// Works around emitter.py bug emitting 16-byte ldr q3 for scalar `mulss xmm0, dword [rdx+rax]`,
+// which faults at page boundaries (far=0x7999e40000, x11=0x7999e3fff4).
+static void override_00B3EC80(CPUContext& c) {
+    const uint64_t orig_rsp = c.rsp;
+    const uint64_t saved_rbx = c.rbx, saved_rbp = c.rbp, saved_rsi = c.rsi;
+    const uint64_t saved_rdi = c.rdi, saved_r12 = c.r12, saved_r13 = c.r13;
+    const uint64_t saved_r14 = c.r14, saved_r15 = c.r15;
+    const uint64_t src_vec = c.rcx;
+    const uint32_t dim = (uint32_t)c.rdx;
+    const uint32_t mips = (uint32_t)c.r8;
+    const uint64_t dst_vec = c.r9;
+
+    const uint64_t src_ptr = l64(src_vec);
+    const uint32_t cnt = l32(src_vec + 8ull);
+    float mn = 3.4028234663852886e+38f;
+    float mx = -3.4028234663852886e+38f;
+    float sum = 0.0f;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const uint32_t bits = l32(src_ptr + (uint64_t)i * 4ull);
+        float v = 0.0f; std::memcpy(&v, &bits, 4);
+        sum += v;
+        if (mn > v) mn = v;
+        if (mx < v) mx = v;
+    }
+    constexpr float kEps = 9.999999747378752e-06f;
+    float range = mx - mn;
+    if (!(range > kEps)) range = kEps;
+    const float scale = 1.0f / range;
+    const float bias = -(scale * mn);
+    const float mean = (cnt != 0u) ? (sum / (float)cnt) : 0.0f;
+    const float shift = (0.5f - (mean * scale + bias)) + bias;
+
+    uint32_t total = 0u;
+    for (uint32_t m = 0; m < mips; ++m) {
+        const uint32_t d = dim >> m;
+        total += d * d * d;
+    }
+    if ((l32(dst_vec + 0xCull) & 0x1FFFFFFFu) < total) {
+        c.rsp = orig_rsp - 0x48ull;
+        s32(c.rsp + 0x20ull, 0u);
+        s8(c.rsp + 0x28ull, 0u);
+        s64(c.rsp + 0x30ull, l64(kImageBase + 0x047F3B80ull));
+        s64(c.rsp + 0x38ull, 0ull);
+        c.rcx = dst_vec;
+        c.rdx = total;
+        c.r8 = 1ull;
+        c.r9 = 1ull;
+        push64(c, 0x00B3EE0Cull); ac_dispatch(c, 0x0080E060ull);
+        c.rsp = orig_rsp;
+    }
+
+    const uint64_t dst_ptr = l64(dst_vec);
+    s32(dst_vec + 8ull, total);
+    uint64_t cur = dst_ptr;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const uint32_t bits = l32(src_ptr + (uint64_t)i * 4ull);
+        float v = 0.0f; std::memcpy(&v, &bits, 4);
+        float t = v * scale + shift;
+        if (!(t > 0.0f)) t = 0.0f;
+        if (!(t < 1.0f)) t = 1.0f;
+        s8(cur++, (uint8_t)(int64_t)(t * 255.0f));
+    }
+
+    const uint32_t last_mip = (mips > 0u) ? (mips - 1u) : 0u;
+    uint64_t prev = dst_ptr;
+    for (uint32_t m = 1u; m < last_mip; ++m) {
+        const uint32_t d = dim >> m;
+        const uint64_t mip_start = cur;
+        const uint32_t pd = d * 2u;
+        const uint32_t pslice = pd * pd;
+        for (uint32_t z = 0; z < d; ++z) {
+            for (uint32_t y = 0; y < d; ++y) {
+                for (uint32_t x = 0; x < d; ++x) {
+                    const uint32_t base = (z * 2u) * pslice + (y * 2u) * pd + (x * 2u);
+                    uint32_t acc = 0u;
+                    for (uint32_t dz = 0; dz < 2u; ++dz) {
+                        for (uint32_t dy = 0; dy < 2u; ++dy) {
+                            const uint32_t idx = base + dz * pslice + dy * pd;
+                            acc += (uint32_t)l8(prev + idx) + (uint32_t)l8(prev + idx + 1u);
+                        }
+                    }
+                    acc >>= 3;
+                    s8(cur++, (uint8_t)(acc >= 255u ? 255u : acc));
+                }
+            }
+        }
+        prev = mip_start;
+    }
+    const uint32_t dlast = dim >> last_mip;
+    const uint32_t nlast = dlast * dlast * dlast;
+    if (nlast != 0u) {
+        std::memset(reinterpret_cast<void*>(xlate(cur)), 0x80, nlast);
+    }
+
+    c.rbx = saved_rbx; c.rbp = saved_rbp; c.rsi = saved_rsi;
+    c.rdi = saved_rdi; c.r12 = saved_r12; c.r13 = saved_r13;
+    c.r14 = saved_r14; c.r15 = saved_r15;
+    c.rsp = orig_rsp + 8ull;
+}
+
+// postlift156: PE 0x01E97CAD..0x01E97CBE (quarantined pure epilogue; jump table at 0x01E97CC0).
+static void override_01E97CAD(CPUContext& c) {
+    const uint64_t r11 = c.rsp + 0x70ull;
+    c.r11 = r11;
+    c.rbx = l64(r11 + 0x10ull);
+    c.rsi = l64(r11 + 0x18ull);
+    c.rsp = r11;
+    c.rdi = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift155: remaining switch cases of sub_00857AC0 (0x14/0x15/0x1A/0x1B).
 static void epilogue_00857AC0(CPUContext& c, uint64_t entry_rsp);
 static void override_00857C85(CPUContext& c) {
@@ -21939,6 +22051,8 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00857E6Du, &override_00857E6D},
     {0x008580C2u, &override_008580C2},
     {0x00A49F00u, &override_00A49F00},
+    {0x00B3EC80u, &override_00B3EC80},
+    {0x01E97CADu, &override_01E97CAD},
     {0x020E63A0u, &override_020E63A0},
     {0x020E7540u, &override_020E7540},
     {0x02C85F80u, &override_02C85F80},
@@ -24653,3 +24767,5 @@ void sub_00857C85(CPUContext& c) { ac::override_00857C85(c); }
 void sub_00857CEE(CPUContext& c) { ac::override_00857CEE(c); }
 void sub_00857E46(CPUContext& c) { ac::override_00857E46(c); }
 void sub_00857E6D(CPUContext& c) { ac::override_00857E6D(c); }
+void sub_00B3EC80(CPUContext& c) { ac::override_00B3EC80(c); }
+void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
