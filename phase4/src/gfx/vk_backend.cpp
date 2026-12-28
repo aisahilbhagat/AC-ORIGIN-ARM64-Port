@@ -352,6 +352,9 @@ struct VkState {
     uint32_t device_lost_logs = 0;
     bool trace_frame = false;
     uint32_t trace_lines = 0;
+    struct IndRec { uint64_t buf; uint32_t off; uint64_t vs, ps; uint64_t ib_sz, vb0_sz; uint32_t vb0_str, idx_fmt; };
+    std::vector<IndRec> f675_ind;
+    bool cap_f675 = false;
     const char* last_submit_tag = "none";
     uint64_t last_cs_hash = 0;
     uint32_t last_cs_gx = 0, last_cs_gy = 0, last_cs_gz = 0;
@@ -3888,6 +3891,15 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
         else {
             auto abit = g->buffers.find(obj0);
             if (abit == g->buffers.end() || !abit->second.buffer || (uint64_t)u0 + 20ull > abit->second.size) return false;
+            if (g->cap_f675 && g->f675_ind.size() < 40u) {
+                uint64_t vb0sz = 0;
+                if (st.vertex_bufs[0]) {
+                    auto vbit = g->buffers.find(st.vertex_bufs[0]);
+                    if (vbit != g->buffers.end()) vb0sz = vbit->second.size;
+                }
+                g->f675_ind.push_back({obj0, u0, vsh, psh, ibit->second.size, vb0sz, st.vb_strides[0], st.index_fmt});
+            }
+            // [DIAG: postlift208] keep DrawIdxInd live and dump exact GPU-written arg structs @f675
             vkCmdDrawIndexedIndirect(cmd, abit->second.buffer, u0, 1, 0);
             static uint32_t s_diind = 0;
             if (s_diind++ < 4u) {
@@ -4608,6 +4620,25 @@ HRESULT tramp_present(ac::CPUContext& c) {
                       (unsigned long long)g->counters.offscreen_draws_real,
                       (unsigned long long)g->counters.draw_idx_inst,
                       (unsigned long long)g->counters.draw_inst);
+            }
+        }
+        if (frame == 675) { g->f675_ind.clear(); g->cap_f675 = true; }
+        else if (frame == 676 && g->cap_f675) {
+            g->cap_f675 = false;
+            if (g->device && !g->device_lost) vkDeviceWaitIdle(g->device);
+            VKLOG("F675-IND count=%zu", g->f675_ind.size());
+            for (size_t i = 0; i < g->f675_ind.size(); ++i) {
+                const auto& r = g->f675_ind[i];
+                uint32_t a[5]{};
+                auto abit = g->buffers.find(r.buf);
+                if (abit != g->buffers.end() && abit->second.mapped && (uint64_t)r.off + 20ull <= abit->second.size) {
+                    std::memcpy(a, static_cast<const uint8_t*>(abit->second.mapped) + r.off, 20);
+                }
+                VKLOG("  IND[%zu] off=%u arg=(idx=%u inst=%u fi=%u bv=%d fs=%u) ib=%llu(f=%u) vb0=%llu(str=%u) vs=%016llx ps=%016llx",
+                      i, r.off, a[0], a[1], a[2], (int32_t)a[3], a[4],
+                      (unsigned long long)r.ib_sz, r.idx_fmt,
+                      (unsigned long long)r.vb0_sz, r.vb0_str,
+                      (unsigned long long)r.vs, (unsigned long long)r.ps);
             }
         }
         if (frame == 721) {
