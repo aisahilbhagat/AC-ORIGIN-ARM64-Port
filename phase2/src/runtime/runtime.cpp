@@ -22434,7 +22434,7 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
             }
             return fin(total, 0);
         }
-        if (op2 == 0x51 || (pf3 && (op2 == 0x52 || op2 == 0x53))) {
+        if (op2 == 0x51 || ((!p66 && !pf2) && (op2 == 0x52 || op2 == 0x53))) { // postlift144: add packed rsqrtps/rcpps
             LeafModRM m{};
             if (!leaf_decode_modrm(c, p + i, avail - i, rex, commit, m)) return false;
             uint32_t total = i + m.len;
@@ -22456,7 +22456,9 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
                     if (m.is_reg) src = c.xmm[m.rm]; else src.i = ldq(resolve_ea(m, i, total));
                     for (int k = 0; k < 4; ++k) {
                         float b; std::memcpy(&b, &src.u32[k], 4);
-                        float r = std::sqrt(b);
+                        float r = (op2 == 0x51) ? std::sqrt(b)
+                                : (op2 == 0x52) ? (1.0f / std::sqrt(b))
+                                                : (1.0f / b);
                         std::memcpy(&c.xmm[m.reg].u32[k], &r, 4);
                     }
                 } else {
