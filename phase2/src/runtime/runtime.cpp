@@ -20318,6 +20318,86 @@ static void override_00B3EC80(CPUContext& c) {
     c.rsp = orig_rsp + 8ull;
 }
 
+// postlift161: PE 0x00B4DF40..0x00B4E0B7 (switch table 0x00B4E0B8 missed by lifter;
+// case RVAs entered from lifted body have pointer in c.r11, entry has it in c.rcx).
+static void exec_00B4DF40_case(CPUContext& c, uint64_t r11, uint32_t edx) {
+    const uint64_t r8 = c.r8;
+    const uint32_t r9d = (uint32_t)c.r9;
+    c.r11 = r11;
+    auto ret_fail = [&]() { c.rax = 0ull; c.rsp += 8ull; };
+    auto ret_ok = [&]() {
+        const uint32_t v = l32(r11);
+        const uint32_t d = ((1u << (edx & 31u)) | ((v >> 5) & 0x7fu)) << 5;
+        s32(r11, ((d ^ v) & 0xfe0u) ^ v);
+        c.rax = 1ull;
+        c.rsp += 8ull;
+    };
+    switch (edx) {
+    case 0:
+        if (l8(r8 + 0xa8ull) & 0x08u) ret_ok(); else ret_fail();
+        return;
+    case 1:
+        if (l8(r8 + 0xa8ull) & 0x10u) ret_ok(); else ret_fail();
+        return;
+    case 2: {
+        if (!((l32(r8 + 0x58ull) >> 4) & 1u)) { ret_fail(); return; }
+        const uint32_t a = l32(r11);
+        if (a & 0x2300u) { ret_fail(); return; }
+        if (r9d != 0u) { ret_ok(); return; }
+        if (((a & 0x7c000u) - 0x10000u) & 0xffffbfffu) { ret_fail(); return; }
+        if ((a & 1u) == 0u) ret_ok(); else ret_fail();
+        return;
+    }
+    case 3: {
+        if (!((l32(r8 + 0x58ull) >> 3) & 1u)) { ret_fail(); return; }
+        const uint32_t a = l32(r11);
+        if (a & 0x2280u) { ret_fail(); return; }
+        if (r9d != 0u) { ret_ok(); return; }
+        if ((a & 0x7c000u) != 0x34000u) { ret_fail(); return; }
+        if ((a & 1u) == 0u) ret_ok(); else ret_fail();
+        return;
+    }
+    case 4: {
+        if (!((l32(r8 + 0x58ull) >> 3) & 1u)) { ret_fail(); return; }
+        const uint32_t a = l32(r11);
+        if (a & 0x2180u) { ret_fail(); return; }
+        if (r9d != 0u) { ret_ok(); return; }
+        if ((a & 0x7c000u) != 0x34000u) { ret_fail(); return; }
+        if ((a & 1u) == 0u) ret_ok(); else ret_fail();
+        return;
+    }
+    case 5: {
+        const uint32_t v = l32(r11);
+        if (((v >> 13) & 1u) || (v & 0x380u)) { ret_fail(); return; }
+        if (r9d == 0u) {
+            const uint32_t f = v & 0x7c000u;
+            if (f == 0x10000u || f <= 0xc000u || f == 0x14000u) ret_ok(); else ret_fail();
+            return;
+        }
+        if (r9d != 1u) { ret_ok(); return; }
+        const uint32_t nv = ((((v >> 12) & 3u) | 2u) << 12) | (v & ~(1u << 12));
+        s32(r11, nv);
+        c.rax = (uint64_t)(uint8_t)r9d;
+        c.rsp += 8ull;
+        return;
+    }
+    case 6:
+        if ((l32(r8 + 0x58ull) >> 13) & 1u) ret_ok(); else ret_fail();
+        return;
+    default:
+        ret_ok();
+        return;
+    }
+}
+static void override_00B4DF40(CPUContext& c) { exec_00B4DF40_case(c, c.rcx, (uint32_t)c.rdx); }
+static void override_00B4DF63(CPUContext& c) { exec_00B4DF40_case(c, c.r11, 0u); }
+static void override_00B4DF74(CPUContext& c) { exec_00B4DF40_case(c, c.r11, 1u); }
+static void override_00B4DF85(CPUContext& c) { exec_00B4DF40_case(c, c.r11, 2u); }
+static void override_00B4DFC1(CPUContext& c) { exec_00B4DF40_case(c, c.r11, 3u); }
+static void override_00B4DFEB(CPUContext& c) { exec_00B4DF40_case(c, c.r11, 4u); }
+static void override_00B4E019(CPUContext& c) { exec_00B4DF40_case(c, c.r11, 5u); }
+static void override_00B4E07D(CPUContext& c) { exec_00B4DF40_case(c, c.r11, 6u); }
+
 // postlift160: PE 0x025E8326..0x025E8338 (quarantined epilogue of sub_025E8210).
 static void override_025E8326(CPUContext& c) {
     s32(c.rsi + 0x2b8ull, l32(c.rsi + 0x2b8ull) & 0x1ffffu);
@@ -22149,6 +22229,14 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00A465D0u, &override_00A465D0},
     {0x00A49F00u, &override_00A49F00},
     {0x00B3EC80u, &override_00B3EC80},
+    {0x00B4DF40u, &override_00B4DF40},
+    {0x00B4DF63u, &override_00B4DF63},
+    {0x00B4DF74u, &override_00B4DF74},
+    {0x00B4DF85u, &override_00B4DF85},
+    {0x00B4DFC1u, &override_00B4DFC1},
+    {0x00B4DFEBu, &override_00B4DFEB},
+    {0x00B4E019u, &override_00B4E019},
+    {0x00B4E07Du, &override_00B4E07D},
     {0x01E97CADu, &override_01E97CAD},
     {0x025E8326u, &override_025E8326},
     {0x02F9FC40u, &override_02F9FC40},
@@ -24925,6 +25013,14 @@ void sub_00857CEE(CPUContext& c) { ac::override_00857CEE(c); }
 void sub_00857E46(CPUContext& c) { ac::override_00857E46(c); }
 void sub_00857E6D(CPUContext& c) { ac::override_00857E6D(c); }
 void sub_00B3EC80(CPUContext& c) { ac::override_00B3EC80(c); }
+void sub_00B4DF40(CPUContext& c) { ac::override_00B4DF40(c); }
+void sub_00B4DF63(CPUContext& c) { ac::override_00B4DF63(c); }
+void sub_00B4DF74(CPUContext& c) { ac::override_00B4DF74(c); }
+void sub_00B4DF85(CPUContext& c) { ac::override_00B4DF85(c); }
+void sub_00B4DFC1(CPUContext& c) { ac::override_00B4DFC1(c); }
+void sub_00B4DFEB(CPUContext& c) { ac::override_00B4DFEB(c); }
+void sub_00B4E019(CPUContext& c) { ac::override_00B4E019(c); }
+void sub_00B4E07D(CPUContext& c) { ac::override_00B4E07D(c); }
 void sub_01E97CAD(CPUContext& c) { ac::override_01E97CAD(c); }
 void sub_025E8326(CPUContext& c) { ac::override_025E8326(c); }
 void sub_02F9FC40(CPUContext& c) { ac::override_02F9FC40(c); }
