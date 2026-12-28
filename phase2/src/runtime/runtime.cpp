@@ -23097,6 +23097,22 @@ static bool leaf_step(CPUContext& c, uint32_t cur_rva, bool commit,
     return false;
 }
 
+// postlift150: recognize forward conditional tail-jumps from frameless NO_PDATA
+// stubs into compiled/overridden function entries (< 64 KiB ahead, e.g.
+// 0x015456C0 -> 0x0154CF30) so Pass 1 does not try to interpret the callee prologue.
+static bool leaf_is_func_entry(uint32_t rva) {
+    uint32_t lo = 0, hi = kFuncCount;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) >> 1;
+        if (g_ac_function_table[mid].rva < rva) lo = mid + 1; else hi = mid;
+    }
+    if (lo < kFuncCount && g_ac_function_table[lo].rva == rva) return true;
+    for (const auto& ov : kRvaOverrides) {
+        if (ov.rva == rva) return true;
+    }
+    return false;
+}
+
 static bool leaf_dispatch(CPUContext& c, uint32_t start_rva, int& depth) {
     std::vector<uint32_t> work{start_rva};
     std::unordered_set<uint32_t> seen;
@@ -23117,7 +23133,10 @@ static bool leaf_dispatch(CPUContext& c, uint32_t start_rva, int& depth) {
             }
             if (has_jcc) {
                 if (jcc_tgt >= kSizeOfImage) return false;
-                if (jcc_tgt - start_rva < 65536u) work.push_back(jcc_tgt);
+                if (jcc_tgt - start_rva < 65536u &&
+                    !(jcc_tgt != start_rva && leaf_is_func_entry(jcc_tgt))) {
+                    work.push_back(jcc_tgt);
+                }
             }
             if (is_term) break;
             cur = next_rva;
@@ -23136,7 +23155,9 @@ static bool leaf_dispatch(CPUContext& c, uint32_t start_rva, int& depth) {
             log_info("leaf-fail-p2", start_rva, cur);
             return false;
         }
-        if (has_jcc && next_rva == jcc_tgt && (next_rva - start_rva) >= 65536u) {
+        if (has_jcc && next_rva == jcc_tgt &&
+            ((next_rva - start_rva) >= 65536u ||
+             (next_rva != start_rva && leaf_is_func_entry(next_rva)))) {
             ++depth;
             dispatch_direct(c, kImageBase + next_rva);
             --depth;
