@@ -10220,6 +10220,182 @@ static void override_005D8D80(CPUContext& c) {
     c.rsp += 8;
 }
 
+// postlift183: Complete PE 0x005DA460..0x005DB7AC (5-chunk .pdata-split UTF-16 vsnwprintf).
+static void override_005DA460(CPUContext& c) {
+    const uint64_t dst = c.rcx;
+    const uint64_t cap = c.rdx;
+    uint64_t fmt = c.r8;
+    uint64_t ap = c.r9;
+    size_t total = 0;
+    auto emit_wch = [&](uint16_t ch) {
+        if (dst != 0ull && cap != 0ull && total + 1u < cap) {
+            s16(dst + total * 2ull, ch);
+        }
+        ++total;
+    };
+    auto emit_narrow = [&](const char* s, size_t n) {
+        for (size_t i = 0; i < n; ++i) emit_wch((uint16_t)(uint8_t)s[i]);
+    };
+    auto emit_padded_w = [&](const std::vector<uint16_t>& wbuf, int width, bool left_align) {
+        const int len = (int)wbuf.size();
+        const int pad = (width > len) ? (width - len) : 0;
+        if (!left_align) for (int i = 0; i < pad; ++i) emit_wch((uint16_t)' ');
+        for (uint16_t wc : wbuf) emit_wch(wc);
+        if (left_align) for (int i = 0; i < pad; ++i) emit_wch((uint16_t)' ');
+    };
+    if (fmt != 0ull) {
+        while (true) {
+            uint16_t ch = l16(fmt); fmt += 2ull;
+            if (ch == 0u) break;
+            if (ch != (uint16_t)'%') { emit_wch(ch); continue; }
+            std::string spec = "%";
+            bool left_align = false;
+            while (true) {
+                uint16_t f = l16(fmt);
+                if (f == '-' || f == '+' || f == ' ' || f == '#' || f == '0') {
+                    if (f == '-') left_align = true;
+                    spec.push_back((char)f); fmt += 2ull;
+                } else break;
+            }
+            int width = 0;
+            bool has_width = false;
+            if (l16(fmt) == '*') {
+                int w = (int)(uint32_t)l64(ap); ap += 8ull;
+                if (w < 0) { left_align = true; width = -w; } else { width = w; }
+                has_width = true;
+                spec += std::to_string(w); fmt += 2ull;
+            } else {
+                while (l16(fmt) >= '0' && l16(fmt) <= '9') {
+                    uint16_t d = l16(fmt); fmt += 2ull;
+                    spec.push_back((char)d);
+                    width = width * 10 + (int)(d - '0');
+                    has_width = true;
+                }
+            }
+            int prec = -1;
+            if (l16(fmt) == '.') {
+                spec.push_back('.'); fmt += 2ull;
+                if (l16(fmt) == '*') {
+                    prec = (int)(uint32_t)l64(ap); ap += 8ull;
+                    spec += std::to_string(prec); fmt += 2ull;
+                } else {
+                    prec = 0;
+                    while (l16(fmt) >= '0' && l16(fmt) <= '9') {
+                        uint16_t d = l16(fmt); fmt += 2ull;
+                        spec.push_back((char)d);
+                        prec = prec * 10 + (int)(d - '0');
+                    }
+                }
+            }
+            int len_mod = 0; // 0=default, -1=h, -2=hh, 1=l, 2=ll/64
+            uint16_t lm = l16(fmt);
+            if (lm == 'h') {
+                fmt += 2ull;
+                if (l16(fmt) == 'h') { fmt += 2ull; len_mod = -2; } else len_mod = -1;
+            } else if (lm == 'l') {
+                fmt += 2ull;
+                if (l16(fmt) == 'l') { fmt += 2ull; len_mod = 2; } else len_mod = 1;
+            } else if (lm == 'z' || lm == 't' || lm == 'j') {
+                fmt += 2ull; len_mod = 2;
+            } else if (lm == 'I') {
+                fmt += 2ull;
+                if (l16(fmt) == '6' && l16(fmt + 2ull) == '4') { fmt += 4ull; len_mod = 2; }
+                else if (l16(fmt) == '3' && l16(fmt + 2ull) == '2') { fmt += 4ull; len_mod = 0; }
+                else { len_mod = 2; }
+            }
+            uint16_t conv = l16(fmt);
+            if (conv == 0u) break;
+            fmt += 2ull;
+            if (conv == '%') { emit_wch((uint16_t)'%'); continue; }
+            uint64_t raw = l64(ap); ap += 8ull;
+            char tmp[256];
+            switch (conv) {
+                case 'd': case 'i': {
+                    if (len_mod == 2) spec += "ll";
+                    spec.push_back((char)conv);
+                    int n = (len_mod == 2) ? snprintf(tmp, sizeof(tmp), spec.c_str(), (long long)raw)
+                          : (len_mod == -2) ? snprintf(tmp, sizeof(tmp), spec.c_str(), (int)(int8_t)raw)
+                          : (len_mod == -1) ? snprintf(tmp, sizeof(tmp), spec.c_str(), (int)(int16_t)raw)
+                          : snprintf(tmp, sizeof(tmp), spec.c_str(), (int)(int32_t)raw);
+                    if (n > 0) emit_narrow(tmp, (size_t)std::min(n, (int)sizeof(tmp) - 1));
+                    break;
+                }
+                case 'u': case 'x': case 'X': case 'o': {
+                    if (len_mod == 2) spec += "ll";
+                    spec.push_back((char)conv);
+                    int n = (len_mod == 2) ? snprintf(tmp, sizeof(tmp), spec.c_str(), (unsigned long long)raw)
+                          : (len_mod == -2) ? snprintf(tmp, sizeof(tmp), spec.c_str(), (unsigned)(uint8_t)raw)
+                          : (len_mod == -1) ? snprintf(tmp, sizeof(tmp), spec.c_str(), (unsigned)(uint16_t)raw)
+                          : snprintf(tmp, sizeof(tmp), spec.c_str(), (unsigned)(uint32_t)raw);
+                    if (n > 0) emit_narrow(tmp, (size_t)std::min(n, (int)sizeof(tmp) - 1));
+                    break;
+                }
+                case 'p': {
+                    spec.push_back('p');
+                    int n = snprintf(tmp, sizeof(tmp), spec.c_str(), (void*)(uintptr_t)raw);
+                    if (n > 0) emit_narrow(tmp, (size_t)std::min(n, (int)sizeof(tmp) - 1));
+                    break;
+                }
+                case 'c': case 'C': {
+                    std::vector<uint16_t> wbuf;
+                    const bool is_narrow = (conv == 'C' && len_mod != 1) || (conv == 'c' && len_mod < 0);
+                    wbuf.push_back(is_narrow ? (uint16_t)(uint8_t)raw : (uint16_t)raw);
+                    emit_padded_w(wbuf, has_width ? width : 0, left_align);
+                    break;
+                }
+                case 's': case 'S': {
+                    // Wide printf: %s / %ls = UTF-16; %S / %hs = narrow char*.
+                    std::vector<uint16_t> wbuf;
+                    const bool is_narrow = (conv == 'S' && len_mod != 1) || (conv == 's' && len_mod < 0);
+                    const size_t max_chars = (prec >= 0) ? (size_t)prec : 65536u;
+                    if (raw != 0ull) {
+                        if (is_narrow) {
+                            for (size_t i = 0; i < max_chars; ++i) {
+                                uint8_t bc = l8(raw + i);
+                                if (bc == 0u) break;
+                                wbuf.push_back((uint16_t)bc);
+                            }
+                        } else {
+                            for (size_t i = 0; i < max_chars; ++i) {
+                                uint16_t wc = l16(raw + i * 2ull);
+                                if (wc == 0u) break;
+                                wbuf.push_back(wc);
+                            }
+                        }
+                    }
+                    emit_padded_w(wbuf, has_width ? width : 0, left_align);
+                    break;
+                }
+                case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
+                    double dv = 0.0;
+                    memcpy(&dv, &raw, sizeof(dv));
+                    spec.push_back((char)conv);
+                    int n = snprintf(tmp, sizeof(tmp), spec.c_str(), dv);
+                    if (n > 0) emit_narrow(tmp, (size_t)std::min(n, (int)sizeof(tmp) - 1));
+                    break;
+                }
+                case 'n': {
+                    if (raw != 0ull) {
+                        if (len_mod == 2) s64(raw, (uint64_t)total);
+                        else s32(raw, (uint32_t)total);
+                    }
+                    break;
+                }
+                default:
+                    emit_wch((uint16_t)'%');
+                    emit_wch(conv);
+                    break;
+            }
+        }
+    }
+    if (dst != 0ull && cap != 0ull) {
+        const uint64_t term = (total < cap - 1ull) ? total : (cap - 1ull);
+        s16(dst + term * 2ull, 0u);
+    }
+    c.rax = (uint32_t)total;
+    c.rsp += 8;
+}
+
 static void helper_sparsehash_find_val(
     CPUContext& c, uint64_t tbl_off, uint64_t cnt_off, uint64_t del_off, uint32_t elem_shift,
     uint64_t val_off, bool key_is64, bool val_is64, bool has_out,
@@ -19718,6 +19894,62 @@ static void override_01331460(CPUContext& c) {
     c.rsp += 8ull;
 }
 
+// postlift183: shared tail for switch cases 3..8 in 0x027DB090 (jumped to via dispatch_direct).
+static void override_027DB2AE(CPUContext& c) {
+    const uint64_t rax = l64(c.rdi + 0x48ull);
+    const uint64_t obj = l64(rax);
+    c.rcx = l64(obj + 0x450ull);
+    c.r8 = 0ull;
+    push64(c, 0x027DB2C4ull); ac_dispatch(c, 0x0086C0F0ull);
+    c.rbx = l64(c.rsp + 0x60ull);
+    c.rsi = l64(c.rsp + 0x68ull);
+    c.rdi = l64(c.rsp + 0x70ull);
+    c.rsp += 0x50ull;
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
+// postlift183: Fix 58 verified HSM event dispatchers broken by lifter's
+// `call qword ptr [rsp + 0x70]` bug (push64 decremented c.rsp before reading [c.rsp+0x70],
+// calling [orig_rsp+0x68] = this_obj instead of [orig_rsp+0x70] = fn_ptr).
+template <uint32_t EvRva, uint64_t CallRetRva, bool Deref, uint8_t R9Flag>
+static void hsm_ev0_override(CPUContext& c) {
+    const uint64_t saved_rbx = c.rbx;
+    c.rsp -= 0x90ull;
+    const uint64_t obj = Deref ? l64(c.rcx) : c.rcx;
+    if (Deref && obj == 0ull) {
+        c.rax = 3ull;
+        c.rsp += 0x90ull;
+        c.rbx = saved_rbx;
+        c.rsp += 8ull;
+        return;
+    }
+    const uint64_t iter = c.rsp + 0x20ull;
+    c.rcx = iter; c.rdx = obj; c.r8 = l32(EvRva); c.r9 = R9Flag;
+    push64(c, CallRetRva - 0x17ull); ac_dispatch(c, 0x0084C130ull);
+    uint32_t ret = 3u;
+    while (true) {
+        c.rcx = iter;
+        push64(c, CallRetRva - 0x0Dull); ac_dispatch(c, 0x00873DC0ull);
+        if ((c.rax & 0xFFull) == 0ull) break;
+        const uint64_t arg_this = l64(c.rsp + 0x68ull);
+        const uint64_t fn = l64(c.rsp + 0x70ull);
+        c.rcx = arg_this;
+        push64(c, CallRetRva); ac_dispatch(c, fn);
+        const uint32_t r = (uint32_t)c.rax;
+        if (r != 3u) {
+            ret = r;
+            if (r != 2u) break;
+        }
+    }
+    c.rcx = iter;
+    push64(c, CallRetRva + 0x24ull); ac_dispatch(c, 0x0084E6A0ull);
+    c.rax = ret;
+    c.rsp += 0x90ull;
+    c.rbx = saved_rbx;
+    c.rsp += 8ull;
+}
+
 // postlift182: probe 0x0136BDB0 init path (0x00850560) and 0x01372010 event dispatch.
 static void override_0136BDB0(CPUContext& c) {
     const uint64_t saved_rbx = c.rbx;
@@ -22188,6 +22420,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00646050u, &override_00646050},
     {0x0065D680u, &override_0065D680},
     {0x005D8D80u, &override_005D8D80},
+    {0x005DA460u, &override_005DA460},
     {0x00D857B0u, &override_00D857B0},
     {0x00D85BC0u, &override_00D85BC0},
     {0x00D85FA0u, &override_00D85FA0},
@@ -22388,7 +22621,67 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x0084C2D0u, &override_0084C2D0},
     {0x0084C340u, &override_0084C340},
     {0x01331460u, &override_01331460},
+    {0x027DB2AEu, &override_027DB2AE},
     {0x0136BDB0u, &override_0136BDB0},
+    // postlift183: 20 ev0 + 38 ev0_deref HSM dispatchers (call [rsp+0x70] fix)
+    {0x01372890u, &hsm_ev0_override<0x4B9DF9Cu, 0x13728CCull, false, 0u>},
+    {0x01372900u, &hsm_ev0_override<0x4B9DF98u, 0x137293Cull, false, 0u>},
+    {0x013C3620u, &hsm_ev0_override<0x4B9F26Cu, 0x13C365Cull, false, 0u>},
+    {0x013C3690u, &hsm_ev0_override<0x4B9F280u, 0x13C36CCull, false, 0u>},
+    {0x013C3700u, &hsm_ev0_override<0x4B9F268u, 0x13C373Cull, false, 0u>},
+    {0x013C3770u, &hsm_ev0_override<0x4B9F270u, 0x13C37ACull, false, 0u>},
+    {0x013C37E0u, &hsm_ev0_override<0x4B9F264u, 0x13C381Cull, false, 0u>},
+    {0x019AE440u, &hsm_ev0_override<0x4BF6718u, 0x19AE47Cull, false, 0u>},
+    {0x019E9EA0u, &hsm_ev0_override<0x4BF80DCu, 0x19E9EDCull, false, 0u>},
+    {0x019E9F10u, &hsm_ev0_override<0x4BF8110u, 0x19E9F4Cull, false, 0u>},
+    {0x019E9F80u, &hsm_ev0_override<0x4BF80E4u, 0x19E9FBCull, false, 0u>},
+    {0x019E9FF0u, &hsm_ev0_override<0x4BF80F0u, 0x19EA02Cull, false, 0u>},
+    {0x019EA060u, &hsm_ev0_override<0x4BF80F4u, 0x19EA09Cull, false, 0u>},
+    {0x019EA0D0u, &hsm_ev0_override<0x4BF8108u, 0x19EA10Cull, false, 0u>},
+    {0x01A90AE0u, &hsm_ev0_override<0x4BFD440u, 0x1A90B1Cull, false, 0u>},
+    {0x01BDE450u, &hsm_ev0_override<0x4C0B7E0u, 0x1BDE48Cull, false, 0u>},
+    {0x01DC1890u, &hsm_ev0_override<0x4C1373Cu, 0x1DC18CCull, false, 0u>},
+    {0x01DC1990u, &hsm_ev0_override<0x4C13738u, 0x1DC19CCull, false, 0u>},
+    {0x01DC1A00u, &hsm_ev0_override<0x4C13734u, 0x1DC1A3Cull, false, 0u>},
+    {0x0209A2B0u, &hsm_ev0_override<0x4C21B18u, 0x209A2ECull, false, 0u>},
+    {0x0114E4D0u, &hsm_ev0_override<0x4B920ECu, 0x114E51Dull, true, 0u>},
+    {0x0114E930u, &hsm_ev0_override<0x4B91ED8u, 0x114E97Dull, true, 0u>},
+    {0x01863C60u, &hsm_ev0_override<0x4BE2A8Cu, 0x1863CADull, true, 0u>},
+    {0x01863CE0u, &hsm_ev0_override<0x4BE2A70u, 0x1863D2Dull, true, 0u>},
+    {0x01863D60u, &hsm_ev0_override<0x4BE2AD0u, 0x1863DADull, true, 0u>},
+    {0x01863DE0u, &hsm_ev0_override<0x4BE2A6Cu, 0x1863E2Dull, true, 0u>},
+    {0x01863E60u, &hsm_ev0_override<0x4BE2ACCu, 0x1863EADull, true, 0u>},
+    {0x018B11E0u, &hsm_ev0_override<0x4BE595Cu, 0x18B122Dull, true, 0u>},
+    {0x019048C0u, &hsm_ev0_override<0x4BEC388u, 0x190490Dull, true, 0u>},
+    {0x01904940u, &hsm_ev0_override<0x4BEBD7Cu, 0x190498Dull, true, 0u>},
+    {0x01904BA0u, &hsm_ev0_override<0x4BEBDA0u, 0x1904BEDull, true, 0u>},
+    {0x01904C20u, &hsm_ev0_override<0x4BEBFE0u, 0x1904C6Dull, true, 0u>},
+    {0x01904CA0u, &hsm_ev0_override<0x4BEBE08u, 0x1904CEDull, true, 0u>},
+    {0x019613D0u, &hsm_ev0_override<0x4BF06C8u, 0x196141Dull, true, 0u>},
+    {0x01961450u, &hsm_ev0_override<0x4BF09C4u, 0x196149Dull, true, 0u>},
+    {0x019614D0u, &hsm_ev0_override<0x4BF2720u, 0x196151Dull, true, 0u>},
+    {0x01961550u, &hsm_ev0_override<0x4BF0B18u, 0x196159Dull, true, 0u>},
+    {0x01961BF0u, &hsm_ev0_override<0x4BEFF80u, 0x1961C3Dull, true, 0u>},
+    {0x019621E0u, &hsm_ev0_override<0x4BF0F98u, 0x196222Dull, true, 0u>},
+    {0x01962360u, &hsm_ev0_override<0x4BF0F08u, 0x19623ADull, true, 0u>},
+    {0x019623E0u, &hsm_ev0_override<0x4BF2480u, 0x196242Dull, true, 1u>},
+    {0x01962460u, &hsm_ev0_override<0x4BF1020u, 0x19624ADull, true, 0u>},
+    {0x019624E0u, &hsm_ev0_override<0x4BEF510u, 0x196252Dull, true, 0u>},
+    {0x01962A20u, &hsm_ev0_override<0x4BF06B0u, 0x1962A6Dull, true, 0u>},
+    {0x01962B40u, &hsm_ev0_override<0x4BF0E70u, 0x1962B8Dull, true, 0u>},
+    {0x01962BC0u, &hsm_ev0_override<0x4BF0CC8u, 0x1962C0Dull, true, 0u>},
+    {0x01962C40u, &hsm_ev0_override<0x4BF0DACu, 0x1962C8Dull, true, 0u>},
+    {0x01962FB0u, &hsm_ev0_override<0x4BF2714u, 0x1962FFDull, true, 0u>},
+    {0x019AE320u, &hsm_ev0_override<0x4BF5178u, 0x19AE36Dull, true, 0u>},
+    {0x019AE6D0u, &hsm_ev0_override<0x4BF60B0u, 0x19AE71Dull, true, 0u>},
+    {0x019B0370u, &hsm_ev0_override<0x4BF6064u, 0x19B03BDull, true, 0u>},
+    {0x019E8850u, &hsm_ev0_override<0x4BF9008u, 0x19E889Dull, true, 1u>},
+    {0x019E8B00u, &hsm_ev0_override<0x4BF90B4u, 0x19E8B4Dull, true, 0u>},
+    {0x019EA140u, &hsm_ev0_override<0x4BF9404u, 0x19EA18Dull, true, 0u>},
+    {0x019EA570u, &hsm_ev0_override<0x4BF9418u, 0x19EA5BDull, true, 0u>},
+    {0x019EA5F0u, &hsm_ev0_override<0x4BF8430u, 0x19EA63Dull, true, 0u>},
+    {0x01A8FE40u, &hsm_ev0_override<0x4BFE67Cu, 0x1A8FE8Dull, true, 0u>},
+    {0x01A8FF60u, &hsm_ev0_override<0x4BFD454u, 0x1A8FFADull, true, 0u>},
     {0x01372010u, &override_01372010},
     {0x006B167Du, &override_006B167D},
     {0x006C6E2Cu, &override_006C6E2C},
@@ -24901,6 +25194,7 @@ void sub_006468E0(CPUContext& c) { ac::override_006468E0(c); }
 void sub_00646050(CPUContext& c) { ac::override_00646050(c); }
 void sub_0065D680(CPUContext& c) { ac::override_0065D680(c); }
 void sub_005D8D80(CPUContext& c) { ac::override_005D8D80(c); }
+void sub_005DA460(CPUContext& c) { ac::override_005DA460(c); }
 void sub_00D857B0(CPUContext& c) { ac::override_00D857B0(c); }
 void sub_00D85BC0(CPUContext& c) { ac::override_00D85BC0(c); }
 void sub_00D85FA0(CPUContext& c) { ac::override_00D85FA0(c); }
@@ -25084,6 +25378,65 @@ void sub_0159CD10(CPUContext& c) { ac::override_0159CD10(c); }
 void sub_0084C2D0(CPUContext& c) { ac::override_0084C2D0(c); }
 void sub_0084C340(CPUContext& c) { ac::override_0084C340(c); }
 void sub_0136BDB0(CPUContext& c) { ac::override_0136BDB0(c); }
+// postlift183: link-time wrappers for direct sub_XXXX(c) calls into all 58 verified HSM dispatchers.
+void sub_01372890(CPUContext& c) { ac::hsm_ev0_override<0x4B9DF9Cu, 0x13728CCull, false, 0u>(c); }
+void sub_01372900(CPUContext& c) { ac::hsm_ev0_override<0x4B9DF98u, 0x137293Cull, false, 0u>(c); }
+void sub_013C3620(CPUContext& c) { ac::hsm_ev0_override<0x4B9F26Cu, 0x13C365Cull, false, 0u>(c); }
+void sub_013C3690(CPUContext& c) { ac::hsm_ev0_override<0x4B9F280u, 0x13C36CCull, false, 0u>(c); }
+void sub_013C3700(CPUContext& c) { ac::hsm_ev0_override<0x4B9F268u, 0x13C373Cull, false, 0u>(c); }
+void sub_013C3770(CPUContext& c) { ac::hsm_ev0_override<0x4B9F270u, 0x13C37ACull, false, 0u>(c); }
+void sub_013C37E0(CPUContext& c) { ac::hsm_ev0_override<0x4B9F264u, 0x13C381Cull, false, 0u>(c); }
+void sub_019AE440(CPUContext& c) { ac::hsm_ev0_override<0x4BF6718u, 0x19AE47Cull, false, 0u>(c); }
+void sub_019E9EA0(CPUContext& c) { ac::hsm_ev0_override<0x4BF80DCu, 0x19E9EDCull, false, 0u>(c); }
+void sub_019E9F10(CPUContext& c) { ac::hsm_ev0_override<0x4BF8110u, 0x19E9F4Cull, false, 0u>(c); }
+void sub_019E9F80(CPUContext& c) { ac::hsm_ev0_override<0x4BF80E4u, 0x19E9FBCull, false, 0u>(c); }
+void sub_019E9FF0(CPUContext& c) { ac::hsm_ev0_override<0x4BF80F0u, 0x19EA02Cull, false, 0u>(c); }
+void sub_019EA060(CPUContext& c) { ac::hsm_ev0_override<0x4BF80F4u, 0x19EA09Cull, false, 0u>(c); }
+void sub_019EA0D0(CPUContext& c) { ac::hsm_ev0_override<0x4BF8108u, 0x19EA10Cull, false, 0u>(c); }
+void sub_01A90AE0(CPUContext& c) { ac::hsm_ev0_override<0x4BFD440u, 0x1A90B1Cull, false, 0u>(c); }
+void sub_01BDE450(CPUContext& c) { ac::hsm_ev0_override<0x4C0B7E0u, 0x1BDE48Cull, false, 0u>(c); }
+void sub_01DC1890(CPUContext& c) { ac::hsm_ev0_override<0x4C1373Cu, 0x1DC18CCull, false, 0u>(c); }
+void sub_01DC1990(CPUContext& c) { ac::hsm_ev0_override<0x4C13738u, 0x1DC19CCull, false, 0u>(c); }
+void sub_01DC1A00(CPUContext& c) { ac::hsm_ev0_override<0x4C13734u, 0x1DC1A3Cull, false, 0u>(c); }
+void sub_0209A2B0(CPUContext& c) { ac::hsm_ev0_override<0x4C21B18u, 0x209A2ECull, false, 0u>(c); }
+void sub_0114E4D0(CPUContext& c) { ac::hsm_ev0_override<0x4B920ECu, 0x114E51Dull, true, 0u>(c); }
+void sub_0114E930(CPUContext& c) { ac::hsm_ev0_override<0x4B91ED8u, 0x114E97Dull, true, 0u>(c); }
+void sub_01863C60(CPUContext& c) { ac::hsm_ev0_override<0x4BE2A8Cu, 0x1863CADull, true, 0u>(c); }
+void sub_01863CE0(CPUContext& c) { ac::hsm_ev0_override<0x4BE2A70u, 0x1863D2Dull, true, 0u>(c); }
+void sub_01863D60(CPUContext& c) { ac::hsm_ev0_override<0x4BE2AD0u, 0x1863DADull, true, 0u>(c); }
+void sub_01863DE0(CPUContext& c) { ac::hsm_ev0_override<0x4BE2A6Cu, 0x1863E2Dull, true, 0u>(c); }
+void sub_01863E60(CPUContext& c) { ac::hsm_ev0_override<0x4BE2ACCu, 0x1863EADull, true, 0u>(c); }
+void sub_018B11E0(CPUContext& c) { ac::hsm_ev0_override<0x4BE595Cu, 0x18B122Dull, true, 0u>(c); }
+void sub_019048C0(CPUContext& c) { ac::hsm_ev0_override<0x4BEC388u, 0x190490Dull, true, 0u>(c); }
+void sub_01904940(CPUContext& c) { ac::hsm_ev0_override<0x4BEBD7Cu, 0x190498Dull, true, 0u>(c); }
+void sub_01904BA0(CPUContext& c) { ac::hsm_ev0_override<0x4BEBDA0u, 0x1904BEDull, true, 0u>(c); }
+void sub_01904C20(CPUContext& c) { ac::hsm_ev0_override<0x4BEBFE0u, 0x1904C6Dull, true, 0u>(c); }
+void sub_01904CA0(CPUContext& c) { ac::hsm_ev0_override<0x4BEBE08u, 0x1904CEDull, true, 0u>(c); }
+void sub_019613D0(CPUContext& c) { ac::hsm_ev0_override<0x4BF06C8u, 0x196141Dull, true, 0u>(c); }
+void sub_01961450(CPUContext& c) { ac::hsm_ev0_override<0x4BF09C4u, 0x196149Dull, true, 0u>(c); }
+void sub_019614D0(CPUContext& c) { ac::hsm_ev0_override<0x4BF2720u, 0x196151Dull, true, 0u>(c); }
+void sub_01961550(CPUContext& c) { ac::hsm_ev0_override<0x4BF0B18u, 0x196159Dull, true, 0u>(c); }
+void sub_01961BF0(CPUContext& c) { ac::hsm_ev0_override<0x4BEFF80u, 0x1961C3Dull, true, 0u>(c); }
+void sub_019621E0(CPUContext& c) { ac::hsm_ev0_override<0x4BF0F98u, 0x196222Dull, true, 0u>(c); }
+void sub_01962360(CPUContext& c) { ac::hsm_ev0_override<0x4BF0F08u, 0x19623ADull, true, 0u>(c); }
+void sub_019623E0(CPUContext& c) { ac::hsm_ev0_override<0x4BF2480u, 0x196242Dull, true, 1u>(c); }
+void sub_01962460(CPUContext& c) { ac::hsm_ev0_override<0x4BF1020u, 0x19624ADull, true, 0u>(c); }
+void sub_019624E0(CPUContext& c) { ac::hsm_ev0_override<0x4BEF510u, 0x196252Dull, true, 0u>(c); }
+void sub_01962A20(CPUContext& c) { ac::hsm_ev0_override<0x4BF06B0u, 0x1962A6Dull, true, 0u>(c); }
+void sub_01962B40(CPUContext& c) { ac::hsm_ev0_override<0x4BF0E70u, 0x1962B8Dull, true, 0u>(c); }
+void sub_01962BC0(CPUContext& c) { ac::hsm_ev0_override<0x4BF0CC8u, 0x1962C0Dull, true, 0u>(c); }
+void sub_01962C40(CPUContext& c) { ac::hsm_ev0_override<0x4BF0DACu, 0x1962C8Dull, true, 0u>(c); }
+void sub_01962FB0(CPUContext& c) { ac::hsm_ev0_override<0x4BF2714u, 0x1962FFDull, true, 0u>(c); }
+void sub_019AE320(CPUContext& c) { ac::hsm_ev0_override<0x4BF5178u, 0x19AE36Dull, true, 0u>(c); }
+void sub_019AE6D0(CPUContext& c) { ac::hsm_ev0_override<0x4BF60B0u, 0x19AE71Dull, true, 0u>(c); }
+void sub_019B0370(CPUContext& c) { ac::hsm_ev0_override<0x4BF6064u, 0x19B03BDull, true, 0u>(c); }
+void sub_019E8850(CPUContext& c) { ac::hsm_ev0_override<0x4BF9008u, 0x19E889Dull, true, 1u>(c); }
+void sub_019E8B00(CPUContext& c) { ac::hsm_ev0_override<0x4BF90B4u, 0x19E8B4Dull, true, 0u>(c); }
+void sub_019EA140(CPUContext& c) { ac::hsm_ev0_override<0x4BF9404u, 0x19EA18Dull, true, 0u>(c); }
+void sub_019EA570(CPUContext& c) { ac::hsm_ev0_override<0x4BF9418u, 0x19EA5BDull, true, 0u>(c); }
+void sub_019EA5F0(CPUContext& c) { ac::hsm_ev0_override<0x4BF8430u, 0x19EA63Dull, true, 0u>(c); }
+void sub_01A8FE40(CPUContext& c) { ac::hsm_ev0_override<0x4BFE67Cu, 0x1A8FE8Dull, true, 0u>(c); }
+void sub_01A8FF60(CPUContext& c) { ac::hsm_ev0_override<0x4BFD454u, 0x1A8FFADull, true, 0u>(c); }
 void sub_01372010(CPUContext& c) { ac::override_01372010(c); }
 void sub_00DB0542(CPUContext& c) { ac::override_00DB0542(c); }
 void sub_00DB0570(CPUContext& c) { ac::override_00DB0570(c); }
