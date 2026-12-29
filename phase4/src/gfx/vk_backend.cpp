@@ -1396,6 +1396,8 @@ bool create_device_and_swapchain() {
     if (supported.textureCompressionBC) enabled.textureCompressionBC = VK_TRUE;
     if (supported.shaderStorageImageWriteWithoutFormat) enabled.shaderStorageImageWriteWithoutFormat = VK_TRUE;
     if (supported.shaderStorageImageReadWithoutFormat) enabled.shaderStorageImageReadWithoutFormat = VK_TRUE;
+    if (supported.geometryShader) enabled.geometryShader = VK_TRUE;
+    if (supported.tessellationShader) enabled.tessellationShader = VK_TRUE;
     g->has_tex_bc = (supported.textureCompressionBC == VK_TRUE);
     g->has_ind_blend = (enabled.independentBlend == VK_TRUE);
     g->has_cube_array = (enabled.imageCubeArray == VK_TRUE);

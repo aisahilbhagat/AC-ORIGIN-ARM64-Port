@@ -831,6 +831,12 @@ extern "C" uint64_t sh_DispatchMessageA(CPUContext& c, uint64_t* a) {
             }
         }
         if (have_raw) {
+            static uint32_t s_p251_disp = 0;
+            if (s_p251_disp++ < 24u) {
+                __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                    "[P251-DIAG] DispatchMessage msg=0x%x dwType=%u -> 0x0082BFC0",
+                                    m, (uint32_t)raw_copy[0]);
+            }
             CPUContext saved = c;
             uint64_t raw_va = (saved.rsp & ~0xFull) - 0x40ull;
             std::memcpy(guest_buf(raw_va), raw_copy, 48u);
@@ -1183,6 +1189,13 @@ extern "C" uint64_t sh_XInputGetState(CPUContext&, uint64_t* a) {
     //   +7 BYTE bRightTrigger, +8..+15 SHORT sThumbLX/LY/RX/RY.
     AcXInputSnapshot snap{};
     if (!ac_input_get_xinput(U32(a, 0), snap)) return kErrorDeviceNotConnected;
+    static std::atomic<uint32_t> s_p251_xig{0};
+    const uint32_t xc = s_p251_xig.fetch_add(1u, std::memory_order_relaxed);
+    if (xc < 5u || snap.buttons != 0u || (xc % 6000u) == 0u) {
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "[P251-DIAG] XInputGetState idx=%u pkt=%u btns=0x%x (poll #%u)",
+                            U32(a, 0), snap.packet, snap.buttons, xc);
+    }
     if (a[1]) {
         uint8_t* p = (uint8_t*)guest_buf(a[1]);
         std::memset(p, 0, 16);
@@ -1202,8 +1215,7 @@ extern "C" uint64_t sh_XInputSetState(CPUContext&, uint64_t* a) {
     return ac_input_get_xinput(U32(a, 0), snap) ? 0 : kErrorDeviceNotConnected;
 }
 extern "C" uint64_t sh_XInputGetCapabilities(CPUContext&, uint64_t* a) {
-    AcXInputSnapshot snap{};
-    if (!ac_input_get_xinput(U32(a, 0), snap)) return kErrorDeviceNotConnected;
+    if (U32(a, 0) != 0u) return kErrorDeviceNotConnected;
     if (a[2]) {
         uint8_t* p = (uint8_t*)guest_buf(a[2]);
         std::memset(p, 0, 20);

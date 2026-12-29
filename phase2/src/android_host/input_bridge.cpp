@@ -55,6 +55,9 @@ struct InternalInputState {
     WmMouseMsg wm_mouse_q[64] = {};
     uint32_t wm_mouse_head = 0, wm_mouse_tail = 0;
     uint32_t prev_mouse_buttons = 0;
+
+    // postlift251: One-poll latch so sub-frame taps (<212 ms at ~5 FPS) are never lost between polls.
+    uint16_t xinput_latched_buttons = 0;
 };
 
 static InternalInputState g_input{};
@@ -475,8 +478,12 @@ void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count
 
     std::lock_guard<std::mutex> lk(g_input_mutex);
     if (xbit && (from_pad || is_pad_btn)) {
-        if (is_down && !is_repeat) g_input.gamepad[0].buttons |= xbit;
-        else if (!is_down) g_input.gamepad[0].buttons &= ~xbit;
+        if (is_down && !is_repeat) {
+            g_input.gamepad[0].buttons |= xbit;
+            g_input.xinput_latched_buttons |= static_cast<uint16_t>(xbit);
+        } else if (!is_down) {
+            g_input.gamepad[0].buttons &= ~xbit;
+        }
         // Also mirror digital L2/R2 onto trigger bytes when analog triggers are idle.
         if (keycode == AKEYCODE_BUTTON_L2) g_input.gamepad[0].lt = is_down ? 255 : 0;
         if (keycode == AKEYCODE_BUTTON_R2) g_input.gamepad[0].rt = is_down ? 255 : 0;
@@ -490,6 +497,9 @@ void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count
             push_wm_key_locked(is_down ? 0x0100u : 0x0101u, vk); // WM_KEYDOWN / WM_KEYUP
         }
     }
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "[P251-DIAG] key act=%d kc=%d src=0x%x vk=0x%x xbit=0x%x pad=%d",
+                        action, keycode, source, vk, xbit, (int)(from_pad || is_pad_btn));
 }
 
 void ac_input_clear_all() {
@@ -508,7 +518,12 @@ bool ac_input_get_xinput(uint32_t user_idx, AcXInputSnapshot& out) {
     // postlift249: Expose a clean neutral connected XInput slot 0 (no phantom input)
     // so XInputGetState polling stays active across Title -> Menu -> Gameplay.
     out.packet = g_input.xinput_packet;
-    out.buttons = static_cast<uint16_t>(g_input.gamepad[0].buttons | g_input.gamepad[1].buttons);
+    const uint16_t live_btns = static_cast<uint16_t>(g_input.gamepad[0].buttons | g_input.gamepad[1].buttons);
+    out.buttons = static_cast<uint16_t>(live_btns | g_input.xinput_latched_buttons);
+    if (g_input.xinput_latched_buttons != 0u) {
+        out.packet++;
+        g_input.xinput_latched_buttons = 0u;
+    }
     out.lt = std::max(g_input.gamepad[0].lt, g_input.gamepad[1].lt);
     out.rt = std::max(g_input.gamepad[0].rt, g_input.gamepad[1].rt);
     out.lx = (std::abs((int)g_input.gamepad[1].lx) > std::abs((int)g_input.gamepad[0].lx)) ? g_input.gamepad[1].lx : g_input.gamepad[0].lx;
