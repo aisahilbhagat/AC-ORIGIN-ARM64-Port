@@ -2,7 +2,7 @@
 
 An ahead-of-time (AOT) static recompilation of **Assassin's Creed Origins** (**AnvilNext 2.0**, 273,567 unwind-valid x86-64 functions) into `arm64-v8a` C++20 for Android (`android-29`, 16 KB page-aligned), with native **Vulkan 1.1**, **AAudio**, **MediaCodec**, **Oodle (`ooz` + `LZB16`)**, and **LZO1X-1** backends — **zero JIT, zero emulator**.
 
-> **Fun Fact:** **No Claude Code, Codex, or premium AI models were used anywhere in this project** — all analysis, lifter fixes, Vulkan 1.1 rendering bring-up, AAudio/MediaCodec bridges, debugging, and documentation were built using **only cheap and free models**.
+> **Fun Fact:** **No Claude Code, Codex, or premium AI models were used anywhere in this project** — only free models were used (because I'm poor and a high school student), plus a human brain.
 >
 > **Clean-Room & Copyright Notice:** This repository contains **no game binaries, no `.forge`/`.pck`/`.bnk`/`.bk2`/`.mp4`/`.avi` assets, no `shaders.pack` or shader dumps, no cracked loaders, and no generated lifted C++ shards**. All addresses, struct layouts, ABI findings, and diagnostic notes are original engineering research. The only image files committed are 8 small runtime proof screenshots under `docs/screenshots/`. **Developers building the APK locally:** read the [Developer Disclaimer](#developer-disclaimer-building-the-apk-locally) first.
 
