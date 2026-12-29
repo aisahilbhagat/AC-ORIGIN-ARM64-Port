@@ -1936,8 +1936,10 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
         VkFormatProperties fp{};
         vkGetPhysicalDeviceFormatProperties(g->physical, tm.vk_format, &fp);
         if ((is_rtv_bind || (tm.vk_format != VK_FORMAT_D32_SFLOAT &&
+                             tm.vk_format != VK_FORMAT_D32_SFLOAT_S8_UINT &&
                              tm.vk_format != VK_FORMAT_D24_UNORM_S8_UINT &&
-                             tm.vk_format != VK_FORMAT_D16_UNORM)) &&
+                             tm.vk_format != VK_FORMAT_D16_UNORM &&
+                             tm.vk_format != VK_FORMAT_D16_UNORM_S8_UINT)) &&
             (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
             img_usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         }
@@ -2818,7 +2820,9 @@ HRESULT tramp_update_subresource(ac::CPUContext& c) {
 }
 
 static bool is_depth_vk(VkFormat f) {
-    return f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D16_UNORM;
+    return f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+           f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D16_UNORM ||
+           f == VK_FORMAT_D16_UNORM_S8_UINT;
 }
 
 static VkFormat dxgi_vertex_to_vk(uint32_t fmt, uint32_t& byte_sz) {
