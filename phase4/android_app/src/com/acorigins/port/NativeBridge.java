@@ -36,6 +36,9 @@ public final class NativeBridge {
     public static native void nativeMotionEvent(float lx, float ly, float rx, float ry,
                                                 float lt, float rt, float hatX, float hatY);
 
+    /** Forward touchscreen MotionEvent (letterbox-mapped to 1920x1080 cursor + LMB). */
+    public static native void nativeTouchEvent(int action, float x, float y, float viewW, float viewH);
+
     /** Clear all pressed keys/buttons/axes on pause or focus loss. */
     public static native void nativeClearInput();
 }

@@ -189,6 +189,10 @@ static void JNI_ClearInput(JNIEnv*, jclass) {
     ac_input_clear_all();
 }
 
+static void JNI_TouchEvent(JNIEnv*, jclass, jint action, jfloat x, jfloat y, jfloat viewW, jfloat viewH) {
+    ac_input_on_touch_event((int32_t)action, (float)x, (float)y, (float)viewW, (float)viewH);
+}
+
 static JNINativeMethod g_native_methods[] = {
     {"nativeGetAssetRoot", "()Ljava/lang/String;", (void*)JNI_GetAssetRoot},
     {"nativeSetAssetRoot", "(Ljava/lang/String;)V", (void*)JNI_SetAssetRoot},
@@ -197,6 +201,7 @@ static JNINativeMethod g_native_methods[] = {
     {"nativeStart", "()V", (void*)JNI_NativeStart},
     {"nativeKeyEvent", "(IIII)V", (void*)JNI_KeyEvent},
     {"nativeMotionEvent", "(FFFFFFFF)V", (void*)JNI_MotionEvent},
+    {"nativeTouchEvent", "(IFFFF)V", (void*)JNI_TouchEvent},
     {"nativeClearInput", "()V", (void*)JNI_ClearInput},
 };
 

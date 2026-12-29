@@ -107,6 +107,7 @@ struct AcXInputSnapshot {
 };
 void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count, int32_t source);
 void ac_input_on_motion_event(float lx, float ly, float rx, float ry, float lt, float rt, float hat_x, float hat_y);
+void ac_input_on_touch_event(int32_t action, float x, float y, float view_w, float view_h);
 void ac_input_clear_all();
 bool ac_input_get_xinput(uint32_t user_idx, AcXInputSnapshot& out);
 bool ac_input_pop_wm_key(uint32_t& msg, uint32_t& vk, bool remove);

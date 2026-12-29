@@ -31,8 +31,8 @@ struct InternalInputState {
         bool connected = false;
     } gamepad[2];
 
-    // RawInput mouse state
-    int64_t mouse_x = 0, mouse_y = 0;
+    // RawInput mouse state (default to 1920x1080 center so cursor isn't pinned at (0,0))
+    int64_t mouse_x = 960, mouse_y = 540;
     int64_t mouse_dx = 0, mouse_dy = 0;
     uint32_t mouse_buttons = 0;
 
@@ -502,6 +502,44 @@ void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count
     __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
                         "[P251-DIAG] key act=%d kc=%d src=0x%x vk=0x%x xbit=0x%x pad=%d",
                         action, keycode, source, vk, xbit, (int)(from_pad || is_pad_btn));
+}
+
+void ac_input_on_touch_event(int32_t action, float x, float y, float view_w, float view_h) {
+    // postlift253: Map 16:9 letterboxed touch view -> 1920x1080 guest cursor + RIM_TYPEMOUSE + VK_LBUTTON.
+    if (view_w <= 0.0f || view_h <= 0.0f) return;
+    constexpr float kGuestAspect = 16.0f / 9.0f;
+    float vp_x = 0.0f, vp_y = 0.0f, vp_w = view_w, vp_h = view_h;
+    if (view_w / view_h > kGuestAspect) {
+        vp_w = view_h * kGuestAspect;
+        vp_x = 0.5f * (view_w - vp_w);
+    } else {
+        vp_h = view_w / kGuestAspect;
+        vp_y = 0.5f * (view_h - vp_h);
+    }
+    const int64_t gx = std::clamp<int64_t>(static_cast<int64_t>((x - vp_x) * 1920.0f / vp_w), 0, 1919);
+    const int64_t gy = std::clamp<int64_t>(static_cast<int64_t>((y - vp_y) * 1080.0f / vp_h), 0, 1079);
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    const int32_t dx = static_cast<int32_t>(gx - g_input.mouse_x);
+    const int32_t dy = static_cast<int32_t>(gy - g_input.mouse_y);
+    g_input.mouse_x = gx;
+    g_input.mouse_y = gy;
+    g_input.mouse_dx += dx;
+    g_input.mouse_dy += dy;
+    uint16_t bf = 0;
+    if (action == 0) { // ACTION_DOWN
+        g_input.mouse_buttons |= 0x01u;
+        g_input.keys[0x01] = 1; // VK_LBUTTON
+        bf = 0x0001u;           // RI_MOUSE_LEFT_BUTTON_DOWN
+    } else if (action == 1 || action == 3) { // ACTION_UP / ACTION_CANCEL
+        g_input.mouse_buttons &= ~0x01u;
+        g_input.keys[0x01] = 0;
+        bf = 0x0002u;           // RI_MOUSE_LEFT_BUTTON_UP
+    }
+    if (dx != 0 || dy != 0) push_wm_mouse_locked(dx, dy, 0);
+    if (bf != 0) push_wm_mouse_locked(0, 0, bf);
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                        "[P253-DIAG] touch act=%d g=(%lld,%lld) d=(%d,%d) bf=0x%x",
+                        action, (long long)gx, (long long)gy, dx, dy, bf);
 }
 
 void ac_input_clear_all() {

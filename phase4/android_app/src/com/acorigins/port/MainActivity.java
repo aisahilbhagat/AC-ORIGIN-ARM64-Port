@@ -51,6 +51,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         surfaceView = new SurfaceView(this);
         surfaceView.setFocusable(true);
         surfaceView.setFocusableInTouchMode(true);
+        surfaceView.setOnTouchListener((v, ev) -> {
+            if (!engineStarted) return false;
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_MOVE ||
+                act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                NativeBridge.nativeTouchEvent(act, ev.getX(), ev.getY(), v.getWidth(), v.getHeight());
+                return true;
+            }
+            return false;
+        });
         surfaceView.getHolder().addCallback(this);
         root.addView(surfaceView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
