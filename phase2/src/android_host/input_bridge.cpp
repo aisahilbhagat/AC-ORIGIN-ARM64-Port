@@ -437,20 +437,10 @@ void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count
     if (action != AKEY_EVENT_ACTION_DOWN && action != AKEY_EVENT_ACTION_UP) return;
     const bool is_down = (action == AKEY_EVENT_ACTION_DOWN);
     const bool is_repeat = is_down && (repeat_count > 0);
-    static uint32_t s_log = 0;
     const uint32_t xbit = android_key_to_xinput(keycode);
     const uint8_t vk = android_key_to_vk(keycode);
     const bool from_pad = (source & (AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK)) != 0;
     const bool is_pad_btn = (keycode >= AKEYCODE_BUTTON_A && keycode <= AKEYCODE_BUTTON_MODE);
-
-    if (s_log < 16u && !is_repeat) {
-        ++s_log;
-#if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                            "input-key: act=%d kc=%d src=0x%x vk=0x%x xbit=0x%x",
-                            action, keycode, source, (unsigned)vk, xbit);
-#endif
-    }
 
     std::lock_guard<std::mutex> lk(g_input_mutex);
     if (xbit && (from_pad || is_pad_btn)) {
@@ -504,32 +494,6 @@ bool ac_input_pop_wm_key(uint32_t& msg, uint32_t& vk, bool remove) {
     vk  = g_input.wm_q[g_input.wm_tail].vk;
     if (remove) g_input.wm_tail = (g_input.wm_tail + 1u) & 63u;
     return true;
-}
-
-// Phase 3 removable self-test (verifies XInput deadzones/packet increment/mapping, resets clean).
-void ac_input_run_selftest() {
-    AcXInputSnapshot s0{}, s1{}, s2{};
-    bool ok = true;
-    ok = ok && !ac_input_get_xinput(0, s0); // initially disconnected
-    ac_input_on_motion_event(0.10f, 0.0f, 0.0f, 0.0f, 0.05f, 0.90f, 0.0f, -1.0f);
-    ok = ok && ac_input_get_xinput(0, s0) && s0.lx == 0 && s0.lt == 0 && s0.rt > 200 && (s0.buttons & 0x0001u);
-    const uint32_t p0 = s0.packet;
-    // Duplicate identical state must NOT bump packet number.
-    ac_input_on_motion_event(0.10f, 0.0f, 0.0f, 0.0f, 0.05f, 0.90f, 0.0f, -1.0f);
-    ok = ok && ac_input_get_xinput(0, s1) && s1.packet == p0;
-    // Real state change MUST bump packet number.
-    ac_input_on_key_event(AKEY_EVENT_ACTION_DOWN, AKEYCODE_BUTTON_A, 0, AINPUT_SOURCE_GAMEPAD);
-    ok = ok && ac_input_get_xinput(0, s2) && s2.packet == p0 + 1u && (s2.buttons & 0x1000u);
-    ac_input_on_key_event(AKEY_EVENT_ACTION_UP, AKEYCODE_BUTTON_A, 0, AINPUT_SOURCE_GAMEPAD);
-    {
-        std::lock_guard<std::mutex> lk(g_input_mutex);
-        g_input = InternalInputState{};
-    }
-#if defined(__ANDROID__)
-    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                        "input-selftest: %s (p0=%u p1=%u p2=%u rt=%u btn=0x%x)",
-                        ok ? "PASS" : "FAIL", p0, s1.packet, s2.packet, (unsigned)s0.rt, (unsigned)s2.buttons);
-#endif
 }
 
 } // namespace acshim

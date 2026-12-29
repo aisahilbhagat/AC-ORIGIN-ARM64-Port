@@ -613,26 +613,9 @@ extern "C" uint64_t sh_SetCursorPos(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_ClipCursor(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_ShowCursor(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetAsyncKeyState(CPUContext&, uint64_t* a) {
-    static uint32_t s_n = 0;
-    static uint32_t s_hit = 0;
     const uint32_t k = U32(a, 0) & 0xFF;
-    if (s_n < 4u) {
-        ++s_n;
-#if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "input-poll: GetAsyncKeyState vk=0x%x", k);
-#endif
-    }
     const InputState& s = input_state();
-    if (s.keys[k]) {
-        if (s_hit < 8u) {
-            ++s_hit;
-#if defined(__ANDROID__)
-            __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "input-hit: GetAsyncKeyState vk=0x%x down", k);
-#endif
-        }
-        return 0x8000u;
-    }
-    return 0;
+    return s.keys[k] ? 0x8000u : 0;
 }
 extern "C" uint64_t sh_GetKeyboardState(CPUContext&, uint64_t* a) {
     if (a[0]) {
@@ -690,13 +673,6 @@ extern "C" uint64_t sh_PeekMessageA(CPUContext&, uint64_t* a) {
             s64(a[0] + 0x10, vk);         // wParam
             s64(a[0] + 0x18, 0ull);       // lParam
             s32(a[0] + 0x20, now_ms());   // time
-        }
-        static uint32_t s_wm = 0;
-        if (s_wm < 8u) {
-            ++s_wm;
-#if defined(__ANDROID__)
-            __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "input-wm: msg=0x%x vk=0x%x rm=%d", msg, vk, (int)remove);
-#endif
         }
         return 1;
     }
@@ -1018,13 +994,6 @@ extern "C" uint64_t sh_WTSUnRegisterSessionNotification(CPUContext&, uint64_t*) 
 
 // ------------------------------------------------------------- xinput / dinput
 extern "C" uint64_t sh_XInputGetState(CPUContext&, uint64_t* a) {
-    static uint32_t s_n = 0;
-    if (s_n < 4u) {
-        ++s_n;
-#if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "input-poll: XInputGetState idx=%u", (unsigned)a[0]);
-#endif
-    }
     // postlift199: Correct Win32 16-byte XINPUT_STATE layout:
     //   +0 DWORD dwPacketNumber, +4 WORD wButtons, +6 BYTE bLeftTrigger,
     //   +7 BYTE bRightTrigger, +8..+15 SHORT sThumbLX/LY/RX/RY.

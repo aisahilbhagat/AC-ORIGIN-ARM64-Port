@@ -351,11 +351,6 @@ struct VkState {
     uint32_t max_texel_buf_elems = 65536u;
     bool device_lost = false;
     uint32_t device_lost_logs = 0;
-    bool trace_frame = false;
-    uint32_t trace_lines = 0;
-    struct IndRec { uint64_t buf; uint32_t off; uint64_t vs, ps; uint64_t ib_sz, vb0_sz; uint32_t vb0_str, idx_fmt; };
-    std::vector<IndRec> f675_ind;
-    bool cap_f675 = false;
     const char* last_submit_tag = "none";
     uint64_t last_cs_hash = 0;
     uint32_t last_cs_gx = 0, last_cs_gy = 0, last_cs_gz = 0;
@@ -364,7 +359,6 @@ struct VkState {
     bool has_tex_bc = false;
     bool has_draw_params = false;
     std::unordered_map<uint32_t, bool> fmt_sampled_cache;
-    std::unordered_set<uint64_t> logged_cs_hashes;
     VkImage dummy_image = VK_NULL_HANDLE;
     VkDeviceMemory dummy_image_mem = VK_NULL_HANDLE;
     VkImageView dummy_image_view = VK_NULL_HANDLE;
@@ -440,24 +434,6 @@ constexpr uint32_t kDxgiErrorNotFound = 0x887A0002u;
 extern uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots];
 extern uint64_t adapter_vtbl[kAdapterSlots];
 void build_vtables();
-
-static void dump_ind_recs_locked(const char* tag) {
-    if (!g) return;
-    VKLOG("F-IND(%s) count=%zu", tag, g->f675_ind.size());
-    for (size_t i = 0; i < g->f675_ind.size(); ++i) {
-        const auto& r = g->f675_ind[i];
-        uint32_t a[5]{};
-        auto abit = g->buffers.find(r.buf);
-        if (abit != g->buffers.end() && abit->second.mapped && (uint64_t)r.off + 20ull <= abit->second.size) {
-            std::memcpy(a, static_cast<const uint8_t*>(abit->second.mapped) + r.off, 20);
-        }
-        VKLOG("  IND[%zu] off=%u arg=(idx=%u inst=%u fi=%u bv=%d fs=%u) ib=%llu(f=%u) vb0=%llu(str=%u) vs=%016llx ps=%016llx",
-              i, r.off, a[0], a[1], a[2], (int32_t)a[3], a[4],
-              (unsigned long long)r.ib_sz, r.idx_fmt,
-              (unsigned long long)r.vb0_sz, r.vb0_str,
-              (unsigned long long)r.vs, (unsigned long long)r.ps);
-    }
-}
 
 // ---------------------------------------------------------------------
 // Guest object helpers
@@ -540,8 +516,6 @@ HRESULT query_interface_impl(ac::CPUContext& c) {
 
 // ---------------------------------------------------------------------
 // Vulkan util
-static void dump_ind_recs_locked(const char* tag);
-
 bool ok(VkResult r, const char* what) {
     if (r != VK_SUCCESS) {
         if (r == VK_ERROR_DEVICE_LOST && g) {
@@ -552,7 +526,6 @@ bool ok(VkResult r, const char* what) {
                       what, (int)r, g->last_submit_tag ? g->last_submit_tag : "none",
                       (unsigned long long)g->last_cs_hash,
                       g->last_cs_gx, g->last_cs_gy, g->last_cs_gz);
-                if (g->device_lost_logs == 1u) dump_ind_recs_locked("ON-LOST");
             }
             return false;
         }
@@ -3284,8 +3257,6 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
         } else if (rb.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
             iinfos.push_back({g->dummy_sampler, g->dummy_image_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
             w.pImageInfo = &iinfos.back();
-            static uint32_t s_comb_logs = 0;
-            if (s_comb_logs++ < 8u) VKWARN("binding fallback COMBINED_IMAGE_SAMPLER tag=%s set=%u b=%u", tag, set_idx, rb.binding);
         } else if (rb.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && g->dummy_storage_image_view) {
             VkImageView uview = g->dummy_storage_image_view;
             bool real = false;
@@ -3309,11 +3280,6 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
             }
             iinfos.push_back({VK_NULL_HANDLE, uview, VK_IMAGE_LAYOUT_GENERAL});
             w.pImageInfo = &iinfos.back();
-            static uint32_t s_simg_logs = 0;
-            if (s_simg_logs++ < 20u) {
-                VKLOG("binding STORAGE_IMAGE tag=%s set=%u b=%u -> %s(%ux%u dim=%u arr=%d)",
-                      tag, set_idx, rb.binding, real ? "REAL" : "DUMMY", tw, th, rb.dim, (int)rb.arrayed);
-            }
             if (diag_log) { char t[48]; std::snprintf(t, sizeof(t), " u%u=%s(%ux%u)", slot < 64u ? slot : rb.binding, real ? "R" : "D", tw, th); summary += t; }
         } else if ((rb.type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
                     rb.type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) && g->dummy_texel_buf_view) {
@@ -3343,15 +3309,8 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
             }
             tvinfos.push_back(tv);
             w.pTexelBufferView = &tvinfos.back();
-            static uint32_t s_txb_logs = 0;
-            if (s_txb_logs++ < 16u) {
-                VKLOG("binding TEXEL_BUFFER(type=%d) tag=%s set=%u b=%u dxgi=%u sty=%u sz=%llu -> %s",
-                      (int)rb.type, tag, set_idx, rb.binding, dfmt, rb.img_sampled_type, (unsigned long long)bsz, real ? "REAL" : "DUMMY");
-            }
             if (diag_log) { char t[48]; std::snprintf(t, sizeof(t), " tb%u=%s(%llu)", rb.binding, real ? "R" : "D", (unsigned long long)bsz); summary += t; }
         } else {
-            static uint32_t s_skip_logs = 0;
-            if (s_skip_logs++ < 16u) VKWARN("unhandled descriptor type=%d tag=%s set=%u b=%u", (int)rb.type, tag, set_idx, rb.binding);
             continue;
         }
         writes.push_back(w);
@@ -3536,10 +3495,6 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
             dss.depthTestEnable = d_en ? VK_TRUE : VK_FALSE;
             dss.depthWriteEnable = (d_en && d_wr) ? VK_TRUE : VK_FALSE;
             dss.depthCompareOp = (d_fn >= 1u && d_fn <= 8u) ? kCmp[d_fn] : VK_COMPARE_OP_LESS_OR_EQUAL;
-            static uint32_t s_dss_logs = 0;
-            if (s_dss_logs++ < 6u) {
-                VKLOG("DSS #%u: en=%u wr=%u fn=%u -> vkCmp=%d", s_dss_logs, d_en, d_wr, d_fn, (int)dss.depthCompareOp);
-            }
         }
     }
 
@@ -3630,8 +3585,7 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
         if (++g->pipelines_since_flush >= 16u) flush_pipeline_cache_locked("16-pipes-cs");
     }
     if (g->device_lost) return false;
-    const bool new_cs = (g->logged_cs_hashes.size() < 32u && g->logged_cs_hashes.insert(csh).second);
-    const bool diag = (g->counters.real_dispatches < 4u) || new_cs;
+    const bool diag = (g->counters.real_dispatches < 4u);
     const bool in_frame = (g->counters.real_draws > 0u);
     VkDescriptorPool cpool = in_frame ? g->desc_pool[g->frame_index] : g->oneshot_desc_pool;
     if (in_frame) {
@@ -3648,14 +3602,6 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
     uav_tex.erase(std::unique(uav_tex.begin(), uav_tex.end()), uav_tex.end());
     g->last_cs_hash = csh;
     g->last_cs_gx = gx; g->last_cs_gy = gy; g->last_cs_gz = gz;
-    if (new_cs) {
-        VKLOG("CS dispatch new #%zu: cs=%016llx (%u,%u,%u) bindings=%zu uavTex=%zu inFrame=%d",
-              g->logged_cs_hashes.size(), (unsigned long long)csh, gx, gy, gz, csit->second.refl.bindings.size(), uav_tex.size(), (int)in_frame);
-    }
-    if (g->trace_frame && g->trace_lines < 250u) {
-        g->trace_lines++;
-        VKLOG("F720 CS cs=%016llx (%u,%u,%u) uavTex=%zu", (unsigned long long)csh, gx, gy, gz, uav_tex.size());
-    }
     auto record_cs = [&](VkCommandBuffer cmd) {
         for (uint64_t rh : uav_tex) {
             auto tit = g->textures.find(rh);
@@ -3761,18 +3707,6 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
                     dtit->second.width == target_w && dtit->second.height == target_h) {
                     VkImageView dv = get_tex_dsv_view_locked(dtit->second);
                     if (dv) { depth_fmt = dtit->second.vk_format; depth_view = dv; depth_res = dit->second.resource; }
-                } else {
-                    static uint32_t s_dsv_skip = 0;
-                    if (s_dsv_skip++ < 8u) {
-                        VKLOG("dsv-skip #%u: target=%ux%u dsv_found=%d img=%d dsv=%ux%u vk=%d dxgi=%d",
-                              s_dsv_skip, target_w, target_h,
-                              dtit != g->textures.end(),
-                              (dtit != g->textures.end() && dtit->second.image) ? 1 : 0,
-                              dtit != g->textures.end() ? dtit->second.width : 0u,
-                              dtit != g->textures.end() ? dtit->second.height : 0u,
-                              dtit != g->textures.end() ? (int)dtit->second.vk_format : -1,
-                              dtit != g->textures.end() ? dtit->second.dxgi_format : -1);
-                    }
                 }
             }
         }
@@ -3798,13 +3732,7 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
                                               exact_rp, num_color, depth_view != VK_NULL_HANDLE);
     if (!pipe) return false;
 
-    static uint32_t s_post600_sc = 0;
-    const bool sc_post = is_sc && g->counters.real_draws >= 3005u && s_post600_sc < 8u;
-    if (sc_post) s_post600_sc++;
-    static uint32_t s_inst_diag = 0;
-    const bool inst_diag = (kind == kCmdDrawIndexedInstanced || kind == kCmdDrawInstanced) && s_inst_diag < 6u;
-    if (inst_diag) s_inst_diag++;
-    const bool diag = (is_sc ? (g->counters.real_draws < 8u) : (g->counters.offscreen_draws_real < 8u)) || sc_post || inst_diag;
+    const bool diag = is_sc ? (g->counters.real_draws < 8u) : (g->counters.offscreen_draws_real < 8u);
     VkDescriptorPool pool = g->desc_pool[g->frame_index];
     VkDescriptorSet ds0 = alloc_and_write_set_locked(pool, dsl0, 0, vsit->second.refl, st, diag,
                                                      is_sc ? "VS" : "OVS", is_sc ? 0u : num_color, is_sc ? nullptr : color_res);
@@ -3916,16 +3844,6 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
         auto abit = g->buffers.find(obj0);
         if (abit == g->buffers.end() || !abit->second.buffer || (uint64_t)u0 + 16ull > abit->second.size) return false;
         vkCmdDrawIndirect(cmd, abit->second.buffer, u0, 1, 0);
-        static uint32_t s_dind = 0;
-        if (s_dind++ < 4u) {
-            uint32_t a0 = 0, a1 = 0;
-            if (abit->second.mapped) {
-                const auto* p = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(abit->second.mapped) + u0);
-                a0 = p[0]; a1 = p[1];
-            }
-            VKLOG("DrawInd #%u: %ux%u off=%u arg=(%u,%u) vs=%016llx ps=%016llx [REAL]",
-                  s_dind, target_w, target_h, u0, a0, a1, (unsigned long long)vsh, (unsigned long long)psh);
-        }
     } else if (kind == kCmdDrawIndexed || kind == kCmdDrawIndexedInstanced || kind == kCmdDrawIndexedIndirect) {
         auto ibit = g->buffers.find(st.index_buf);
         if (ibit == g->buffers.end() || !ibit->second.buffer || st.index_off >= ibit->second.size) return false;
@@ -3936,37 +3854,11 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
         else {
             auto abit = g->buffers.find(obj0);
             if (abit == g->buffers.end() || !abit->second.buffer || (uint64_t)u0 + 20ull > abit->second.size) return false;
-            if (g->cap_f675 && g->f675_ind.size() < 40u) {
-                uint64_t vb0sz = 0;
-                if (st.vertex_bufs[0]) {
-                    auto vbit = g->buffers.find(st.vertex_bufs[0]);
-                    if (vbit != g->buffers.end()) vb0sz = vbit->second.size;
-                }
-                g->f675_ind.push_back({obj0, u0, vsh, psh, ibit->second.size, vb0sz, st.vb_strides[0], st.index_fmt});
-            }
-            // [DIAG: postlift208] keep DrawIdxInd live and dump exact GPU-written arg structs @f675
             vkCmdDrawIndexedIndirect(cmd, abit->second.buffer, u0, 1, 0);
-            static uint32_t s_diind = 0;
-            if (s_diind++ < 4u) {
-                uint32_t a0 = 0, a1 = 0;
-                if (abit->second.mapped) {
-                    const auto* p = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(abit->second.mapped) + u0);
-                    a0 = p[0]; a1 = p[1];
-                }
-                VKLOG("DrawIdxInd #%u: %ux%u off=%u arg=(%u,%u) vs=%016llx ps=%016llx [REAL]",
-                      s_diind, target_w, target_h, u0, a0, a1, (unsigned long long)vsh, (unsigned long long)psh);
-            }
         }
     }
     if (is_sc) g->counters.real_draws++;
     else g->counters.offscreen_draws_real++;
-    if (g->trace_frame && g->trace_lines < 250u) {
-        g->trace_lines++;
-        VKLOG("F720 DRW k=%u sc=%d u=(%u,%u,%u) %ux%u nrt=%u d=%d vs=%016llx ps=%016llx vk=%d",
-              (unsigned)kind, (int)is_sc, u0, u1, u2, target_w, target_h, num_color,
-              (int)(depth_view != VK_NULL_HANDLE), (unsigned long long)vsh, (unsigned long long)psh,
-              (int)color_fmts[0]);
-    }
     if (diag) {
         if (is_sc) {
             VKLOG("REAL DRAW #%llu: vs=%016llx ps=%016llx u=(%u,%u,%u) raw_vp=(%.0f,%.0f %.0fx%.0f) fit_vp=(%.0f,%.0f %.0fx%.0f) vk_vp=(%.0f,%.0f %.0fx%.0f) sc_rect=(0,0 %ux%u) guest_sc=(%d,%d %d,%d) -> sc=%ux%u [REAL]",
@@ -4060,12 +3952,6 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                     VkImage img = tit->second.image;
                     VkClearColorValue cc{{op.f[0], op.f[1], op.f[2], op.f[3]}};
                     VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                    if (g->trace_frame && g->trace_lines < 250u) {
-                        g->trace_lines++;
-                        VKLOG("F720 CLRRTV %ux%u fmt=%d rgba=(%.2f,%.2f,%.2f,%.2f)",
-                              tit->second.width, tit->second.height, tit->second.dxgi_format,
-                              op.f[0], op.f[1], op.f[2], op.f[3]);
-                    }
                     if (ensure_frame_cmd_locked()) {
                         end_active_rp_locked();
                         VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
@@ -4115,8 +4001,7 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                                              VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT, asp);
                         tit->second.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
                         static uint32_t s_cdsv_logs = 0;
-                        if (s_cdsv_logs++ < 4u || (g->trace_frame && g->trace_lines < 250u)) {
-                            if (g->trace_frame) g->trace_lines++;
+                        if (s_cdsv_logs++ < 4u) {
                             VKLOG("ClearDSV %ux%u vk=%d flags=0x%x d=%.3f s=%u [REAL]",
                                   tit->second.width, tit->second.height, (int)tit->second.vk_format, fl, op.f[0], op.u1);
                         }
@@ -4249,8 +4134,6 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                         b1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                         b1.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
                         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b1, 0, nullptr, 0, nullptr);
-                        static uint64_t s_cbuf_ok = 0;
-                        if (++s_cbuf_ok <= 4u) VKLOG("CopyBuf #%llu sub=%d off=(%llu->%llu) len=%llu [REAL]", (unsigned long long)s_cbuf_ok, (int)is_sub, (unsigned long long)soff, (unsigned long long)doff, (unsigned long long)len);
                     }
                 }
                 break;
@@ -4304,8 +4187,6 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                                              VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT, asp);
                         stit->second.layout = final_l;
                         dtit->second.layout = final_l;
-                        static uint64_t s_cimg_ok = 0;
-                        if (++s_cimg_ok <= 4u) VKLOG("CopyImg #%llu sub=%d %ux%u vk=%d [REAL]", (unsigned long long)s_cimg_ok, (int)is_sub, cw, ch, (int)dtit->second.vk_format);
                     }
                 }
             }
@@ -4329,8 +4210,6 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                 b1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                 b1.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b1, 0, nullptr, 0, nullptr);
-                static uint64_t s_cuavb_ok = 0;
-                if (++s_cuavb_ok <= 4u) VKLOG("ClearUAVBuf #%llu sz=%llu val=0x%08x [REAL]", (unsigned long long)s_cuavb_ok, (unsigned long long)bit->second.size, op.u0);
                 break;
             }
             auto tit = g->textures.find(uit->second.resource);
@@ -4354,8 +4233,6 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT);
                 tit->second.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                static uint64_t s_cuavt_ok = 0;
-                if (++s_cuavt_ok <= 4u) VKLOG("ClearUAVTex #%llu %ux%u vk=%d [REAL]", (unsigned long long)s_cuavt_ok, tit->second.width, tit->second.height, (int)tit->second.vk_format);
             }
             break;
         }
@@ -4608,7 +4485,6 @@ HRESULT tramp_finish_command_list(ac::CPUContext& c) {
 }
 
 // Swapchain trampolines
-static std::atomic<uint64_t> g_unimpl_ctx_hits[9]{};
 HRESULT tramp_present(ac::CPUContext& c) {
     (void)c;
     static uint64_t frame = 0;
@@ -4647,46 +4523,6 @@ HRESULT tramp_present(ac::CPUContext& c) {
             VKWARN("shader fallback summary @Present(frame=%llu): %llu unique shaders using builtin fallback",
                    (unsigned long long)frame, (unsigned long long)g_shader_fallback_total);
         }
-    }
-    if (g) {
-        if (frame >= 655 && frame <= 705) {
-            static uint64_t s_fms_prev = 0;
-            struct timespec ts{}; clock_gettime(CLOCK_MONOTONIC, &ts);
-            uint64_t now_ms = (uint64_t)ts.tv_sec * 1000ull + ts.tv_nsec / 1000000ull;
-            uint64_t dt = s_fms_prev ? (now_ms - s_fms_prev) : 0;
-            s_fms_prev = now_ms;
-            if (dt > 200 || (frame % 10) == 0) {
-                VKLOG("frame-dt f=%llu dt=%llums offReal=%llu idxInst=%llu inst=%llu",
-                      (unsigned long long)frame, (unsigned long long)dt,
-                      (unsigned long long)g->counters.offscreen_draws_real,
-                      (unsigned long long)g->counters.draw_idx_inst,
-                      (unsigned long long)g->counters.draw_inst);
-            }
-        }
-        if (frame >= 655 && frame <= 672) {
-            if (frame == 662 || frame == 666) {
-                if (g->device && !g->device_lost) vkDeviceWaitIdle(g->device);
-                dump_ind_recs_locked(frame == 662 ? "f661" : "f665");
-            }
-            g->f675_ind.clear();
-            g->cap_f675 = true;
-        } else if (frame == 673) {
-            g->cap_f675 = false;
-        }
-        if (frame == 721) {
-            VKLOG("unimpl-ctx-hits @721: DrawIdxInd=%llu DrawInd=%llu DispInd=%llu CopySub=%llu CopyRes=%llu ClrUAVu=%llu ClrUAVf=%llu GenMips=%llu Resolve=%llu",
-                  (unsigned long long)g_unimpl_ctx_hits[0].load(),
-                  (unsigned long long)g_unimpl_ctx_hits[1].load(),
-                  (unsigned long long)g_unimpl_ctx_hits[2].load(),
-                  (unsigned long long)g_unimpl_ctx_hits[3].load(),
-                  (unsigned long long)g_unimpl_ctx_hits[4].load(),
-                  (unsigned long long)g_unimpl_ctx_hits[5].load(),
-                  (unsigned long long)g_unimpl_ctx_hits[6].load(),
-                  (unsigned long long)g_unimpl_ctx_hits[7].load(),
-                  (unsigned long long)g_unimpl_ctx_hits[8].load());
-        }
-        if (frame == 720) { g->trace_frame = true; g->trace_lines = 0; VKLOG("F720 BEGIN"); }
-        else if (g->trace_frame && frame == 721) { g->trace_frame = false; VKLOG("F720 END lines=%u", g->trace_lines); }
     }
     ++frame;
     vk_backend_present();
@@ -4963,25 +4799,21 @@ uint64_t child_vtbl[kChildSlots]{};
 std::once_flag vtbl_once;
 
 static HRESULT tramp_unimpl_39(ac::CPUContext& c) {
-    g_unimpl_ctx_hits[0]++;
     CmdOp op{}; op.kind = kCmdDrawIndexedIndirect; op.obj0 = c.rdx; op.u0 = (uint32_t)c.r8;
     submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 static HRESULT tramp_unimpl_40(ac::CPUContext& c) {
-    g_unimpl_ctx_hits[1]++;
     CmdOp op{}; op.kind = kCmdDrawIndirect; op.obj0 = c.rdx; op.u0 = (uint32_t)c.r8;
     submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 static HRESULT tramp_unimpl_42(ac::CPUContext& c) {
-    g_unimpl_ctx_hits[2]++;
     CmdOp op{}; op.kind = kCmdDispatchIndirect; op.obj0 = c.rdx; op.u0 = (uint32_t)c.r8;
     submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 static HRESULT tramp_unimpl_46(ac::CPUContext& c) {
-    g_unimpl_ctx_hits[3]++;
     CmdOp op{}; op.kind = kCmdCopySubresourceRegion;
     op.obj0 = c.rdx; // pDst
     op.u0 = (uint32_t)c.r8; // DstSubresource
@@ -5002,14 +4834,12 @@ static HRESULT tramp_unimpl_46(ac::CPUContext& c) {
     return S_OK;
 }
 static HRESULT tramp_unimpl_47(ac::CPUContext& c) {
-    g_unimpl_ctx_hits[4]++;
     CmdOp op{}; op.kind = kCmdCopyResource;
     op.obj0 = c.rdx; op.obj1 = c.r8;
     submit_cmd_op(c.rcx, op);
     return S_OK;
 }
 static HRESULT tramp_unimpl_51(ac::CPUContext& c) {
-    g_unimpl_ctx_hits[5]++;
     CmdOp op{}; op.kind = kCmdClearUAVUint;
     op.obj0 = c.rdx;
     if (c.r8) {
@@ -5020,7 +4850,6 @@ static HRESULT tramp_unimpl_51(ac::CPUContext& c) {
     return S_OK;
 }
 static HRESULT tramp_unimpl_52(ac::CPUContext& c) {
-    g_unimpl_ctx_hits[6]++;
     CmdOp op{}; op.kind = kCmdClearUAVFloat;
     op.obj0 = c.rdx;
     if (c.r8) {
@@ -5033,8 +4862,8 @@ static HRESULT tramp_unimpl_52(ac::CPUContext& c) {
     submit_cmd_op(c.rcx, op);
     return S_OK;
 }
-static HRESULT tramp_unimpl_54(ac::CPUContext&) { g_unimpl_ctx_hits[7]++; return S_OK; }
-static HRESULT tramp_unimpl_57(ac::CPUContext&) { g_unimpl_ctx_hits[8]++; return S_OK; }
+static HRESULT tramp_unimpl_54(ac::CPUContext&) { return S_OK; }
+static HRESULT tramp_unimpl_57(ac::CPUContext&) { return S_OK; }
 
 void build_vtables() {
     std::call_once(vtbl_once, [] {
@@ -5340,8 +5169,8 @@ VkShaderModule vk_get_shader_module(uint64_t dxbc_hash, uint32_t stage) {
     g->shader_stats.pack_fallback++;
     spirv = builtin_spirv(stage <= 2u ? stage : 0u);
     const uint64_t n = ++g_shader_fallback_total;
-    if (n <= 35) {
-        VKWARN("shader %016llx (stage=%u) not in shaders.pack; using builtin fallback (sample %llu/35)",
+    if (n <= 5) {
+        VKWARN("shader %016llx (stage=%u) not in shaders.pack; using builtin fallback (sample %llu/5)",
                (unsigned long long)dxbc_hash, stage, (unsigned long long)n);
     } else if ((n % 1000) == 0) {
         VKWARN("shader fallback summary: %llu unique shaders using builtin fallback",

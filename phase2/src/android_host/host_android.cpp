@@ -276,7 +276,6 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         __android_log_print(ANDROID_LOG_ERROR, "ACOrigins",
                             "RegisterNatives failed: %d", (int)rc);
     }
-    ac_input_run_selftest(); // Phase 3 removable self-test (removed in Phase 5)
     return JNI_VERSION_1_6;
 }
 #endif
