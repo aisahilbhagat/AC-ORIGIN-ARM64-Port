@@ -499,9 +499,6 @@ void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count
             push_wm_key_locked(is_down ? 0x0100u : 0x0101u, vk); // WM_KEYDOWN / WM_KEYUP
         }
     }
-    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                        "[P251-DIAG] key act=%d kc=%d src=0x%x vk=0x%x xbit=0x%x pad=%d",
-                        action, keycode, source, vk, xbit, (int)(from_pad || is_pad_btn));
 }
 
 void ac_input_on_touch_event(int32_t action, float x, float y, float view_w, float view_h) {
@@ -537,9 +534,6 @@ void ac_input_on_touch_event(int32_t action, float x, float y, float view_w, flo
     }
     if (dx != 0 || dy != 0) push_wm_mouse_locked(dx, dy, 0);
     if (bf != 0) push_wm_mouse_locked(0, 0, bf);
-    __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                        "[P253-DIAG] touch act=%d g=(%lld,%lld) d=(%d,%d) bf=0x%x",
-                        action, (long long)gx, (long long)gy, dx, dy, bf);
 }
 
 void ac_input_clear_all() {

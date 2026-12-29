@@ -64,6 +64,7 @@ struct TextureMeta {
     VkImageView rtv_view = VK_NULL_HANDLE;
     VkImageView dsv_view = VK_NULL_HANDLE;
     VkImageView uav_view = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkImageView> sub_views; // keyed by (kind, mip, mip_cnt, slice, slice_cnt, fmt, flags)
     uint8_t desc_bytes[44]{}; // D3D11_TEXTURE2D_DESC
     bool has_desc = false;
     std::unordered_map<uint32_t, std::vector<uint8_t>> cpu_staging;
@@ -173,17 +174,29 @@ struct ManifestTier {
 struct RtvMeta {
     uint64_t resource = 0;
     uint32_t dxgi_format = 0;
+    uint32_t view_dim = 0;
+    uint32_t mip = 0;
+    uint32_t first_slice = 0;
+    uint32_t slice_cnt = 1;
     bool is_swapchain = false;
     uint32_t sc_index = 0;
 };
 struct DsvMeta {
     uint64_t resource = 0;
     uint32_t dxgi_format = 0;
+    uint32_t view_dim = 0;
+    uint32_t mip = 0;
+    uint32_t first_slice = 0;
+    uint32_t slice_cnt = 1;
 };
 struct SrvMeta {
     uint64_t resource = 0;
     uint32_t dxgi_format = 0;
     uint32_t view_dim = 0;
+    uint32_t base_mip = 0;
+    uint32_t mip_cnt = 0; // 0 or 0xFFFFFFFF = all remaining
+    uint32_t first_slice = 0;
+    uint32_t slice_cnt = 0; // 0 = default/all
 };
 struct UavMeta {
     uint64_t resource = 0;
@@ -391,6 +404,7 @@ struct VkState {
     bool active_is_sc = false;
     uint32_t active_num_rtvs = 0;
     uint64_t active_rtv_res[8]{};
+    bool active_rtv_gen[8]{};
     uint64_t active_dsv_res = 0;
     std::unordered_map<uint64_t, VkRenderPass> off_rp_cache;
     std::unordered_map<uint64_t, VkFramebuffer> off_fb_cache;
@@ -414,6 +428,7 @@ struct VkState {
     bool has_ind_blend = false;
     bool has_si_write_wo_fmt = false;
     bool has_si_read_wo_fmt = false;
+    bool has_dual_src_blend = false;
     std::unordered_map<uint32_t, bool> fmt_sampled_cache;
     VkImage dummy_image = VK_NULL_HANDLE;
     VkDeviceMemory dummy_image_mem = VK_NULL_HANDLE;
@@ -521,6 +536,7 @@ uint32_t g_max_frame_latency = 3;
 int32_t  g_gpu_thread_priority = 0;
 uint64_t g_shader_fallback_total = 0;
 uint64_t g_shader_fallback_last_present_logged = 0;
+
 constexpr uint32_t kDxgiErrorNotFound = 0x887A0002u;
 extern uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots];
 extern uint64_t adapter_vtbl[kAdapterSlots];
@@ -1398,19 +1414,22 @@ bool create_device_and_swapchain() {
     if (supported.shaderStorageImageReadWithoutFormat) enabled.shaderStorageImageReadWithoutFormat = VK_TRUE;
     if (supported.geometryShader) enabled.geometryShader = VK_TRUE;
     if (supported.tessellationShader) enabled.tessellationShader = VK_TRUE;
+    if (supported.dualSrcBlend) enabled.dualSrcBlend = VK_TRUE;
     g->has_tex_bc = (supported.textureCompressionBC == VK_TRUE);
     g->has_ind_blend = (enabled.independentBlend == VK_TRUE);
     g->has_cube_array = (enabled.imageCubeArray == VK_TRUE);
     g->has_si_write_wo_fmt = (enabled.shaderStorageImageWriteWithoutFormat == VK_TRUE);
     g->has_si_read_wo_fmt = (enabled.shaderStorageImageReadWithoutFormat == VK_TRUE);
-    VKLOG("features: aniso=%d nonSolid=%d depthClamp=%d dbClamp=%d indBl=%d cubeArr=%d fStore=%d gather=%d texBC=%d texASTC=%d siWwo=%d siRwo=%d geom=%d tess=%d",
+    g->has_dual_src_blend = (enabled.dualSrcBlend == VK_TRUE);
+    VKLOG("features: aniso=%d nonSolid=%d depthClamp=%d dbClamp=%d indBl=%d cubeArr=%d fStore=%d gather=%d texBC=%d texASTC=%d siWwo=%d siRwo=%d geom=%d tess=%d dualSrc=%d",
           (int)enabled.samplerAnisotropy, (int)enabled.fillModeNonSolid,
           (int)enabled.depthClamp, (int)enabled.depthBiasClamp,
           (int)enabled.independentBlend, (int)enabled.imageCubeArray,
           (int)enabled.fragmentStoresAndAtomics, (int)enabled.shaderImageGatherExtended,
           (int)supported.textureCompressionBC, (int)supported.textureCompressionASTC_LDR,
           (int)g->has_si_write_wo_fmt, (int)g->has_si_read_wo_fmt,
-          (int)supported.geometryShader, (int)supported.tessellationShader);
+          (int)supported.geometryShader, (int)supported.tessellationShader,
+          (int)g->has_dual_src_blend);
 
     auto probe_fmt = [&](VkFormat f) -> VkFormatFeatureFlags {
         VkFormatProperties fp{};
@@ -1852,6 +1871,8 @@ void destroy_state() {
             if (kv.second.rtv_view) vkDestroyImageView(g->device, kv.second.rtv_view, nullptr);
             if (kv.second.dsv_view) vkDestroyImageView(g->device, kv.second.dsv_view, nullptr);
             if (kv.second.uav_view) vkDestroyImageView(g->device, kv.second.uav_view, nullptr);
+            for (auto& sv : kv.second.sub_views) if (sv.second) vkDestroyImageView(g->device, sv.second, nullptr);
+            kv.second.sub_views.clear();
             if (!kv.second.swapchain_owned) {
                 if (kv.second.image) vkDestroyImage(g->device, kv.second.image, nullptr);
                 if (kv.second.memory) vkFreeMemory(g->device, kv.second.memory, nullptr);
@@ -1966,8 +1987,9 @@ void end_active_rp_locked() {
         for (uint32_t i = 0; i < g->active_num_rtvs; ++i) {
             auto tit = g->textures.find(g->active_rtv_res[i]);
             if (tit != g->textures.end() && tit->second.image && !tit->second.swapchain_owned) {
+                const VkImageLayout src_l = g->active_rtv_gen[i] ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 image_barrier(cmd, tit->second.image,
-                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                              src_l,
                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -2002,7 +2024,7 @@ void end_active_rp_locked() {
     g->active_w = g->active_h = 0;
     g->active_is_sc = false;
     g->active_num_rtvs = 0;
-    for (uint32_t i = 0; i < 8u; ++i) g->active_rtv_res[i] = 0;
+    for (uint32_t i = 0; i < 8u; ++i) { g->active_rtv_res[i] = 0; g->active_rtv_gen[i] = false; }
     g->active_dsv_res = 0;
 }
 
@@ -2349,17 +2371,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     const bool can_upload = initial_ptr && src && (hw_bcn_ok || (bpp != 0u && !is_bcn)) && bytes > 0u && total_bytes <= (512ull << 20) &&
                             (src_pitch == 0u || src_pitch >= row_bytes);
     if (is_bcn) {
-        if (hw_bcn_ok && can_upload) {
-            g->counters.bcn_hw_uploads++;
-            if (g->counters.bcn_hw_uploads >= 2364u) {
-                static uint32_t s_p252_bcn = 0;
-                if (s_p252_bcn++ < 24u) {
-                    VKLOG("[P252-DIAG] late BCn #%llu: %ux%u mips=%u arr=%u dxgi=%u bind=0x%x bytes=%llu",
-                          (unsigned long long)g->counters.bcn_hw_uploads, w, h, mips, arr_sz,
-                          fmt, bind_flags, (unsigned long long)total_bytes);
-                }
-            }
-        }
+        if (hw_bcn_ok && can_upload) g->counters.bcn_hw_uploads++;
         else g->counters.bcn_fallback_skips++;
     }
     if (can_upload) {
@@ -2479,6 +2491,59 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
             });
             tm.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
+    } else if (hw_bcn_ok && !can_upload && bytes > 0u && total_bytes <= (4ull << 20)) {
+        // Zero-init small init=0 BCn textures (e.g. #22 128x128x8 & #23 128x128x48 cube BC1_SRGB)
+        // so they leave VK_IMAGE_LAYOUT_UNDEFINED and satisfy SRV bindings cleanly instead of dummy-black.
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = total_bytes;
+        bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VkBuffer stg = VK_NULL_HANDLE;
+        VkDeviceMemory smem = VK_NULL_HANDLE;
+        if (ok(vkCreateBuffer(g->device, &bci, nullptr, &stg), "stg(bcn0)")) {
+            VkMemoryRequirements sreq{};
+            vkGetBufferMemoryRequirements(g->device, stg, &sreq);
+            VkMemoryAllocateInfo smai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            smai.allocationSize = sreq.size;
+            smai.memoryTypeIndex = mem_type(sreq.memoryTypeBits,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            if (smai.memoryTypeIndex != UINT32_MAX &&
+                ok(vkAllocateMemory(g->device, &smai, nullptr, &smem), "smem(bcn0)") &&
+                ok(vkBindBufferMemory(g->device, stg, smem, 0), "sbind(bcn0)")) {
+                void* mp = nullptr;
+                if (ok(vkMapMemory(g->device, smem, 0, VK_WHOLE_SIZE, 0, &mp), "smap(bcn0)")) {
+                    std::memset(mp, 0, (size_t)total_bytes);
+                    vkUnmapMemory(g->device, smem);
+                    std::vector<VkBufferImageCopy> regs;
+                    regs.reserve(arr_sz);
+                    for (uint32_t s = 0; s < arr_sz; ++s) {
+                        VkBufferImageCopy r{};
+                        r.bufferOffset = (uint64_t)s * bytes;
+                        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, s, 1};
+                        r.imageExtent = {w, h, 1};
+                        regs.push_back(r);
+                    }
+                    one_shot("tex2d_bcn_zero", [&](VkCommandBuffer cmd) {
+                        VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, alloc_mips, 0, arr_sz};
+                        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                        b.srcAccessMask = 0; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                        b.image = tm.image; b.subresourceRange = rng;
+                        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+                        vkCmdCopyBufferToImage(cmd, stg, tm.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)regs.size(), regs.data());
+                        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+                    });
+                    tm.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    VKLOG("BCn zero-init OK: %ux%u arr=%u cube=%d dxgi=%u (%llu B) [REAL:bcn-zero]",
+                          w, h, arr_sz, (int)is_cube, fmt, (unsigned long long)total_bytes);
+                }
+            }
+        }
+        if (stg) vkDestroyBuffer(g->device, stg, nullptr);
+        if (smem) vkFreeMemory(g->device, smem, nullptr);
     }
 
 
@@ -2850,6 +2915,21 @@ HRESULT tramp_create_srv(ac::CPUContext& c) {
             const auto* d = reinterpret_cast<const uint8_t*>(xlate(c.r8));
             sm.dxgi_format = *reinterpret_cast<const uint32_t*>(d + 0);
             sm.view_dim = *reinterpret_cast<const uint32_t*>(d + 4);
+            if (sm.view_dim == 4u || sm.view_dim == 8u || sm.view_dim == 9u) {
+                sm.base_mip = *reinterpret_cast<const uint32_t*>(d + 8);
+                sm.mip_cnt  = *reinterpret_cast<const uint32_t*>(d + 12);
+            } else if (sm.view_dim == 5u) {
+                sm.base_mip    = *reinterpret_cast<const uint32_t*>(d + 8);
+                sm.mip_cnt     = *reinterpret_cast<const uint32_t*>(d + 12);
+                sm.first_slice = *reinterpret_cast<const uint32_t*>(d + 16);
+                sm.slice_cnt   = *reinterpret_cast<const uint32_t*>(d + 20);
+            } else if (sm.view_dim == 10u) {
+                sm.base_mip    = *reinterpret_cast<const uint32_t*>(d + 8);
+                sm.mip_cnt     = *reinterpret_cast<const uint32_t*>(d + 12);
+                sm.first_slice = *reinterpret_cast<const uint32_t*>(d + 16);
+                const uint32_t nc = *reinterpret_cast<const uint32_t*>(d + 20);
+                sm.slice_cnt   = nc ? (nc * 6u) : 0u;
+            }
         }
         g->srvs[h] = sm;
     }
@@ -2882,7 +2962,21 @@ HRESULT tramp_create_rtv(ac::CPUContext& c) {
     if (h && g) {
         RtvMeta rm{};
         rm.resource = c.rdx;
-        if (c.r8) rm.dxgi_format = *reinterpret_cast<const uint32_t*>(xlate(c.r8));
+        if (c.r8) {
+            const auto* d = reinterpret_cast<const uint8_t*>(xlate(c.r8));
+            rm.dxgi_format = *reinterpret_cast<const uint32_t*>(d + 0);
+            rm.view_dim    = *reinterpret_cast<const uint32_t*>(d + 4);
+            if (rm.view_dim == 4u) {
+                rm.mip = *reinterpret_cast<const uint32_t*>(d + 8);
+            } else if (rm.view_dim == 5u) {
+                rm.mip         = *reinterpret_cast<const uint32_t*>(d + 8);
+                rm.first_slice = *reinterpret_cast<const uint32_t*>(d + 12);
+                rm.slice_cnt   = std::max(1u, *reinterpret_cast<const uint32_t*>(d + 16));
+            } else if (rm.view_dim == 7u) {
+                rm.first_slice = *reinterpret_cast<const uint32_t*>(d + 8);
+                rm.slice_cnt   = std::max(1u, *reinterpret_cast<const uint32_t*>(d + 12));
+            }
+        }
         auto tit = g->textures.find(c.rdx);
         if (tit != g->textures.end() && tit->second.swapchain_owned) {
             rm.is_swapchain = true;
@@ -2914,7 +3008,18 @@ HRESULT tramp_create_dsv(ac::CPUContext& c) {
     if (h && g) {
         DsvMeta dm{};
         dm.resource = c.rdx;
-        if (c.r8) dm.dxgi_format = *reinterpret_cast<const uint32_t*>(xlate(c.r8));
+        if (c.r8) {
+            const auto* d = reinterpret_cast<const uint8_t*>(xlate(c.r8));
+            dm.dxgi_format = *reinterpret_cast<const uint32_t*>(d + 0);
+            dm.view_dim    = *reinterpret_cast<const uint32_t*>(d + 4);
+            if (dm.view_dim == 3u) {
+                dm.mip = *reinterpret_cast<const uint32_t*>(d + 12);
+            } else if (dm.view_dim == 4u) {
+                dm.mip         = *reinterpret_cast<const uint32_t*>(d + 12);
+                dm.first_slice = *reinterpret_cast<const uint32_t*>(d + 16);
+                dm.slice_cnt   = std::max(1u, *reinterpret_cast<const uint32_t*>(d + 20));
+            }
+        }
         g->dsvs[h] = dm;
         static uint32_t s_dsv_logs = 0;
         if (s_dsv_logs < 8u) {
@@ -3070,34 +3175,6 @@ HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind, uint32_t stage) {
         if (g->initialized) {
             vk_get_shader_module(hash, stage);
             auto sit = g->shaders.find(hash);
-            if (p && n >= 32 && p[0] == 'D' && p[1] == 'X' && p[2] == 'B' && p[3] == 'C' &&
-                (sit == g->shaders.end() || !sit->second.is_real)) {
-                // [P247-TEMP] Dump missing DXBC blobs for offline ac_dxbc2spv -> shaders.pack repack.
-                static const char* kStageTag[6] = {"vs", "ps", "cs", "gs", "hs", "ds"};
-                static bool s_p247_mkdir = false;
-                static uint32_t s_p247_dumped = 0;
-                const std::string dump_dir = std::string(asset_root()) + "missing_dxbc";
-                if (!s_p247_mkdir) { mkdir(dump_dir.c_str(), 0775); s_p247_mkdir = true; }
-                char out_path[512];
-                const char* stag = (stage < 6u) ? kStageTag[stage] : "unk";
-                std::snprintf(out_path, sizeof(out_path), "%s/%016llx_%s.dxbc",
-                              dump_dir.c_str(), (unsigned long long)hash, stag);
-                struct stat st_buf{};
-                if (stat(out_path, &st_buf) != 0) {
-                    if (FILE* df = std::fopen(out_path, "wb")) {
-                        const size_t nw = std::fwrite(p, 1, (size_t)n, df);
-                        std::fclose(df);
-                        if (nw == (size_t)n) {
-                            ++s_p247_dumped;
-                            if (s_p247_dumped <= 64u) {
-                                VKLOG("[P247-TEMP] dumped missing shader #%u: %016llx_%s (%llu B)",
-                                      s_p247_dumped, (unsigned long long)hash, stag,
-                                      (unsigned long long)n);
-                            }
-                        }
-                    }
-                }
-            }
             if (stage == 0 && p && n >= 36) {
                 if (sit != g->shaders.end() && sit->second.isgn.empty()) {
                     extract_dxbc_isgn_params(p, n, sit->second.isgn);
@@ -3255,7 +3332,7 @@ HRESULT tramp_map(ac::CPUContext& c) {
                     c.rax = S_OK;
                     return S_OK;
                 }
-                if (map_type == 5u && !is_def_m && it->second.size > 0u && it->second.size <= kMaxSnapBufSize &&
+                if (map_type == 5u && it->second.size > 0u && it->second.size <= kMaxSnapBufSize &&
                     g->initialized && g->dyn_buf && g->dyn_mapped) {
                     const size_t bsz = (size_t)it->second.size;
                     if (!it->second.has_cpu_mirror || it->second.cpu_mirror.len != bsz) {
@@ -3412,19 +3489,28 @@ HRESULT tramp_unmap(ac::CPUContext& c) {
                             }
                             const size_t len = hi - lo;
                             std::memcpy(bit->second.cpu_mirror.ptr + lo, data.ptr + lo, len);
-                            const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
-                            if (g->dyn_buf && g->dyn_mapped && aligned + len <= VkState::kDynSliceSize) {
-                                const uint64_t g_off = g->dyn_base() + aligned;
-                                std::memcpy(g->dyn_mapped + g_off, data.ptr + lo, len);
-                                g->dyn_cursor = aligned + len;
-                                if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
+                            if (is_def && g->deferred_snaps.size() < 4096u) {
+                                const uint64_t sid = g->next_snap_id++;
+                                g->deferred_snaps[sid] = std::vector<uint8_t>(data.ptr + lo, data.ptr + hi);
                                 CmdOp op{}; op.kind = kCmdCopyBufRegion;
-                                op.obj0 = res; op.obj1 = g_off; op.u0 = (uint32_t)lo; op.u1 = (uint32_t)len; op.u2 = 0u;
+                                op.obj0 = res; op.obj1 = sid; op.u0 = (uint32_t)lo; op.u1 = (uint32_t)len; op.u2 = 1u;
                                 submit_cmd_op(c.rcx, op);
                                 g->map_discard_snaps++;
-                            } else if (bit->second.mapped) {
-                                std::memcpy(static_cast<uint8_t*>(bit->second.mapped) + lo, data.ptr + lo, len);
-                                g->dyn_fallbacks++;
+                            } else {
+                                const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
+                                if (g->dyn_buf && g->dyn_mapped && aligned + len <= VkState::kDynSliceSize) {
+                                    const uint64_t g_off = g->dyn_base() + aligned;
+                                    std::memcpy(g->dyn_mapped + g_off, data.ptr + lo, len);
+                                    g->dyn_cursor = aligned + len;
+                                    if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
+                                    CmdOp op{}; op.kind = kCmdCopyBufRegion;
+                                    op.obj0 = res; op.obj1 = g_off; op.u0 = (uint32_t)lo; op.u1 = (uint32_t)len; op.u2 = 0u;
+                                    submit_cmd_op(c.rcx, op);
+                                    g->map_discard_snaps++;
+                                } else if (bit->second.mapped) {
+                                    std::memcpy(static_cast<uint8_t*>(bit->second.mapped) + lo, data.ptr + lo, len);
+                                    g->dyn_fallbacks++;
+                                }
                             }
                             off = hi;
                         }
@@ -3439,8 +3525,9 @@ HRESULT tramp_unmap(ac::CPUContext& c) {
                     } else {
                         const uint8_t* src_ptr = data.ptr;
                         const size_t src_len = data.len;
-                        if (snap_type == 4u && src_len == (size_t)bit->second.size && bit->second.size > (1ull << 20)) {
-                            // O(1) swap avoids a 3 MiB memcpy on every WRITE_DISCARD.
+                        if (snap_type == 4u && src_len == (size_t)bit->second.size) {
+                            // O(1) swap keeps cpu_mirror valid for ALL <=4 MiB WRITE_DISCARD buffers
+                            // so subsequent WRITE_NO_OVERWRITE page-diffs never resurrect stale mapped bytes.
                             std::swap(bit->second.cpu_mirror, data);
                             bit->second.has_cpu_mirror = true;
                             src_ptr = bit->second.cpu_mirror.ptr;
@@ -3576,10 +3663,15 @@ HRESULT tramp_update_subresource(ac::CPUContext& c) {
             if (depth_pitch) n = std::min<uint64_t>(n, (uint64_t)depth_pitch);
             else if (pitch) n = std::min<uint64_t>(n, (uint64_t)pitch);
         }
-        it->second.has_cpu_mirror = false;
+        auto cit = g->ctx_states.find(c.rcx);
+        const bool is_def = (cit != g->ctx_states.end() && cit->second.is_deferred);
+        if (!is_def && it->second.has_cpu_mirror && it->second.cpu_mirror.ptr &&
+            dst_off + n <= it->second.cpu_mirror.len) {
+            std::memcpy(it->second.cpu_mirror.ptr + dst_off, src, (size_t)n);
+        } else if (!is_def) {
+            it->second.has_cpu_mirror = false;
+        }
         if (n > 0u && n <= (1ull << 20) && g->initialized && it->second.buffer && g->dyn_buf && g->dyn_mapped) {
-            auto cit = g->ctx_states.find(c.rcx);
-            const bool is_def = (cit != g->ctx_states.end() && cit->second.is_deferred);
             if (is_def && g->deferred_snaps.size() < 4096u) {
                 const uint64_t sid = g->next_snap_id++;
                 std::vector<uint8_t> tmp(static_cast<const uint8_t*>(src), static_cast<const uint8_t*>(src) + (size_t)n);
@@ -3755,6 +3847,10 @@ static VkBlendFactor dxgi_blend_to_vk(uint32_t b, bool alpha) {
         case 11: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
         case 14: return VK_BLEND_FACTOR_CONSTANT_COLOR;
         case 15: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+        case 16: return (g && g->has_dual_src_blend) ? VK_BLEND_FACTOR_SRC1_COLOR : VK_BLEND_FACTOR_SRC_COLOR;
+        case 17: return (g && g->has_dual_src_blend) ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR : VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+        case 18: return (g && g->has_dual_src_blend) ? VK_BLEND_FACTOR_SRC1_ALPHA : VK_BLEND_FACTOR_SRC_ALPHA;
+        case 19: return (g && g->has_dual_src_blend) ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         default: return alpha ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO;
     }
 }
@@ -3811,36 +3907,69 @@ static VkSampler get_vk_sampler_locked(uint64_t handle) {
     return g->dummy_sampler;
 }
 
-static VkImageView get_tex_rtv_view_locked(TextureMeta& tm) {
+static VkImageView get_tex_rtv_view_locked(TextureMeta& tm, uint32_t mip = 0u, uint32_t first_slice = 0u) {
     if (!g || !g->device || !tm.image || tm.swapchain_owned) return VK_NULL_HANDLE;
     if (is_depth_vk(tm.vk_format) || !(tm.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) return VK_NULL_HANDLE;
-    if (tm.rtv_view) return tm.rtv_view;
+    const uint32_t eff_mip = std::min(mip, std::max(1u, tm.alloc_mips) - 1u);
+    const uint32_t eff_sl  = std::min(first_slice, std::max(1u, tm.array_layers) - 1u);
+    if (eff_mip == 0u && eff_sl == 0u) {
+        if (tm.rtv_view) return tm.rtv_view;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = tm.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = tm.vk_format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(g->device, &vi, nullptr, &tm.rtv_view) != VK_SUCCESS) return VK_NULL_HANDLE;
+        return tm.rtv_view;
+    }
+    const uint64_t key = (1ull << 60) | ((uint64_t)eff_mip << 32) | (uint64_t)eff_sl;
+    auto it = tm.sub_views.find(key);
+    if (it != tm.sub_views.end()) return it->second;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = tm.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = tm.vk_format;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(g->device, &vi, nullptr, &tm.rtv_view) != VK_SUCCESS) return VK_NULL_HANDLE;
-    return tm.rtv_view;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, eff_mip, 1, eff_sl, 1};
+    VkImageView v = VK_NULL_HANDLE;
+    if (vkCreateImageView(g->device, &vi, nullptr, &v) != VK_SUCCESS) return VK_NULL_HANDLE;
+    tm.sub_views[key] = v;
+    return v;
 }
 
-static VkImageView get_tex_dsv_view_locked(TextureMeta& tm) {
+static VkImageView get_tex_dsv_view_locked(TextureMeta& tm, uint32_t mip = 0u, uint32_t first_slice = 0u) {
     if (!g || !g->device || !tm.image || tm.swapchain_owned) return VK_NULL_HANDLE;
     if (!is_depth_vk(tm.vk_format) || !(tm.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) return VK_NULL_HANDLE;
-    if (tm.dsv_view) return tm.dsv_view;
+    const uint32_t eff_mip = std::min(mip, std::max(1u, tm.alloc_mips) - 1u);
+    const uint32_t eff_sl  = std::min(first_slice, std::max(1u, tm.array_layers) - 1u);
+    if (eff_mip == 0u && eff_sl == 0u) {
+        if (tm.dsv_view) return tm.dsv_view;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = tm.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = tm.vk_format;
+        vi.subresourceRange = {depth_aspect_vk(tm.vk_format), 0, 1, 0, 1};
+        if (vkCreateImageView(g->device, &vi, nullptr, &tm.dsv_view) != VK_SUCCESS) return VK_NULL_HANDLE;
+        return tm.dsv_view;
+    }
+    const uint64_t key = (2ull << 60) | ((uint64_t)eff_mip << 32) | (uint64_t)eff_sl;
+    auto it = tm.sub_views.find(key);
+    if (it != tm.sub_views.end()) return it->second;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = tm.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = tm.vk_format;
-    vi.subresourceRange = {depth_aspect_vk(tm.vk_format), 0, 1, 0, 1};
-    if (vkCreateImageView(g->device, &vi, nullptr, &tm.dsv_view) != VK_SUCCESS) return VK_NULL_HANDLE;
-    return tm.dsv_view;
+    vi.subresourceRange = {depth_aspect_vk(tm.vk_format), eff_mip, 1, eff_sl, 1};
+    VkImageView v = VK_NULL_HANDLE;
+    if (vkCreateImageView(g->device, &vi, nullptr, &v) != VK_SUCCESS) return VK_NULL_HANDLE;
+    tm.sub_views[key] = v;
+    return v;
 }
 
-static VkRenderPass get_off_render_pass_locked(uint32_t num_color, const VkFormat* color_fmts, VkFormat depth_fmt) {
+static VkRenderPass get_off_render_pass_locked(uint32_t num_color, const VkFormat* color_fmts, VkFormat depth_fmt, uint32_t gen_rt_mask = 0u) {
     uint64_t key = 1469598103934665603ull;
     auto mix = [&](uint64_t v) { key ^= v; key *= 1099511628211ull; };
     mix(num_color);
+    mix(gen_rt_mask);
     for (uint32_t i = 0; i < num_color; ++i) mix((uint64_t)color_fmts[i]);
     mix((uint64_t)depth_fmt);
     auto it = g->off_rp_cache.find(key);
@@ -3851,15 +3980,16 @@ static VkRenderPass get_off_render_pass_locked(uint32_t num_color, const VkForma
     uint32_t natt = 0;
     for (uint32_t i = 0; i < num_color; ++i) {
         auto& a = atts[natt];
+        const VkImageLayout il = (gen_rt_mask & (1u << i)) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         a.format = color_fmts[i];
         a.samples = VK_SAMPLE_COUNT_1_BIT;
         a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        a.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        a.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        crefs[i] = {natt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        a.initialLayout = il;
+        a.finalLayout = il;
+        crefs[i] = {natt, il};
         natt++;
     }
     VkAttachmentReference dref{};
@@ -3934,7 +4064,9 @@ static VkFramebuffer get_off_framebuffer_locked(VkRenderPass rp, uint32_t w, uin
 }
 
 static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 1u, bool want_arr = false,
-                                           uint32_t srv_dxgi_fmt = 0u, uint32_t sampled_type = 0u) {
+                                           uint32_t srv_dxgi_fmt = 0u, uint32_t sampled_type = 0u,
+                                           uint32_t base_mip = 0u, uint32_t mip_cnt = 0u,
+                                           uint32_t first_slice = 0u, uint32_t slice_cnt = 0u) {
     if (!g || !g->device || !tm.image || tm.swapchain_owned) return VK_NULL_HANDLE;
     if (tm.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
         tm.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL &&
@@ -3946,6 +4078,38 @@ static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 
                               (srv_dxgi_fmt == 21u || srv_dxgi_fmt == 46u || sampled_type == 2u);
     const VkImageAspectFlags asp = is_d ? (want_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT)
                                         : VK_IMAGE_ASPECT_COLOR_BIT;
+    const uint32_t lvl_cnt = std::max(1u, tm.alloc_mips);
+    const uint32_t arr_cnt = std::max(1u, tm.array_layers);
+    const uint32_t eff_bm = std::min(base_mip, lvl_cnt - 1u);
+    const uint32_t eff_mc = (mip_cnt == 0u || mip_cnt == 0xFFFFFFFFu)
+                                ? (lvl_cnt - eff_bm)
+                                : std::max(1u, std::min(mip_cnt, lvl_cnt - eff_bm));
+    const uint32_t eff_fs = std::min(first_slice, arr_cnt - 1u);
+    const uint32_t eff_sc = (slice_cnt == 0u || slice_cnt == 0xFFFFFFFFu)
+                                ? (arr_cnt - eff_fs)
+                                : std::max(1u, std::min(slice_cnt, arr_cnt - eff_fs));
+    const bool sub_custom = (want_dim == 1u && !want_arr && !tm.is_3d &&
+                             (eff_bm != 0u || eff_mc != lvl_cnt || eff_fs != 0u));
+    if (sub_custom) {
+        const uint64_t key = (3ull << 60) | ((uint64_t)(want_stencil ? 1u : 0u) << 56) |
+                             ((uint64_t)((tm.dxgi_format == 65 || srv_dxgi_fmt == 65u) ? 1u : 0u) << 55) |
+                             ((uint64_t)eff_bm << 32) | ((uint64_t)eff_mc << 20) | (uint64_t)eff_fs;
+        auto sit = tm.sub_views.find(key);
+        if (sit != tm.sub_views.end()) return sit->second;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = tm.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = tm.vk_format;
+        if ((tm.dxgi_format == 65 || srv_dxgi_fmt == 65u) && !is_d) {
+            vi.components = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO,
+                             VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
+        }
+        vi.subresourceRange = {asp, eff_bm, eff_mc, eff_fs, 1};
+        VkImageView v = VK_NULL_HANDLE;
+        if (vkCreateImageView(g->device, &vi, nullptr, &v) != VK_SUCCESS) return VK_NULL_HANDLE;
+        tm.sub_views[key] = v;
+        return v;
+    }
     if (want_stencil && want_dim == 1u && !want_arr) {
         if (tm.srv_view_stencil) return tm.srv_view_stencil;
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -3968,7 +4132,6 @@ static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 
         return tm.srv_view;
     }
     if (tm.is_3d) return VK_NULL_HANDLE;
-    const uint32_t lvl_cnt = std::max(1u, tm.alloc_mips);
     if (want_dim == 3u) {
         if (!tm.is_cube || tm.array_layers < 6u) return VK_NULL_HANDLE;
         if (want_arr) {
@@ -4148,7 +4311,10 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
                                                   const ContextState& st, bool diag_log, const char* tag,
                                                   uint32_t num_active_rt = 0, const uint64_t* active_rt_res = nullptr,
                                                   std::vector<uint64_t>* out_uav_tex = nullptr,
-                                                  uint64_t active_dsv_res = 0) {
+                                                  uint64_t active_dsv_res = 0,
+                                                  const uint32_t* active_rt_mip = nullptr,
+                                                  const uint32_t* active_rt_slice = nullptr,
+                                                  uint32_t gen_rt_mask = 0u) {
     if (!pool || !dsl) return VK_NULL_HANDLE;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = pool;
@@ -4222,19 +4388,44 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
             if (slot < 128u && srvs[slot] && (rb.dim == 1u || rb.dim == 2u || rb.dim == 3u)) {
                 auto sit = g->srvs.find(srvs[slot]);
                 if (sit != g->srvs.end()) {
+                    bool disjoint_rt_ok = false;
+                    auto tit = g->textures.find(sit->second.resource);
                     for (uint32_t ai = 0; ai < num_active_rt; ++ai) {
-                        if (active_rt_res && active_rt_res[ai] == sit->second.resource) { rt_haz = true; break; }
+                        if (active_rt_res && active_rt_res[ai] == sit->second.resource) {
+                            bool disj = false;
+                            if (active_rt_mip && tit != g->textures.end() && (gen_rt_mask & (1u << ai))) {
+                                const uint32_t lc = std::max(1u, tit->second.alloc_mips);
+                                const uint32_t s_bm = std::min(sit->second.base_mip, lc - 1u);
+                                const uint32_t s_mc = (sit->second.mip_cnt == 0u || sit->second.mip_cnt == 0xFFFFFFFFu)
+                                                          ? (lc - s_bm)
+                                                          : std::max(1u, std::min(sit->second.mip_cnt, lc - s_bm));
+                                const uint32_t r_m = active_rt_mip[ai];
+                                if (r_m < s_bm || r_m >= s_bm + s_mc) disj = true;
+                                else if (active_rt_slice && tit->second.array_layers > 1u) {
+                                    const uint32_t ac = std::max(1u, tit->second.array_layers);
+                                    const uint32_t s_fs = std::min(sit->second.first_slice, ac - 1u);
+                                    const uint32_t s_sc = (sit->second.slice_cnt == 0u || sit->second.slice_cnt == 0xFFFFFFFFu)
+                                                              ? (ac - s_fs)
+                                                              : std::max(1u, std::min(sit->second.slice_cnt, ac - s_fs));
+                                    const uint32_t r_s = active_rt_slice[ai];
+                                    if (r_s < s_fs || r_s >= s_fs + s_sc) disj = true;
+                                }
+                            }
+                            if (disj) { disjoint_rt_ok = true; }
+                            else { rt_haz = true; break; }
+                        }
                     }
                     if (active_dsv_res && active_dsv_res == sit->second.resource) {
                         dsv_haz = true;
                     }
-                    auto tit = g->textures.find(sit->second.resource);
                     if (!rt_haz && !dsv_haz && tit != g->textures.end()) {
                         VkImageView v = get_tex_srv_view_locked(tit->second, rb.dim, rb.arrayed,
-                                                                sit->second.dxgi_format, rb.img_sampled_type);
+                                                                sit->second.dxgi_format, rb.img_sampled_type,
+                                                                sit->second.base_mip, sit->second.mip_cnt,
+                                                                sit->second.first_slice, sit->second.slice_cnt);
                         if (v) {
                             view = v; real = true; tw = tit->second.width; th = tit->second.height; rfmt = tit->second.dxgi_format;
-                            if (tit->second.layout == VK_IMAGE_LAYOUT_GENERAL) srv_layout = VK_IMAGE_LAYOUT_GENERAL;
+                            if (disjoint_rt_ok || tit->second.layout == VK_IMAGE_LAYOUT_GENERAL) srv_layout = VK_IMAGE_LAYOUT_GENERAL;
                             else if (is_depth_vk(tit->second.vk_format)) srv_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
                             if (!cs_uav_set.empty() &&
                                 std::find(cs_uav_set.begin(), cs_uav_set.end(), sit->second.resource) != cs_uav_set.end()) {
@@ -4402,7 +4593,7 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
         auto dit = g->ds_states.find(st.ds_state);
         if (dit != g->ds_states.end()) mix_bytes(dit->second.desc_bytes, 52u);
     }
-    for (int i = 0; i < 4; ++i) mix(st.vb_strides[i]);
+    for (int i = 0; i < 8; ++i) mix(st.vb_strides[i]);
     auto it = g->gfx_pipe_cache.find(key);
     if (it != g->gfx_pipe_cache.end()) return it->second;
 
@@ -4654,7 +4845,10 @@ static void collect_srv_needs_transition_locked(uint32_t set_idx, const ShaderRe
                                                 const ContextState& st, uint32_t num_active_rt,
                                                 const uint64_t* active_rt_res, uint64_t active_dsv_res,
                                                 const std::vector<uint64_t>& skip_set,
-                                                std::vector<uint64_t>& out_tex) {
+                                                std::vector<uint64_t>& out_tex,
+                                                const uint32_t* active_rt_mip = nullptr,
+                                                const uint32_t* active_rt_slice = nullptr,
+                                                uint32_t* out_gen_rt_mask = nullptr) {
     const uint64_t* srvs = (set_idx == 0) ? st.vs_srv : (set_idx == 1 ? st.ps_srv : st.cs_srv);
     for (const auto& rb : refl.bindings) {
         if (rb.set != set_idx || rb.type != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) continue;
@@ -4664,13 +4858,35 @@ static void collect_srv_needs_transition_locked(uint32_t set_idx, const ShaderRe
         if (sit == g->srvs.end() || !sit->second.resource) continue;
         const uint64_t rh = sit->second.resource;
         bool haz = (active_dsv_res && active_dsv_res == rh);
+        auto tit = g->textures.find(rh);
+        if (tit == g->textures.end() || !tit->second.image || tit->second.swapchain_owned) continue;
         for (uint32_t ai = 0; ai < num_active_rt && !haz; ++ai) {
-            if (active_rt_res && active_rt_res[ai] == rh) haz = true;
+            if (active_rt_res && active_rt_res[ai] == rh) {
+                bool disj = false;
+                if (active_rt_mip && out_gen_rt_mask) {
+                    const uint32_t lc = std::max(1u, tit->second.alloc_mips);
+                    const uint32_t s_bm = std::min(sit->second.base_mip, lc - 1u);
+                    const uint32_t s_mc = (sit->second.mip_cnt == 0u || sit->second.mip_cnt == 0xFFFFFFFFu)
+                                              ? (lc - s_bm)
+                                              : std::max(1u, std::min(sit->second.mip_cnt, lc - s_bm));
+                    const uint32_t r_m = active_rt_mip[ai];
+                    if (r_m < s_bm || r_m >= s_bm + s_mc) disj = true;
+                    else if (active_rt_slice && tit->second.array_layers > 1u) {
+                        const uint32_t ac = std::max(1u, tit->second.array_layers);
+                        const uint32_t s_fs = std::min(sit->second.first_slice, ac - 1u);
+                        const uint32_t s_sc = (sit->second.slice_cnt == 0u || sit->second.slice_cnt == 0xFFFFFFFFu)
+                                                  ? (ac - s_fs)
+                                                  : std::max(1u, std::min(sit->second.slice_cnt, ac - s_fs));
+                        const uint32_t r_s = active_rt_slice[ai];
+                        if (r_s < s_fs || r_s >= s_fs + s_sc) disj = true;
+                    }
+                }
+                if (disj) { *out_gen_rt_mask |= (1u << ai); }
+                else { haz = true; }
+            }
         }
         if (haz) continue;
         if (!skip_set.empty() && std::find(skip_set.begin(), skip_set.end(), rh) != skip_set.end()) continue;
-        auto tit = g->textures.find(rh);
-        if (tit == g->textures.end() || !tit->second.image || tit->second.swapchain_owned) continue;
         if (dxgi_is_bcn((uint32_t)tit->second.dxgi_format) && tit->second.layout == VK_IMAGE_LAYOUT_UNDEFINED) continue;
         const VkImageLayout want = is_depth_vk(tit->second.vk_format)
                                        ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
@@ -4877,6 +5093,9 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
     VkFormat color_fmts[8]{};
     VkImageView color_views[8]{};
     uint64_t color_res[8]{};
+    uint32_t color_mips[8]{};
+    uint32_t color_slices[8]{};
+    uint32_t gen_rt_mask = 0u;
     VkFormat depth_fmt = VK_FORMAT_UNDEFINED;
     VkImageView depth_view = VK_NULL_HANDLE;
     uint64_t depth_res = 0;
@@ -4891,13 +5110,19 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
                 if (rit == g->rtvs.end() || rit->second.is_swapchain) break;
                 auto tit = g->textures.find(rit->second.resource);
                 if (tit == g->textures.end() || !tit->second.image) break;
-                if (i == 0u) { target_w = tit->second.width; target_h = tit->second.height; }
-                else if (tit->second.width != target_w || tit->second.height != target_h) break;
-                VkImageView rtv_v = get_tex_rtv_view_locked(tit->second);
+                const uint32_t eff_mip = std::min(rit->second.mip, std::max(1u, tit->second.alloc_mips) - 1u);
+                const uint32_t eff_sl  = std::min(rit->second.first_slice, std::max(1u, tit->second.array_layers) - 1u);
+                const uint32_t mw = std::max(1u, tit->second.width >> eff_mip);
+                const uint32_t mh = std::max(1u, tit->second.height >> eff_mip);
+                if (i == 0u) { target_w = mw; target_h = mh; }
+                else if (mw != target_w || mh != target_h) break;
+                VkImageView rtv_v = get_tex_rtv_view_locked(tit->second, eff_mip, eff_sl);
                 if (!rtv_v) break;
                 color_fmts[num_color] = tit->second.vk_format;
                 color_views[num_color] = rtv_v;
                 color_res[num_color] = rit->second.resource;
+                color_mips[num_color] = eff_mip;
+                color_slices[num_color] = eff_sl;
                 num_color++;
             }
         }
@@ -4905,41 +5130,59 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
             auto dit = g->dsvs.find(st.bound_dsv);
             if (dit != g->dsvs.end()) {
                 auto dtit = g->textures.find(dit->second.resource);
-                if (dtit != g->textures.end() && dtit->second.image &&
-                    (num_color == 0u || (dtit->second.width == target_w && dtit->second.height == target_h))) {
-                    VkImageView dv = get_tex_dsv_view_locked(dtit->second);
-                    if (dv) {
-                        depth_fmt = dtit->second.vk_format;
-                        depth_view = dv;
-                        depth_res = dit->second.resource;
-                        if (num_color == 0u) { target_w = dtit->second.width; target_h = dtit->second.height; }
+                if (dtit != g->textures.end() && dtit->second.image) {
+                    const uint32_t dm = std::min(dit->second.mip, std::max(1u, dtit->second.alloc_mips) - 1u);
+                    const uint32_t ds_sl = std::min(dit->second.first_slice, std::max(1u, dtit->second.array_layers) - 1u);
+                    const uint32_t dw = std::max(1u, dtit->second.width >> dm);
+                    const uint32_t dh = std::max(1u, dtit->second.height >> dm);
+                    if (num_color == 0u || (dw == target_w && dh == target_h)) {
+                        VkImageView dv = get_tex_dsv_view_locked(dtit->second, dm, ds_sl);
+                        if (dv) {
+                            depth_fmt = dtit->second.vk_format;
+                            depth_view = dv;
+                            depth_res = dit->second.resource;
+                            if (num_color == 0u) { target_w = dw; target_h = dh; }
+                        }
                     }
                 }
             }
         }
         if ((num_color == 0u && depth_view == VK_NULL_HANDLE) || !target_w || !target_h) return false;
-        target_rp = get_off_render_pass_locked(num_color, color_fmts, depth_fmt);
+    }
+
+    if (!ensure_frame_cmd_locked()) return false;
+    std::vector<uint64_t> srv_tex;
+    const std::vector<uint64_t> no_skip;
+    collect_srv_needs_transition_locked(0u, vsit->second.refl, st, is_sc ? 0u : num_color, is_sc ? nullptr : color_res, is_sc ? 0ull : depth_res, no_skip, srv_tex,
+                                        is_sc ? nullptr : color_mips, is_sc ? nullptr : color_slices, is_sc ? nullptr : &gen_rt_mask);
+    if (has_ps) {
+        collect_srv_needs_transition_locked(1u, psit->second.refl, st, is_sc ? 0u : num_color, is_sc ? nullptr : color_res, is_sc ? 0ull : depth_res, no_skip, srv_tex,
+                                            is_sc ? nullptr : color_mips, is_sc ? nullptr : color_slices, is_sc ? nullptr : &gen_rt_mask);
+    }
+    if (!is_sc) {
+        target_rp = get_off_render_pass_locked(num_color, color_fmts, depth_fmt, gen_rt_mask);
         if (!target_rp) return false;
         target_fb = get_off_framebuffer_locked(target_rp, target_w, target_h, num_color, color_views, depth_view);
         if (!target_fb) return false;
     }
-
-    if (!ensure_frame_cmd_locked()) return false;
     bool need_rp_switch = is_sc ? (!g->active_is_sc || g->active_fb != g->framebuffers[g->image_index])
                                 : (g->active_is_sc || g->active_rp != target_rp || g->active_fb != target_fb);
-    std::vector<uint64_t> srv_tex;
-    const std::vector<uint64_t> no_skip;
-    collect_srv_needs_transition_locked(0u, vsit->second.refl, st, is_sc ? 0u : num_color, is_sc ? nullptr : color_res, is_sc ? 0ull : depth_res, no_skip, srv_tex);
-    if (has_ps) {
-        collect_srv_needs_transition_locked(1u, psit->second.refl, st, is_sc ? 0u : num_color, is_sc ? nullptr : color_res, is_sc ? 0ull : depth_res, no_skip, srv_tex);
-    }
     if (!srv_tex.empty()) {
         std::sort(srv_tex.begin(), srv_tex.end());
         srv_tex.erase(std::unique(srv_tex.begin(), srv_tex.end()), srv_tex.end());
+        if (gen_rt_mask) {
+            for (uint32_t i = 0; i < num_color; ++i) {
+                if (gen_rt_mask & (1u << i)) {
+                    srv_tex.erase(std::remove(srv_tex.begin(), srv_tex.end(), color_res[i]), srv_tex.end());
+                }
+            }
+        }
         end_active_rp_locked();
         need_rp_switch = true;
-        transition_srvs_for_read_locked(g->frame_cmd[g->frame_index], srv_tex,
-                                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        if (!srv_tex.empty()) {
+            transition_srvs_for_read_locked(g->frame_cmd[g->frame_index], srv_tex,
+                                            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
     } else if (need_rp_switch) {
         end_active_rp_locked();
     }
@@ -4957,10 +5200,12 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
     const bool diag = is_sc ? (g->counters.real_draws < 8u) : (g->counters.offscreen_draws_real < 8u);
     VkDescriptorPool pool = g->desc_pool[g->frame_index];
     VkDescriptorSet ds0 = alloc_and_write_set_locked(pool, dsl0, 0, vsit->second.refl, st, diag,
-                                                     is_sc ? "VS" : "OVS", is_sc ? 0u : num_color, is_sc ? nullptr : color_res, nullptr, is_sc ? 0ull : depth_res);
+                                                     is_sc ? "VS" : "OVS", is_sc ? 0u : num_color, is_sc ? nullptr : color_res, nullptr, is_sc ? 0ull : depth_res,
+                                                     is_sc ? nullptr : color_mips, is_sc ? nullptr : color_slices, gen_rt_mask);
     ShaderReflection empty_refl{};
     VkDescriptorSet ds1 = alloc_and_write_set_locked(pool, dsl1, 1, has_ps ? psit->second.refl : empty_refl, st, diag && has_ps,
-                                                     is_sc ? "PS" : "OPS", is_sc ? 0u : num_color, is_sc ? nullptr : color_res, nullptr, is_sc ? 0ull : depth_res);
+                                                     is_sc ? "PS" : "OPS", is_sc ? 0u : num_color, is_sc ? nullptr : color_res, nullptr, is_sc ? 0ull : depth_res,
+                                                     is_sc ? nullptr : color_mips, is_sc ? nullptr : color_slices, gen_rt_mask);
     if (!ds0 || !ds1) return false;
 
     VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
@@ -4971,13 +5216,15 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
             auto tit = g->textures.find(color_res[i]);
             if (tit != g->textures.end()) {
                 const VkImageLayout old_l = tit->second.layout;
+                const bool use_g = (gen_rt_mask & (1u << i)) != 0u;
+                const VkImageLayout dst_l = use_g ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 const bool undef = (old_l == VK_IMAGE_LAYOUT_UNDEFINED);
-                image_barrier(cmd, tit->second.image, old_l, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                image_barrier(cmd, tit->second.image, old_l, dst_l,
                               undef ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | (use_g ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0u),
                               undef ? 0u : (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
-                              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-                tit->second.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | (use_g ? VK_ACCESS_SHADER_READ_BIT : 0u));
+                tit->second.layout = dst_l;
             }
         }
         if (depth_res) {
@@ -5005,7 +5252,10 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
         g->active_h = target_h;
         g->active_is_sc = false;
         g->active_num_rtvs = num_color;
-        for (uint32_t i = 0; i < num_color; ++i) g->active_rtv_res[i] = color_res[i];
+        for (uint32_t i = 0; i < num_color; ++i) {
+            g->active_rtv_res[i] = color_res[i];
+            g->active_rtv_gen[i] = (gen_rt_mask & (1u << i)) != 0u;
+        }
         g->active_dsv_res = depth_res;
     }
 
@@ -5200,7 +5450,9 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                     g->counters.clear_offscreen++;
                     VkImage img = tit->second.image;
                     VkClearColorValue cc{{op.f[0], op.f[1], op.f[2], op.f[3]}};
-                    VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                    const uint32_t cmip = std::min(it->second.mip, std::max(1u, tit->second.alloc_mips) - 1u);
+                    const uint32_t csl = std::min(it->second.first_slice, std::max(1u, tit->second.array_layers) - 1u);
+                    VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, cmip, 1, csl, 1};
                     if (ensure_frame_cmd_locked()) {
                         end_active_rp_locked();
                         VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
@@ -5474,6 +5726,10 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                 auto sit = g->deferred_snaps.find(op.obj1);
                 if (sit != g->deferred_snaps.end()) {
                     const uint64_t csz = std::min<uint64_t>(len, sit->second.size());
+                    if (dbit->second.has_cpu_mirror && dbit->second.cpu_mirror.ptr &&
+                        dst_off + csz <= dbit->second.cpu_mirror.len) {
+                        std::memcpy(dbit->second.cpu_mirror.ptr + dst_off, sit->second.data(), (size_t)csz);
+                    }
                     const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
                     if (g->dyn_buf && g->dyn_mapped && aligned + csz <= VkState::kDynSliceSize) {
                         const uint64_t g_off = g->dyn_base() + aligned;
@@ -6300,8 +6556,6 @@ static HRESULT tramp_unimpl_54(ac::CPUContext& c) {
     return S_OK;
 }
 static HRESULT tramp_unimpl_57(ac::CPUContext&) {
-    static uint32_t s_res_log = 0;
-    if (s_res_log++ < 4u) VKWARN("[P252-DIAG] ResolveSubresource called (#%u) [STUB:no-op]", s_res_log);
     return S_OK;
 }
 
