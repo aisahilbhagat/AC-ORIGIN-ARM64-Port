@@ -2598,6 +2598,9 @@ uint64_t create_buffer(uint64_t desc_ptr, uint64_t initial_ptr) {
                 if (initial_ptr) {
                     const void* src = *reinterpret_cast<const void* const*>(initial_ptr);
                     if (src) std::memcpy(bm.mapped, src, (size_t)size);
+                    else if (size <= (256ull << 20)) std::memset(bm.mapped, 0, (size_t)size);
+                } else if (size <= (256ull << 20)) {
+                    std::memset(bm.mapped, 0, (size_t)size);
                 }
             } else {
                 if (bm.buffer) { vkDestroyBuffer(g->device, bm.buffer, nullptr); bm.buffer = VK_NULL_HANDLE; }
@@ -3325,6 +3328,7 @@ HRESULT tramp_map(ac::CPUContext& c) {
                     }
                     void* ptr = snap.shadow.ptr;
                     if (!ptr) { c.rax = E_FAIL; return E_FAIL; }
+                    std::memset(ptr, 0, (size_t)it->second.size);
                     g->pending_map_snaps.push_back(std::move(snap));
                     *reinterpret_cast<void**>(mapped) = ptr;
                     *reinterpret_cast<uint32_t*>(mapped + 8) = 0;
@@ -5042,12 +5046,15 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
         }
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
-                           VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                           VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+                           VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+                           VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
                            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+                             VK_PIPELINE_STAGE_HOST_BIT,
                              0, 1, &mb, 0, nullptr, 0, nullptr);
     };
     bool submitted = true;
@@ -5729,6 +5736,12 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                     if (dbit->second.has_cpu_mirror && dbit->second.cpu_mirror.ptr &&
                         dst_off + csz <= dbit->second.cpu_mirror.len) {
                         std::memcpy(dbit->second.cpu_mirror.ptr + dst_off, sit->second.data(), (size_t)csz);
+                    } else if (dst_off == 0u && csz == dbit->second.size && dbit->second.size <= (4ull << 20)) {
+                        dbit->second.cpu_mirror.ensure_nozero((size_t)csz);
+                        if (dbit->second.cpu_mirror.ptr) {
+                            std::memcpy(dbit->second.cpu_mirror.ptr, sit->second.data(), (size_t)csz);
+                            dbit->second.has_cpu_mirror = true;
+                        }
                     }
                     const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
                     if (g->dyn_buf && g->dyn_mapped && aligned + csz <= VkState::kDynSliceSize) {
@@ -5760,9 +5773,10 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                 vkCmdCopyBuffer(cmd, g->dyn_buf, dbit->second.buffer, 1, &bc);
                 VkMemoryBarrier b1{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
                 b1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                b1.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
-                                   VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
-                                   VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+                b1.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+                                   VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+                                   VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                   VK_ACCESS_HOST_READ_BIT | VK_ACCESS_MEMORY_READ_BIT;
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                      0, 1, &b1, 0, nullptr, 0, nullptr);
             }
