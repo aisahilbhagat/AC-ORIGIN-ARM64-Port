@@ -118,6 +118,40 @@ struct ShaderMeta {
     std::vector<IsgnParam> isgn;
 };
 
+struct SnapBuf {
+    uint8_t* ptr = nullptr;
+    size_t len = 0;
+    size_t cap = 0;
+    SnapBuf() = default;
+    SnapBuf(const SnapBuf&) = delete;
+    SnapBuf& operator=(const SnapBuf&) = delete;
+    SnapBuf(SnapBuf&& o) noexcept : ptr(o.ptr), len(o.len), cap(o.cap) {
+        o.ptr = nullptr; o.len = o.cap = 0;
+    }
+    SnapBuf& operator=(SnapBuf&& o) noexcept {
+        if (this != &o) {
+            reset();
+            ptr = o.ptr; len = o.len; cap = o.cap;
+            o.ptr = nullptr; o.len = o.cap = 0;
+        }
+        return *this;
+    }
+    ~SnapBuf() { reset(); }
+    void reset() { if (ptr) std::free(ptr); ptr = nullptr; len = cap = 0; }
+    bool empty() const { return len == 0 || !ptr; }
+    void ensure_nozero(size_t n) {
+        if (n > cap) {
+            const size_t alloc_n = n ? n : 1u;
+            void* np = std::malloc(alloc_n);
+            if (!np) { len = 0; return; }
+            if (ptr) std::free(ptr);
+            ptr = static_cast<uint8_t*>(np);
+            cap = alloc_n;
+        }
+        len = n;
+    }
+};
+
 struct BufferMeta {
     uint64_t size = 0;
     uint64_t bind_flags = 0;
@@ -127,7 +161,7 @@ struct BufferMeta {
     uint8_t desc_bytes[24]{}; // D3D11_BUFFER_DESC
     bool has_desc = false;
     bool has_cpu_mirror = false;
-    std::vector<uint8_t> cpu_mirror;
+    SnapBuf cpu_mirror;
     std::unordered_map<uint32_t, VkBufferView> texel_views;
 };
 
@@ -337,7 +371,7 @@ struct VkState {
     std::vector<VkImageView> views;
     VkRenderPass render_pass = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> framebuffers;
-    static constexpr uint32_t kFrames = 1;
+    static constexpr uint32_t kFrames = 1; // keep 1 for Phase C bring-up; kFrames=2 verified +52% FPS in postlift248b
     VkSemaphore image_available[kFrames]{};
     VkSemaphore render_finished[kFrames]{};
     VkFence in_flight[kFrames]{};
@@ -402,20 +436,26 @@ struct VkState {
     VkBuffer dummy_buffer = VK_NULL_HANDLE;
     VkDeviceMemory dummy_buffer_mem = VK_NULL_HANDLE;
     VkBufferView dummy_texel_buf_view = VK_NULL_HANDLE;
-    static constexpr uint64_t kDynBufSize = 64ull << 20;
+    static constexpr uint64_t kDynSliceSize = 64ull << 20;
+    static constexpr uint64_t kDynBufSize = kDynSliceSize * kFrames;
     VkBuffer dyn_buf = VK_NULL_HANDLE;
     VkDeviceMemory dyn_buf_mem = VK_NULL_HANDLE;
     uint8_t* dyn_mapped = nullptr;
     uint64_t dyn_cursor = 0;
     uint64_t dyn_peak = 0;
+    uint64_t dyn_base() const { return (uint64_t)frame_index * kDynSliceSize; }
     uint64_t next_snap_id = 1;
     struct PendingMapSnap {
         uint64_t ctx = 0;
         uint64_t res = 0;
         uint32_t map_type = 0;
-        std::vector<uint8_t> shadow;
+        SnapBuf shadow;
     };
     std::vector<PendingMapSnap> pending_map_snaps;
+    std::vector<SnapBuf> snap_pool;
+    uint64_t snap_pool_hits = 0;
+    uint64_t snap_pool_allocs = 0;
+    uint64_t m5_copy_bytes = 0;
     std::unordered_map<uint64_t, std::vector<uint8_t>> deferred_snaps;
     uint64_t map_discard_snaps = 0;
     uint64_t upd_buf_snaps = 0;
@@ -1861,6 +1901,7 @@ void destroy_state() {
         if (g->dyn_buf) { vkDestroyBuffer(g->device, g->dyn_buf, nullptr); g->dyn_buf = VK_NULL_HANDLE; }
         if (g->dyn_buf_mem) { vkFreeMemory(g->device, g->dyn_buf_mem, nullptr); g->dyn_buf_mem = VK_NULL_HANDLE; }
         g->pending_map_snaps.clear();
+        g->snap_pool.clear();
         g->deferred_snaps.clear();
         if (g->dummy_sampler) vkDestroySampler(g->device, g->dummy_sampler, nullptr);
         if (g->dummy_storage_3d_view) vkDestroyImageView(g->device, g->dummy_storage_3d_view, nullptr);
@@ -2140,7 +2181,9 @@ void end_frame_locked() {
     }
     if (pr != VK_SUCCESS && pr != VK_SUBOPTIMAL_KHR)
         VKWARN("present returned %d", (int)pr);
-    vkQueueWaitIdle(g->queue);
+    if constexpr (VkState::kFrames == 1) {
+        vkQueueWaitIdle(g->queue);
+    }
 
     if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
     g->dyn_cursor = 0;
@@ -2485,7 +2528,7 @@ uint64_t create_buffer(uint64_t desc_ptr, uint64_t initial_ptr) {
             }
         }
     }
-    g->buffers[handle] = bm;
+    g->buffers[handle] = std::move(bm);
     return handle;
 }
 
@@ -3154,6 +3197,27 @@ HRESULT tramp_map(ac::CPUContext& c) {
         if (it != g->buffers.end()) {
             if (it->second.mapped) {
                 static constexpr uint64_t kMaxSnapBufSize = 4ull << 20;
+                auto pool_acquire = [&](size_t need) -> SnapBuf {
+                    SnapBuf b;
+                    size_t best_idx = g->snap_pool.size();
+                    for (size_t i = 0; i < g->snap_pool.size(); ++i) {
+                        if (g->snap_pool[i].cap >= need) {
+                            if (best_idx == g->snap_pool.size() || g->snap_pool[i].cap < g->snap_pool[best_idx].cap)
+                                best_idx = i;
+                        }
+                    }
+                    if (best_idx < g->snap_pool.size()) {
+                        b = std::move(g->snap_pool[best_idx]);
+                        g->snap_pool[best_idx] = std::move(g->snap_pool.back());
+                        g->snap_pool.pop_back();
+                        b.len = need;
+                        g->snap_pool_hits++;
+                        return b;
+                    }
+                    b.ensure_nozero(need);
+                    g->snap_pool_allocs++;
+                    return b;
+                };
                 auto cit_m = g->ctx_states.find(c.rcx);
                 const bool is_def_m = (cit_m != g->ctx_states.end() && cit_m->second.is_deferred);
                 if (map_type == 4u && it->second.size > 0u && it->second.size <= kMaxSnapBufSize &&
@@ -3162,11 +3226,16 @@ HRESULT tramp_map(ac::CPUContext& c) {
                     snap.ctx = c.rcx;
                     snap.res = res;
                     snap.map_type = 4u;
-                    snap.shadow.resize((size_t)it->second.size);
+                    snap.shadow = pool_acquire((size_t)it->second.size);
                     for (auto pit = g->pending_map_snaps.begin(); pit != g->pending_map_snaps.end(); ++pit) {
-                        if (pit->ctx == c.rcx && pit->res == res) { g->pending_map_snaps.erase(pit); break; }
+                        if (pit->ctx == c.rcx && pit->res == res) {
+                            if (pit->shadow.cap > 0 && g->snap_pool.size() < 48u) g->snap_pool.push_back(std::move(pit->shadow));
+                            g->pending_map_snaps.erase(pit);
+                            break;
+                        }
                     }
-                    void* ptr = snap.shadow.data();
+                    void* ptr = snap.shadow.ptr;
+                    if (!ptr) { c.rax = E_FAIL; return E_FAIL; }
                     g->pending_map_snaps.push_back(std::move(snap));
                     *reinterpret_cast<void**>(mapped) = ptr;
                     *reinterpret_cast<uint32_t*>(mapped + 8) = 0;
@@ -3176,20 +3245,30 @@ HRESULT tramp_map(ac::CPUContext& c) {
                 }
                 if (map_type == 5u && !is_def_m && it->second.size > 0u && it->second.size <= kMaxSnapBufSize &&
                     g->initialized && g->dyn_buf && g->dyn_mapped) {
-                    if (!it->second.has_cpu_mirror || it->second.cpu_mirror.size() != (size_t)it->second.size) {
-                        it->second.cpu_mirror.resize((size_t)it->second.size);
-                        std::memcpy(it->second.cpu_mirror.data(), it->second.mapped, (size_t)it->second.size);
-                        it->second.has_cpu_mirror = true;
+                    const size_t bsz = (size_t)it->second.size;
+                    if (!it->second.has_cpu_mirror || it->second.cpu_mirror.len != bsz) {
+                        it->second.cpu_mirror.ensure_nozero(bsz);
+                        if (it->second.cpu_mirror.ptr) {
+                            std::memcpy(it->second.cpu_mirror.ptr, it->second.mapped, bsz);
+                            it->second.has_cpu_mirror = true;
+                        }
                     }
                     VkState::PendingMapSnap snap{};
                     snap.ctx = c.rcx;
                     snap.res = res;
                     snap.map_type = 5u;
-                    snap.shadow = it->second.cpu_mirror;
+                    snap.shadow = pool_acquire(bsz);
+                    if (!snap.shadow.ptr || !it->second.cpu_mirror.ptr) { c.rax = E_FAIL; return E_FAIL; }
+                    std::memcpy(snap.shadow.ptr, it->second.cpu_mirror.ptr, bsz);
+                    g->m5_copy_bytes += bsz;
                     for (auto pit = g->pending_map_snaps.begin(); pit != g->pending_map_snaps.end(); ++pit) {
-                        if (pit->ctx == c.rcx && pit->res == res) { g->pending_map_snaps.erase(pit); break; }
+                        if (pit->ctx == c.rcx && pit->res == res) {
+                            if (pit->shadow.cap > 0 && g->snap_pool.size() < 48u) g->snap_pool.push_back(std::move(pit->shadow));
+                            g->pending_map_snaps.erase(pit);
+                            break;
+                        }
                     }
-                    void* ptr = snap.shadow.data();
+                    void* ptr = snap.shadow.ptr;
                     g->pending_map_snaps.push_back(std::move(snap));
                     *reinterpret_cast<void**>(mapped) = ptr;
                     *reinterpret_cast<uint32_t*>(mapped + 8) = 0;
@@ -3291,76 +3370,88 @@ HRESULT tramp_unmap(ac::CPUContext& c) {
         for (auto pit = g->pending_map_snaps.begin(); pit != g->pending_map_snaps.end(); ++pit) {
             if (pit->ctx == c.rcx && pit->res == res) {
                 const uint32_t snap_type = pit->map_type;
-                std::vector<uint8_t> data = std::move(pit->shadow);
+                SnapBuf data = std::move(pit->shadow);
                 g->pending_map_snaps.erase(pit);
+                auto pool_release = [&](SnapBuf&& b) {
+                    if (b.cap > 0 && g->snap_pool.size() < 48u) {
+                        g->snap_pool.push_back(std::move(b));
+                    }
+                };
                 auto bit = g->buffers.find(res);
                 if (bit != g->buffers.end() && bit->second.buffer && !data.empty()) {
                     auto cit = g->ctx_states.find(c.rcx);
                     const bool is_def = (cit != g->ctx_states.end() && cit->second.is_deferred);
-                    if (snap_type == 5u && bit->second.has_cpu_mirror && bit->second.cpu_mirror.size() == data.size()) {
+                    if (snap_type == 5u && bit->second.has_cpu_mirror && bit->second.cpu_mirror.len == data.len) {
                         // Diff 4 KiB pages so WRITE_NO_OVERWRITE replays ONLY newly written ranges without clobbering prior draws.
                         constexpr size_t kPage = 4096u;
-                        const size_t sz = data.size();
+                        const size_t sz = data.len;
                         size_t off = 0u;
                         while (off < sz) {
                             size_t pend = std::min(off + kPage, sz);
-                            if (std::memcmp(data.data() + off, bit->second.cpu_mirror.data() + off, pend - off) == 0) {
+                            if (std::memcmp(data.ptr + off, bit->second.cpu_mirror.ptr + off, pend - off) == 0) {
                                 off = pend;
                                 continue;
                             }
                             size_t lo = off, hi = pend;
                             while (hi < sz) {
                                 size_t nend = std::min(hi + kPage, sz);
-                                if (std::memcmp(data.data() + hi, bit->second.cpu_mirror.data() + hi, nend - hi) == 0) break;
+                                if (std::memcmp(data.ptr + hi, bit->second.cpu_mirror.ptr + hi, nend - hi) == 0) break;
                                 hi = nend;
                             }
                             const size_t len = hi - lo;
-                            std::memcpy(bit->second.cpu_mirror.data() + lo, data.data() + lo, len);
+                            std::memcpy(bit->second.cpu_mirror.ptr + lo, data.ptr + lo, len);
                             const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
-                            if (g->dyn_buf && g->dyn_mapped && aligned + len <= VkState::kDynBufSize) {
-                                std::memcpy(g->dyn_mapped + aligned, data.data() + lo, len);
+                            if (g->dyn_buf && g->dyn_mapped && aligned + len <= VkState::kDynSliceSize) {
+                                const uint64_t g_off = g->dyn_base() + aligned;
+                                std::memcpy(g->dyn_mapped + g_off, data.ptr + lo, len);
                                 g->dyn_cursor = aligned + len;
                                 if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
                                 CmdOp op{}; op.kind = kCmdCopyBufRegion;
-                                op.obj0 = res; op.obj1 = aligned; op.u0 = (uint32_t)lo; op.u1 = (uint32_t)len; op.u2 = 0u;
+                                op.obj0 = res; op.obj1 = g_off; op.u0 = (uint32_t)lo; op.u1 = (uint32_t)len; op.u2 = 0u;
                                 submit_cmd_op(c.rcx, op);
                                 g->map_discard_snaps++;
                             } else if (bit->second.mapped) {
-                                std::memcpy(static_cast<uint8_t*>(bit->second.mapped) + lo, data.data() + lo, len);
+                                std::memcpy(static_cast<uint8_t*>(bit->second.mapped) + lo, data.ptr + lo, len);
                                 g->dyn_fallbacks++;
                             }
                             off = hi;
                         }
                     } else if (is_def && g->deferred_snaps.size() < 4096u) {
                         const uint64_t sid = g->next_snap_id++;
-                        const uint32_t sz = (uint32_t)data.size();
-                        g->deferred_snaps[sid] = std::move(data);
+                        const uint32_t sz = (uint32_t)data.len;
+                        g->deferred_snaps[sid] = std::vector<uint8_t>(data.ptr, data.ptr + data.len);
                         CmdOp op{}; op.kind = kCmdCopyBufRegion;
                         op.obj0 = res; op.obj1 = sid; op.u0 = 0u; op.u1 = sz; op.u2 = 1u;
                         submit_cmd_op(c.rcx, op);
                         g->map_discard_snaps++;
                     } else {
-                        if (snap_type == 4u && data.size() == (size_t)bit->second.size && bit->second.size > (1ull << 20)) {
-                            bit->second.cpu_mirror = data;
+                        const uint8_t* src_ptr = data.ptr;
+                        const size_t src_len = data.len;
+                        if (snap_type == 4u && src_len == (size_t)bit->second.size && bit->second.size > (1ull << 20)) {
+                            // O(1) swap avoids a 3 MiB memcpy on every WRITE_DISCARD.
+                            std::swap(bit->second.cpu_mirror, data);
                             bit->second.has_cpu_mirror = true;
+                            src_ptr = bit->second.cpu_mirror.ptr;
                         } else if (bit->second.has_cpu_mirror) {
                             bit->second.has_cpu_mirror = false;
                         }
                         const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
-                        if (g->dyn_buf && g->dyn_mapped && aligned + data.size() <= VkState::kDynBufSize) {
-                            std::memcpy(g->dyn_mapped + aligned, data.data(), data.size());
-                            g->dyn_cursor = aligned + data.size();
+                        if (g->dyn_buf && g->dyn_mapped && aligned + src_len <= VkState::kDynSliceSize) {
+                            const uint64_t g_off = g->dyn_base() + aligned;
+                            std::memcpy(g->dyn_mapped + g_off, src_ptr, src_len);
+                            g->dyn_cursor = aligned + src_len;
                             if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
                             CmdOp op{}; op.kind = kCmdCopyBufRegion;
-                            op.obj0 = res; op.obj1 = aligned; op.u0 = 0u; op.u1 = (uint32_t)data.size(); op.u2 = 0u;
+                            op.obj0 = res; op.obj1 = g_off; op.u0 = 0u; op.u1 = (uint32_t)src_len; op.u2 = 0u;
                             submit_cmd_op(c.rcx, op);
                             g->map_discard_snaps++;
                         } else if (bit->second.mapped) {
-                            std::memcpy(bit->second.mapped, data.data(), data.size());
+                            std::memcpy(bit->second.mapped, src_ptr, src_len);
                             g->dyn_fallbacks++;
                         }
                     }
                 }
+                pool_release(std::move(data));
                 c.rax = S_OK;
                 return S_OK;
             }
@@ -3487,12 +3578,13 @@ HRESULT tramp_update_subresource(ac::CPUContext& c) {
                 g->upd_buf_snaps++;
             } else {
                 const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
-                if (aligned + n <= VkState::kDynBufSize) {
-                    std::memcpy(g->dyn_mapped + aligned, src, (size_t)n);
+                if (aligned + n <= VkState::kDynSliceSize) {
+                    const uint64_t g_off = g->dyn_base() + aligned;
+                    std::memcpy(g->dyn_mapped + g_off, src, (size_t)n);
                     g->dyn_cursor = aligned + n;
                     if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
                     CmdOp op{}; op.kind = kCmdCopyBufRegion;
-                    op.obj0 = dst; op.obj1 = aligned; op.u0 = (uint32_t)dst_off; op.u1 = (uint32_t)n; op.u2 = 0u;
+                    op.obj0 = dst; op.obj1 = g_off; op.u0 = (uint32_t)dst_off; op.u1 = (uint32_t)n; op.u2 = 0u;
                     submit_cmd_op(c.rcx, op);
                     g->upd_buf_snaps++;
                 } else {
@@ -5371,11 +5463,12 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
                 if (sit != g->deferred_snaps.end()) {
                     const uint64_t csz = std::min<uint64_t>(len, sit->second.size());
                     const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
-                    if (g->dyn_buf && g->dyn_mapped && aligned + csz <= VkState::kDynBufSize) {
-                        std::memcpy(g->dyn_mapped + aligned, sit->second.data(), (size_t)csz);
+                    if (g->dyn_buf && g->dyn_mapped && aligned + csz <= VkState::kDynSliceSize) {
+                        const uint64_t g_off = g->dyn_base() + aligned;
+                        std::memcpy(g->dyn_mapped + g_off, sit->second.data(), (size_t)csz);
                         g->dyn_cursor = aligned + csz;
                         if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
-                        src_off = aligned; len = csz; ok_src = true;
+                        src_off = g_off; len = csz; ok_src = true;
                     } else if (dbit->second.mapped) {
                         std::memcpy(static_cast<uint8_t*>(dbit->second.mapped) + dst_off, sit->second.data(), (size_t)csz);
                         g->dyn_fallbacks++;
@@ -5824,7 +5917,7 @@ HRESULT tramp_present(ac::CPUContext& c) {
                 flush_pipeline_cache_locked("present-60");
             }
             const auto& rc = g->counters;
-            VKLOG("render-stats @frame=%llu: clears=%llu(sc=%llu,off=%llu) draws=%llu(real=%llu,null=%llu,off=%llu,offReal=%llu) idx=%llu inst=%llu idxInst=%llu pfail=%llu disp=%llu(real=%llu) unmapUp=%llu cmdFin=%llu cmdExec=%llu ops=%llu bcnHw=%llu bcnSkip=%llu dyn=%lluK/%lluK md=%llu upd=%llu df=%llu",
+            VKLOG("render-stats @frame=%llu: clears=%llu(sc=%llu,off=%llu) draws=%llu(real=%llu,null=%llu,off=%llu,offReal=%llu) idx=%llu inst=%llu idxInst=%llu pfail=%llu disp=%llu(real=%llu) unmapUp=%llu cmdFin=%llu cmdExec=%llu ops=%llu bcnHw=%llu bcnSkip=%llu dyn=%lluK/%lluK md=%llu upd=%llu df=%llu snap=%llu/%llu(p=%zu,m5=%lluM)",
                   (unsigned long long)frame,
                   (unsigned long long)rc.clears, (unsigned long long)rc.clear_sc, (unsigned long long)rc.clear_offscreen,
                   (unsigned long long)rc.draws, (unsigned long long)rc.real_draws,
@@ -5838,7 +5931,9 @@ HRESULT tramp_present(ac::CPUContext& c) {
                   (unsigned long long)rc.bcn_hw_uploads, (unsigned long long)rc.bcn_fallback_skips,
                   (unsigned long long)(g->dyn_cursor >> 10), (unsigned long long)(g->dyn_peak >> 10),
                   (unsigned long long)g->map_discard_snaps, (unsigned long long)g->upd_buf_snaps,
-                  (unsigned long long)g->dyn_fallbacks);
+                  (unsigned long long)g->dyn_fallbacks,
+                  (unsigned long long)g->snap_pool_hits, (unsigned long long)g->snap_pool_allocs,
+                  g->snap_pool.size(), (unsigned long long)(g->m5_copy_bytes >> 20));
         }
         if (g_shader_fallback_total != g_shader_fallback_last_present_logged) {
             g_shader_fallback_last_present_logged = g_shader_fallback_total;
