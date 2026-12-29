@@ -110,5 +110,6 @@ void ac_input_on_motion_event(float lx, float ly, float rx, float ry, float lt, 
 void ac_input_clear_all();
 bool ac_input_get_xinput(uint32_t user_idx, AcXInputSnapshot& out);
 bool ac_input_pop_wm_key(uint32_t& msg, uint32_t& vk, bool remove);
+bool ac_input_pop_wm_mouse(int32_t& dx, int32_t& dy, uint16_t& btn_flags, bool remove);
 
 } // namespace acshim

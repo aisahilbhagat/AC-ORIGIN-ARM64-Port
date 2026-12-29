@@ -703,6 +703,28 @@ static uint64_t enqueue_raw_keyboard(uint32_t msg, uint32_t vk) {
     return hraw;
 }
 
+static uint64_t enqueue_raw_mouse(int32_t dx, int32_t dy, uint16_t btn_flags) {
+    std::lock_guard<std::mutex> lk(g_raw_mtx);
+    uint32_t idx = g_raw_next & (kRawRing - 1u);
+    g_raw_next++;
+    uint64_t hraw = 0x524D0000ull | ((g_raw_serial++ & 0xFFFFull) << 8) | idx;
+    uint8_t* p = g_raw_ring[idx];
+    std::memset(p, 0, 48);
+    // RAWINPUTHEADER (24 bytes): dwType=RIM_TYPEMOUSE(0), dwSize=48, hDevice=0x10002, wParam=RIM_INPUT(0)
+    uint32_t dwType = 0u, dwSize = 48u;
+    uint64_t hDev = 0x10002ull, wParam = 0ull;
+    std::memcpy(p + 0x00, &dwType, 4);
+    std::memcpy(p + 0x04, &dwSize, 4);
+    std::memcpy(p + 0x08, &hDev, 8);
+    std::memcpy(p + 0x10, &wParam, 8);
+    // RAWMOUSE (24 bytes at +0x18): usFlags=0 (MOUSE_MOVE_RELATIVE), usButtonFlags at +0x1C, lLastX/Y at +0x24/+0x28
+    std::memcpy(p + 0x1C, &btn_flags, 2);
+    std::memcpy(p + 0x24, &dx, 4);
+    std::memcpy(p + 0x28, &dy, 4);
+    g_raw_tag[idx] = hraw;
+    return hraw;
+}
+
 extern "C" uint64_t sh_RegisterClassA(CPUContext&, uint64_t* a) {
     if (a[0]) {
         uint64_t wndproc = l64(a[0] + 8);
@@ -764,6 +786,20 @@ extern "C" uint64_t sh_PeekMessageA(CPUContext&, uint64_t* a) {
         }
         return 1;
     }
+    int32_t mdx = 0, mdy = 0;
+    uint16_t mbf = 0;
+    if (ac_input_pop_wm_mouse(mdx, mdy, mbf, remove)) {
+        const uint64_t hraw = remove ? enqueue_raw_mouse(mdx, mdy, mbf) : 0ull;
+        if (a[0]) {
+            zero_guest(a[0], 48);
+            s64(a[0] + 0x00, 0x9006ull);  // hwnd
+            s32(a[0] + 0x08, 0x00FFu);    // WM_INPUT
+            s64(a[0] + 0x10, 0ull);       // wParam (RIM_INPUT)
+            s64(a[0] + 0x18, hraw);       // lParam (HRAWINPUT)
+            s32(a[0] + 0x20, now_ms());   // time
+        }
+        return 1;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     return 0;
 }
@@ -772,26 +808,38 @@ extern "C" uint64_t sh_TranslateMessage(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_DispatchMessageA(CPUContext& c, uint64_t* a) {
     if (!a[0]) return 0;
     uint32_t m = l32(a[0] + 0x08);
-    if (m == 0x100u || m == 0x101u) {
-        uint32_t vk = (uint32_t)l64(a[0] + 0x10);
-        // Game WndProc (0x2bf0e40) is quarantined (invalid_bytes, 28B) and its WM_INPUT (0xFF)
-        // branch only calls GetRawInputData(RID_INPUT) -> sub_0082BFC0(RAWINPUT*).
-        // sub_0082BFC0 is fully lifted (7,304B), so queue the 48-byte RAWINPUT directly.
-        uint64_t hraw = enqueue_raw_keyboard(m, vk);
+    if (m == 0x100u || m == 0x101u || m == 0x00FFu) {
         uint8_t raw_copy[48]{};
-        {
+        bool have_raw = false;
+        if (m == 0x100u || m == 0x101u) {
+            uint32_t vk = (uint32_t)l64(a[0] + 0x10);
+            // Game WndProc (0x2bf0e40) is quarantined (invalid_bytes, 28B) and its WM_INPUT (0xFF)
+            // branch only calls GetRawInputData(RID_INPUT) -> sub_0082BFC0(RAWINPUT*).
+            // sub_0082BFC0 is fully lifted (7,304B), so queue the 48-byte RAWINPUT directly.
+            uint64_t hraw = enqueue_raw_keyboard(m, vk);
             std::lock_guard<std::mutex> lk(g_raw_mtx);
             uint32_t idx = (uint32_t)(hraw & (kRawRing - 1u));
             std::memcpy(raw_copy, g_raw_ring[idx], 48u);
+            have_raw = true;
+        } else {
+            uint64_t hraw = l64(a[0] + 0x18);
+            std::lock_guard<std::mutex> lk(g_raw_mtx);
+            uint32_t idx = (uint32_t)(hraw & (kRawRing - 1u));
+            if (hraw && g_raw_tag[idx] == hraw) {
+                std::memcpy(raw_copy, g_raw_ring[idx], 48u);
+                have_raw = true;
+            }
         }
-        CPUContext saved = c;
-        uint64_t raw_va = (saved.rsp & ~0xFull) - 0x40ull;
-        std::memcpy(guest_buf(raw_va), raw_copy, 48u);
-        c.rsp = raw_va - 0x40ull;
-        push64(c, 0ull);
-        c.rcx = raw_va;
-        ac_dispatch(c, 0x0082BFC0ull);
-        c = saved;
+        if (have_raw) {
+            CPUContext saved = c;
+            uint64_t raw_va = (saved.rsp & ~0xFull) - 0x40ull;
+            std::memcpy(guest_buf(raw_va), raw_copy, 48u);
+            c.rsp = raw_va - 0x40ull;
+            push64(c, 0ull);
+            c.rcx = raw_va;
+            ac_dispatch(c, 0x0082BFC0ull);
+            c = saved;
+        }
         return 0;
     }
     return 0;

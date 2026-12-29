@@ -49,6 +49,12 @@ struct InternalInputState {
     struct WmKeyMsg { uint32_t msg; uint32_t vk; };
     WmKeyMsg wm_q[64] = {};
     uint32_t wm_head = 0, wm_tail = 0;
+
+    // postlift249: Pending RIM_TYPEMOUSE events for PeekMessageA / DispatchMessageA -> 0x0082BFC0.
+    struct WmMouseMsg { int32_t dx; int32_t dy; uint16_t btn_flags; };
+    WmMouseMsg wm_mouse_q[64] = {};
+    uint32_t wm_mouse_head = 0, wm_mouse_tail = 0;
+    uint32_t prev_mouse_buttons = 0;
 };
 
 static InternalInputState g_input{};
@@ -102,6 +108,27 @@ static void push_wm_key_locked(uint32_t msg, uint32_t vk) {
     if (next == g_input.wm_tail) return; // drop oldest-safe if queue full
     g_input.wm_q[g_input.wm_head] = {msg, vk};
     g_input.wm_head = next;
+}
+
+static uint16_t mouse_btn_flags_locked(uint32_t cur_btns) {
+    const uint32_t prev = g_input.prev_mouse_buttons;
+    g_input.prev_mouse_buttons = cur_btns;
+    uint16_t bf = 0;
+    if ((cur_btns & 0x01u) && !(prev & 0x01u)) bf |= 0x0001u; // RI_MOUSE_LEFT_BUTTON_DOWN
+    if (!(cur_btns & 0x01u) && (prev & 0x01u)) bf |= 0x0002u; // RI_MOUSE_LEFT_BUTTON_UP
+    if ((cur_btns & 0x04u) && !(prev & 0x04u)) bf |= 0x0004u; // RI_MOUSE_RIGHT_BUTTON_DOWN
+    if (!(cur_btns & 0x04u) && (prev & 0x04u)) bf |= 0x0008u; // RI_MOUSE_RIGHT_BUTTON_UP
+    if ((cur_btns & 0x10u) && !(prev & 0x10u)) bf |= 0x0010u; // RI_MOUSE_MIDDLE_BUTTON_DOWN
+    if (!(cur_btns & 0x10u) && (prev & 0x10u)) bf |= 0x0020u; // RI_MOUSE_MIDDLE_BUTTON_UP
+    return bf;
+}
+
+static void push_wm_mouse_locked(int32_t dx, int32_t dy, uint16_t btn_flags) {
+    if (dx == 0 && dy == 0 && btn_flags == 0) return;
+    uint32_t next = (g_input.wm_mouse_head + 1u) & 63u;
+    if (next == g_input.wm_mouse_tail) return;
+    g_input.wm_mouse_q[g_input.wm_mouse_head] = {dx, dy, btn_flags};
+    g_input.wm_mouse_head = next;
 }
 
 static inline float pick_dominant_stick(int16_t phys, int16_t virt) {
@@ -311,6 +338,8 @@ static int32_t on_input_event(AInputQueue* queue, AInputEvent* event, void* user
             } else if (action_masked == AMOTION_EVENT_ACTION_BUTTON_RELEASE) {
                 g_input.mouse_buttons &= ~buttons;
             }
+            push_wm_mouse_locked(static_cast<int32_t>(dx), static_cast<int32_t>(dy),
+                                 mouse_btn_flags_locked(g_input.mouse_buttons));
         }
         return 1;
     }
@@ -356,6 +385,8 @@ AC_EXPORT void ac_input_inject_mouse_delta(float dx, float dy, uint32_t buttons)
     g_input.mouse_dx += static_cast<int64_t>(dx);
     g_input.mouse_dy += static_cast<int64_t>(dy);
     g_input.mouse_buttons = buttons;
+    push_wm_mouse_locked(static_cast<int32_t>(dx), static_cast<int32_t>(dy),
+                         mouse_btn_flags_locked(buttons));
 }
 
 AC_EXPORT void ac_register_touch_callback(AcTouchCallback cb, void* user_data) noexcept {
@@ -474,7 +505,8 @@ void ac_input_clear_all() {
 bool ac_input_get_xinput(uint32_t user_idx, AcXInputSnapshot& out) {
     if (user_idx != 0u) return false;
     std::lock_guard<std::mutex> lk(g_input_mutex);
-    if (!g_input.gamepad[0].connected && !g_input.gamepad[1].connected) return false;
+    // postlift249: Expose a clean neutral connected XInput slot 0 (no phantom input)
+    // so XInputGetState polling stays active across Title -> Menu -> Gameplay.
     out.packet = g_input.xinput_packet;
     out.buttons = static_cast<uint16_t>(g_input.gamepad[0].buttons | g_input.gamepad[1].buttons);
     out.lt = std::max(g_input.gamepad[0].lt, g_input.gamepad[1].lt);
@@ -493,6 +525,17 @@ bool ac_input_pop_wm_key(uint32_t& msg, uint32_t& vk, bool remove) {
     msg = g_input.wm_q[g_input.wm_tail].msg;
     vk  = g_input.wm_q[g_input.wm_tail].vk;
     if (remove) g_input.wm_tail = (g_input.wm_tail + 1u) & 63u;
+    return true;
+}
+
+bool ac_input_pop_wm_mouse(int32_t& dx, int32_t& dy, uint16_t& btn_flags, bool remove) {
+    std::lock_guard<std::mutex> lk(g_input_mutex);
+    if (g_input.wm_mouse_tail == g_input.wm_mouse_head) return false;
+    const auto& m = g_input.wm_mouse_q[g_input.wm_mouse_tail];
+    dx = m.dx;
+    dy = m.dy;
+    btn_flags = m.btn_flags;
+    if (remove) g_input.wm_mouse_tail = (g_input.wm_mouse_tail + 1u) & 63u;
     return true;
 }
 
