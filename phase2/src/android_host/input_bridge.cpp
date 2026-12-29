@@ -474,10 +474,12 @@ void ac_input_on_key_event(int32_t action, int32_t keycode, int32_t repeat_count
     const uint32_t xbit = android_key_to_xinput(keycode);
     const uint8_t vk = android_key_to_vk(keycode);
     const bool from_pad = (source & (AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK)) != 0;
+    const bool is_dpad_key = (keycode == AKEYCODE_DPAD_UP || keycode == AKEYCODE_DPAD_DOWN ||
+                            keycode == AKEYCODE_DPAD_LEFT || keycode == AKEYCODE_DPAD_RIGHT);
     const bool is_pad_btn = (keycode >= AKEYCODE_BUTTON_A && keycode <= AKEYCODE_BUTTON_MODE);
 
     std::lock_guard<std::mutex> lk(g_input_mutex);
-    if (xbit && (from_pad || is_pad_btn)) {
+    if (xbit && (from_pad || is_pad_btn || is_dpad_key)) {
         if (is_down && !is_repeat) {
             g_input.gamepad[0].buttons |= xbit;
             g_input.xinput_latched_buttons |= static_cast<uint16_t>(xbit);

@@ -2349,7 +2349,17 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     const bool can_upload = initial_ptr && src && (hw_bcn_ok || (bpp != 0u && !is_bcn)) && bytes > 0u && total_bytes <= (512ull << 20) &&
                             (src_pitch == 0u || src_pitch >= row_bytes);
     if (is_bcn) {
-        if (hw_bcn_ok && can_upload) g->counters.bcn_hw_uploads++;
+        if (hw_bcn_ok && can_upload) {
+            g->counters.bcn_hw_uploads++;
+            if (g->counters.bcn_hw_uploads >= 2364u) {
+                static uint32_t s_p252_bcn = 0;
+                if (s_p252_bcn++ < 24u) {
+                    VKLOG("[P252-DIAG] late BCn #%llu: %ux%u mips=%u arr=%u dxgi=%u bind=0x%x bytes=%llu",
+                          (unsigned long long)g->counters.bcn_hw_uploads, w, h, mips, arr_sz,
+                          fmt, bind_flags, (unsigned long long)total_bytes);
+                }
+            }
+        }
         else g->counters.bcn_fallback_skips++;
     }
     if (can_upload) {
@@ -6289,7 +6299,11 @@ static HRESULT tramp_unimpl_54(ac::CPUContext& c) {
     submit_cmd_op(c.rcx, op);
     return S_OK;
 }
-static HRESULT tramp_unimpl_57(ac::CPUContext&) { return S_OK; }
+static HRESULT tramp_unimpl_57(ac::CPUContext&) {
+    static uint32_t s_res_log = 0;
+    if (s_res_log++ < 4u) VKWARN("[P252-DIAG] ResolveSubresource called (#%u) [STUB:no-op]", s_res_log);
+    return S_OK;
+}
 
 void build_vtables() {
     std::call_once(vtbl_once, [] {
