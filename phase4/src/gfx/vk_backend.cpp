@@ -43,6 +43,7 @@ struct TextureMeta {
     uint32_t depth = 1;
     uint32_t array_layers = 1;
     uint32_t mip_levels = 1;
+    uint32_t alloc_mips = 1;
     bool is_3d = false;
     bool is_cube = false;
     int dxgi_format = 0;
@@ -59,6 +60,7 @@ struct TextureMeta {
     VkImageView srv_view_cube = VK_NULL_HANDLE;
     VkImageView srv_view_cube_arr = VK_NULL_HANDLE;
     VkImageView srv_view_stencil = VK_NULL_HANDLE;
+    VkImageView srv_view_a8 = VK_NULL_HANDLE;
     VkImageView rtv_view = VK_NULL_HANDLE;
     VkImageView dsv_view = VK_NULL_HANDLE;
     VkImageView uav_view = VK_NULL_HANDLE;
@@ -204,6 +206,7 @@ enum CmdOpKind : uint32_t {
     kCmdClearUAVUint,
     kCmdClearUAVFloat,
     kCmdCopyBufRegion,
+    kCmdGenerateMips,
 };
 
 struct CmdOp {
@@ -775,7 +778,7 @@ void image_barrier_aspect(VkCommandBuffer cmd, VkImage image,
     b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = image;
-    b.subresourceRange = {aspect, 0, 1, 0, 1};
+    b.subresourceRange = {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     b.srcAccessMask = src_access;
     b.dstAccessMask = dst_access;
     vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
@@ -1803,6 +1806,7 @@ void destroy_state() {
             if (kv.second.srv_view_cube) vkDestroyImageView(g->device, kv.second.srv_view_cube, nullptr);
             if (kv.second.srv_view_cube_arr) vkDestroyImageView(g->device, kv.second.srv_view_cube_arr, nullptr);
             if (kv.second.srv_view_stencil) vkDestroyImageView(g->device, kv.second.srv_view_stencil, nullptr);
+            if (kv.second.srv_view_a8) vkDestroyImageView(g->device, kv.second.srv_view_a8, nullptr);
             if (kv.second.rtv_view) vkDestroyImageView(g->device, kv.second.rtv_view, nullptr);
             if (kv.second.dsv_view) vkDestroyImageView(g->device, kv.second.dsv_view, nullptr);
             if (kv.second.uav_view) vkDestroyImageView(g->device, kv.second.uav_view, nullptr);
@@ -2222,6 +2226,19 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     const uint32_t misc = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(desc_ptr) + 40);
     const uint32_t arr_sz = std::max(1u, std::min(arr_sz_raw ? arr_sz_raw : 1u, 2048u));
     const bool is_cube = ((misc & 0x4u) != 0u) && (arr_sz >= 6u) && ((arr_sz % 6u) == 0u) && (w == h);
+    uint32_t alloc_mips = 1u;
+    if (!is_bcn && !is_dsv_bind && tm.mip_levels > 1u && (((misc & 0x1u) != 0u) || is_rtv_bind) &&
+        g->physical && tm.vk_format != VK_FORMAT_UNDEFINED) {
+        VkFormatProperties mfp{};
+        vkGetPhysicalDeviceFormatProperties(g->physical, tm.vk_format, &mfp);
+        const VkFormatFeatureFlags blit_need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        if ((mfp.optimalTilingFeatures & blit_need) == blit_need) {
+            uint32_t max_m = 1u, dm = std::max(w, h);
+            while (dm > 1u) { dm >>= 1u; max_m++; }
+            alloc_mips = std::min(tm.mip_levels, max_m);
+        }
+    }
+    tm.alloc_mips = alloc_mips;
     tm.array_layers = arr_sz;
     tm.is_cube = is_cube;
     tm.is_3d = false;
@@ -2233,7 +2250,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = tm.vk_format;
     ici.extent = {w, h, 1};
-    ici.mipLevels = 1; // stripped-mip payload: only the retained base level per slice is uploaded
+    ici.mipLevels = alloc_mips; // multi-mip for mip-gennable/RT textures; base-only for stripped BCn assets
     ici.arrayLayers = arr_sz;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -2341,7 +2358,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
                     vkUnmapMemory(g->device, smem);
                     if (!regions.empty()) {
                         one_shot("tex2d_upload", [&](VkCommandBuffer cmd) {
-                            VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, arr_sz};
+                            VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, alloc_mips, 0, arr_sz};
                             VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
                             b.srcAccessMask = 0; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                             b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -2392,7 +2409,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
         } else if (bpp != 0u && (tm.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
                    tm.vk_format != VK_FORMAT_UNDEFINED) {
             one_shot("tex2d_clr", [&](VkCommandBuffer cmd) {
-                VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, arr_sz};
+                VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, alloc_mips, 0, arr_sz};
                 VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
                 b.srcAccessMask = 0; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                 b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -3819,6 +3836,7 @@ static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 
         return tm.srv_view;
     }
     if (tm.is_3d) return VK_NULL_HANDLE;
+    const uint32_t lvl_cnt = std::max(1u, tm.alloc_mips);
     if (want_dim == 3u) {
         if (!tm.is_cube || tm.array_layers < 6u) return VK_NULL_HANDLE;
         if (want_arr) {
@@ -3826,14 +3844,14 @@ static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 
             if (tm.srv_view_cube_arr) return tm.srv_view_cube_arr;
             VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vi.image = tm.image; vi.viewType = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY; vi.format = tm.vk_format;
-            vi.subresourceRange = {asp, 0, 1, 0, (tm.array_layers / 6u) * 6u};
+            vi.subresourceRange = {asp, 0, lvl_cnt, 0, (tm.array_layers / 6u) * 6u};
             if (vkCreateImageView(g->device, &vi, nullptr, &tm.srv_view_cube_arr) != VK_SUCCESS) return VK_NULL_HANDLE;
             return tm.srv_view_cube_arr;
         }
         if (tm.srv_view_cube) return tm.srv_view_cube;
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = tm.image; vi.viewType = VK_IMAGE_VIEW_TYPE_CUBE; vi.format = tm.vk_format;
-        vi.subresourceRange = {asp, 0, 1, 0, 6};
+        vi.subresourceRange = {asp, 0, lvl_cnt, 0, 6};
         if (vkCreateImageView(g->device, &vi, nullptr, &tm.srv_view_cube) != VK_SUCCESS) return VK_NULL_HANDLE;
         return tm.srv_view_cube;
     }
@@ -3841,16 +3859,35 @@ static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 
         if (tm.srv_view_2d_arr) return tm.srv_view_2d_arr;
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = tm.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY; vi.format = tm.vk_format;
-        vi.subresourceRange = {asp, 0, 1, 0, std::max(1u, tm.array_layers)};
+        vi.subresourceRange = {asp, 0, lvl_cnt, 0, std::max(1u, tm.array_layers)};
         if (vkCreateImageView(g->device, &vi, nullptr, &tm.srv_view_2d_arr) != VK_SUCCESS) return VK_NULL_HANDLE;
         return tm.srv_view_2d_arr;
+    }
+    // D3D11 DXGI_FORMAT_A8_UNORM (65) samples as (0, 0, 0, A); VK_FORMAT_R8_UNORM defaults to (R, 0, 0, 1).
+    if ((tm.dxgi_format == 65 || srv_dxgi_fmt == 65u) && !is_d) {
+        if (tm.srv_view_a8) return tm.srv_view_a8;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = tm.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = tm.vk_format;
+        vi.components = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO,
+                         VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
+        vi.subresourceRange = {asp, 0, lvl_cnt, 0, 1};
+        if (vkCreateImageView(g->device, &vi, nullptr, &tm.srv_view_a8) != VK_SUCCESS) return VK_NULL_HANDLE;
+        static bool s_a8_log = false;
+        if (!s_a8_log) {
+            s_a8_log = true;
+            VKLOG("SRV-A8 swizzle created: %ux%u tex_dxgi=%d srv_dxgi=%u vk=%d [REAL]",
+                  tm.width, tm.height, tm.dxgi_format, srv_dxgi_fmt, (int)tm.vk_format);
+        }
+        return tm.srv_view_a8;
     }
     if (tm.srv_view) return tm.srv_view;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = tm.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = tm.vk_format;
-    vi.subresourceRange = {asp, 0, 1, 0, 1};
+    vi.subresourceRange = {asp, 0, lvl_cnt, 0, 1};
     if (vkCreateImageView(g->device, &vi, nullptr, &tm.srv_view) != VK_SUCCESS) return VK_NULL_HANDLE;
     return tm.srv_view;
 }
@@ -5342,6 +5379,84 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             }
             break;
         }
+        case kCmdGenerateMips: {
+            if (!g->initialized || g->device_lost || !op.obj0) break;
+            auto sit = g->srvs.find(op.obj0);
+            if (sit == g->srvs.end() || !sit->second.resource) break;
+            auto tit = g->textures.find(sit->second.resource);
+            if (tit == g->textures.end() || !tit->second.image || tit->second.swapchain_owned) break;
+            TextureMeta& tm = tit->second;
+            if (tm.alloc_mips <= 1u || tm.is_3d || is_depth_vk(tm.vk_format) ||
+                dxgi_is_bcn((uint32_t)tm.dxgi_format) || tm.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                break;
+            }
+            if (!(tm.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(tm.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) break;
+            VkFormatProperties fp{};
+            vkGetPhysicalDeviceFormatProperties(g->physical, tm.vk_format, &fp);
+            const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+            if ((fp.optimalTilingFeatures & need) != need) break;
+            if (!ensure_frame_cmd_locked()) break;
+            end_active_rp_locked();
+            const VkFilter flt = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
+                                     ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+            VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
+            const uint32_t layers = std::max(1u, tm.array_layers);
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = tm.image;
+            b.oldLayout = tm.layout;
+            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            b.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &b);
+            b.oldLayout = tm.layout;
+            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 1, tm.alloc_mips - 1u, 0, layers};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &b);
+            int32_t mw = (int32_t)tm.width, mh = (int32_t)tm.height;
+            for (uint32_t i = 1u; i < tm.alloc_mips; ++i) {
+                const int32_t nw = mw > 1 ? mw / 2 : 1;
+                const int32_t nh = mh > 1 ? mh / 2 : 1;
+                VkImageBlit bl{};
+                bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1u, 0, layers};
+                bl.srcOffsets[0] = {0, 0, 0};
+                bl.srcOffsets[1] = {mw, mh, 1};
+                bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, layers};
+                bl.dstOffsets[0] = {0, 0, 0};
+                bl.dstOffsets[1] = {nw, nh, 1};
+                vkCmdBlitImage(cmd, tm.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               tm.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, flt);
+                b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, i, 1, 0, layers};
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     0, 0, nullptr, 0, nullptr, 1, &b);
+                mw = nw; mh = nh;
+            }
+            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, tm.alloc_mips, 0, layers};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &b);
+            tm.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            static uint32_t s_gm_ok = 0;
+            if (s_gm_ok < 8u) {
+                s_gm_ok++;
+                VKLOG("GenerateMips #%u: %ux%u mips=%u arr=%u dxgi=%d vk=%d flt=%d [REAL]",
+                      s_gm_ok, tm.width, tm.height, tm.alloc_mips, layers,
+                      tm.dxgi_format, (int)tm.vk_format, (int)flt);
+            }
+            break;
+        }
         case kCmdClearUAVUint:
         case kCmdClearUAVFloat: {
             if (!g->initialized || g->device_lost || !op.obj0) break;
@@ -6041,7 +6156,14 @@ static HRESULT tramp_unimpl_52(ac::CPUContext& c) {
     submit_cmd_op(c.rcx, op);
     return S_OK;
 }
-static HRESULT tramp_unimpl_54(ac::CPUContext&) { return S_OK; }
+static HRESULT tramp_unimpl_54(ac::CPUContext& c) {
+    if (!c.rdx) return S_OK;
+    CmdOp op{};
+    op.kind = kCmdGenerateMips;
+    op.obj0 = c.rdx;
+    submit_cmd_op(c.rcx, op);
+    return S_OK;
+}
 static HRESULT tramp_unimpl_57(ac::CPUContext&) { return S_OK; }
 
 void build_vtables() {
