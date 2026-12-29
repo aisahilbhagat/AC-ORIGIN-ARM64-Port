@@ -3014,8 +3014,36 @@ HRESULT tramp_create_shader(ac::CPUContext& c, uint64_t kind, uint32_t stage) {
         }
         if (g->initialized) {
             vk_get_shader_module(hash, stage);
+            auto sit = g->shaders.find(hash);
+            if (p && n >= 32 && p[0] == 'D' && p[1] == 'X' && p[2] == 'B' && p[3] == 'C' &&
+                (sit == g->shaders.end() || !sit->second.is_real)) {
+                // [P247-TEMP] Dump missing DXBC blobs for offline ac_dxbc2spv -> shaders.pack repack.
+                static const char* kStageTag[6] = {"vs", "ps", "cs", "gs", "hs", "ds"};
+                static bool s_p247_mkdir = false;
+                static uint32_t s_p247_dumped = 0;
+                const std::string dump_dir = std::string(asset_root()) + "missing_dxbc";
+                if (!s_p247_mkdir) { mkdir(dump_dir.c_str(), 0775); s_p247_mkdir = true; }
+                char out_path[512];
+                const char* stag = (stage < 6u) ? kStageTag[stage] : "unk";
+                std::snprintf(out_path, sizeof(out_path), "%s/%016llx_%s.dxbc",
+                              dump_dir.c_str(), (unsigned long long)hash, stag);
+                struct stat st_buf{};
+                if (stat(out_path, &st_buf) != 0) {
+                    if (FILE* df = std::fopen(out_path, "wb")) {
+                        const size_t nw = std::fwrite(p, 1, (size_t)n, df);
+                        std::fclose(df);
+                        if (nw == (size_t)n) {
+                            ++s_p247_dumped;
+                            if (s_p247_dumped <= 64u) {
+                                VKLOG("[P247-TEMP] dumped missing shader #%u: %016llx_%s (%llu B)",
+                                      s_p247_dumped, (unsigned long long)hash, stag,
+                                      (unsigned long long)n);
+                            }
+                        }
+                    }
+                }
+            }
             if (stage == 0 && p && n >= 36) {
-                auto sit = g->shaders.find(hash);
                 if (sit != g->shaders.end() && sit->second.isgn.empty()) {
                     extract_dxbc_isgn_params(p, n, sit->second.isgn);
                 }
