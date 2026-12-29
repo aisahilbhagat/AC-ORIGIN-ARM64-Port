@@ -1,8 +1,8 @@
 # MSVC x64 CRT, SEH, `.pdata`, TLS & Win32 ABI Cheat Sheet
 
-Consolidated quick-reference for static **x86-64 PE (MSVC)** → **ARM64** recompiler and compatibility-layer developers, distilled from `phase1`, `phase2`, [runtime.cpp](../phase2/src/runtime/runtime.cpp), [host_core.cpp](../phase2/src/shim/host_core.cpp), and [host_win32.cpp](../phase2/src/shim/host_win32.cpp) through **`postlift184` (`468c570`)**.
+Consolidated quick-reference for static **x86-64 PE (MSVC)** → **ARM64** recompiler and compatibility-layer developers, distilled from `phase1`, `phase2`, [runtime.cpp](../phase2/src/runtime/runtime.cpp), [host_core.cpp](../phase2/src/shim/host_core.cpp), and [host_win32.cpp](../phase2/src/shim/host_win32.cpp) through **`postlift264` (`3dcf5cd`)**.
 
-> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift184` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift264` (`3dcf5cd`) and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
 ← Back to [README.md](../README.md) · Related: [Recompiler Notes](RECOMPILER_NOTES.md) · [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md) · [Bring-Up History](BRINGUP_HISTORY.md)
 
@@ -76,7 +76,10 @@ Every emulated Win32 thread requires its own TEB + cloned `.tls` block (sharing 
 - **C++ exceptions:** `ac_throw(obj, type)` throws host `AcCxxThrow{obj, type}`. `ac_eh_dispatch` binary-searches `kEhTable` (`eh_table.inc`); `in_image == 1` dispatches to the guest handler RVA.
 - **`InitializeCriticalSection` must return `1`:** Returning `0` fails `__scrt_initialize_crt` and triggers `int 0x29` code `7`!
 - **`SRWLOCK_INIT` = zero:** `find_srw()` must lazily allocate a mutex even when `InitializeSRWLock` was never called ([host_core.cpp:635](../phase2/src/shim/host_core.cpp#L635)).
-- **Note on `sh_qsort` & `find_cs`/`find_srw` performance:** `sh_qsort` uses insertion sort (`O(n²)`); `find_cs()`/`find_srw()` linearly scan `std::vector` under a global mutex (flagged by `postlift184` profiling — replace with hash/direct slots!).
+- **Note on `CsShard`/`SrwShard`, `ac_dispatch()` & `pread64` (`postlift185`–`187`):** Replacing global-mutex `std::vector` scans with **64-sharded `CsShard`/`SrwShard`** ([host_core.cpp:32–37](../phase2/src/shim/host_core.cpp#L32-L37)) + 16-slot `thread_local` caches + cached `gettid()`, upgrading `sh_ReadFile` to lock-free `::pread64`, and adding a **2048-slot open-addressed override hash** (`g_ov_keys`/`g_ov_fns`), **4096-entry `thread_local` `t_fn_cache`**, `alignas(64)` `DispSlot[512]`, `t_import_trace`, and `AC_ENABLE_DISPATCH_ABI_GUARDS=0` cut `StartProc → UbisoftLogo` **`360.90s → 91.08s` (`3.96×`)**!
+- **Win32 `RAWINPUT` & Focus Traps (`postlift240`–`242`, `249`):** `DispatchMessageA` dropped `WM_KEYDOWN/UP`, `GetForegroundWindow`/`GetActiveWindow` returned mismatched HWNDs (`0x9005 → 0x9006`), and `wndproc` `0x02BF0E40` was a 28 B quarantined stub. A 64-entry 48 B `RAWINPUT` ring calling lifted **`sub_0082BFC0`** directly (plus `RIM_TYPEMOUSE` and `XINPUT_STATE` 16 B layout + one-poll latch) fixed keyboard, mouse, touch, and gamepad input.
+- **3-arg `BinkSetVolume` & `dup(fd)` Traps (`postlift197`–`198`):** `BinkSetVolume(bnk, trackid, vol)` takes `32768 = 1.0` (arg 2, not arg 1!). Sharing a `dup(fd)` across two `AMediaExtractor`s races on file offset — always `open()` an independent fd.
+- **Android 15 APK Packaging (`postlift188`, `c0e19d2`):** `ZIP_STORED` (`method=0`) + `0xD935` TLV **`16 KB` `data_off=16384`** + `android:extractNativeLibs="false"` eliminates duplicate `902 MB` extraction.
 - **Missing optional DLLs:** `LoadLibrary*` returns `0` with `ERROR_MOD_NOT_FOUND` (`126`) for `opencl.dll`; `0x50000000` sentinel otherwise.
 - **`GetEnvironmentStrings` / `GetCommandLine`:** Return static NUL/double-NUL strings (`"ACOrigins.exe"`, `"PATH=C:\\\0TEMP=C:\\Temp\0\0"`).
 - **UCRT formatting:** `sh__vsnwprintf`/`sh__snwprintf_s`/`sh_swprintf_s` in `host_core.cpp` return empty strings — guest code calling its own statically linked UTF-16 `vsnwprintf` (`0x005DA460`, 5-chunk `.pdata` split) needed `override_005DA460` (`postlift183`).
@@ -90,11 +93,11 @@ Every emulated Win32 thread requires its own TEB + cloned `.tls` block (sharing 
 | `crc32v(w * 8)` bits-vs-bytes (`emitter.py:1057`) | **Fixed** (`postlift30`) | `305` `crc32` sites corrupted hashes |
 | `bsrv()` 16/32-bit `bits-1-clzll` (`ac_runtime.hpp:385`) | **Fixed** (`postlift30`) | Wrapped negative indices |
 | Null-load UB in SSE stores (`_mm_loadu_ps(0)`) | **Fixed** (`fix_sse_store_sources.py`) | Clang `-O1`/`-O2` deleted entire null checks |
-| `emitter.py:475-489` `call [rsp+N]` / `call reg` push-before-eval | **Workaround** (58 HSM dispatchers) | **`689`** `ff 54 24` sites in `.text` |
+| `emitter.py:475-489` `call [rsp+N]` / `call reg` push-before-eval | **Workaround** (**`220`** HSM dispatchers) | **`689`** `ff 54 24` sites in `.text` |
 | Bare-RVA `lea [rip+disp]` vs `0x140000000` static `.data` | **Workaround** (`0x0084C2D0`/`C340`, `is_empty_mip_sentinel`) | Breaks pointer equality vs static tables |
 | `emitter.py:841` `movq [mem], xmm` (`u32[0]` vs `u64[0]`) | **Workaround** (`override_014F5330`) | `~408` true memory-dest sites |
 | Scalar `mulss` 16-byte `ldr q3` over-read (`sub_00B3EC80`) | **Workaround** (`override_00B3EC80`) | Page-boundary `SIGSEGV` |
-| `cmpxchg16b` alignment warning (`runtime.cpp:24832`) | Open audit | `-Watomic-alignment` (8 B vs 16 B on AArch64) |
+| `cmpxchg16b` alignment warning (`runtime.cpp:25882`) | Open audit | `-Watomic-alignment` (8 B vs 16 B on AArch64) |
 | Clang `-fhalf-no-semantic-interposition` | Diagnostic rule | Same-TU small callees inline even with `--allow-multiple-definition`; check `bl` via `llvm-objdump` |
 | `MXCSR` bit 15 (FTZ) | Guest sets on init | Tracked in `c.mxcsr` (`0x1f80` default) |
-| `ac_dispatch()` hot-path cost (`postlift184` profile) | Open speedup target | 697-entry linear `kRvaOverrides` scan + global `g_disp_seq` atomic + 274,678-entry bsearch (`319.72s` in `tid 26195`) |
+| `ac_dispatch()` hot-path cost (`360.90s → 91.08s`) | **Fixed** (`postlift185`–`189`) | 2048-slot hash, `t_fn_cache`, `DispSlot[512]`, `CsShard`/`SrwShard`, `pread64`, 8 hot overrides (`2.33M` disp/s early) |

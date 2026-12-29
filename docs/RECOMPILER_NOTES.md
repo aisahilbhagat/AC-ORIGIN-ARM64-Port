@@ -1,10 +1,10 @@
 # Static x86-64 → ARM64 Recompiler & Runtime Field Notes
 
-Deep developer reference for the static AOT recompilation pipeline, MSVC x64 binary/ABI discoveries, UCRT/Win32 quirks, Clang/AArch64 traps, and runtime engineering lessons uncovered across Phases 1–4 and live Android bring-up through **`postlift184` (`468c570`)**.
+Deep developer reference for the static AOT recompilation pipeline, MSVC x64 binary/ABI discoveries, UCRT/Win32 quirks, Clang/AArch64 traps, and runtime engineering lessons uncovered across Phases 1–4 and live Android bring-up through **`postlift264` (`3dcf5cd`)**.
 
 > **Clean-Room & Copyright Notice:** Contains only original engineering notes, ABI contracts, RVAs, struct offsets, and diagnostic findings. No proprietary game binaries, assets, shader packs, or full disassembly dumps are included.
 >
-> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift184` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift264` (`3dcf5cd`) and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
 ← Back to [README.md](../README.md) · Related: [MSVC x64 Cheat Sheet](MSVC_X64_CHEATSHEET.md) · [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) · [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md) · [Bring-Up History](BRINGUP_HISTORY.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
 
@@ -218,22 +218,27 @@ Prior to `postlift150`, a frameless `NO_PDATA` stub doing a forward conditional 
 
 ### Notable `leaf_step` Extensions Added During Bring-Up
 - **SSE1 / scalar float:** `addps/subps/mulps/divps/minps/maxps`, `andnps/orps`, `cmpps`, `movmskps`, `ucomiss/comiss`, `sqrtps/ss/sd`, `rsqrtss/ps`, `rcpss/ps`, `unpcklps/hps`, `movlps/hlps/hps/lhps` loads/stores (`postlift7`, `10`, `65`, `144`).
-- **SSE2 integer / double / conversions:** `pextrw`, `pinsrw`, `pmovmskb`, `movd`, `cvtdq2ps`, `cvtsi2ss/sd`, `cvttss2si/sd2si`, `cvtss2sd/sd2ss/pd2ps/ps2pd` (`0F 5A`), `cvtdq2pd/cvtpd2dq/cvttpd2dq` (`op2==0xE6`), `punpck*`, `pshufd`, `psll*/psrl*/psra*`, `pand/pandn/por/pxor`, `pcmpgt/pcmpeq b/w/d`, `padd/psub b/w/d/q`, `packsswb/packuswb/packssdw`, `paddusb/usw`, `psubusb/usw`, `pminub/maxub/pminsw/maxsw`, generalized `cmpss/sd/ppd/pps` (`0xC2`) (`postlift8`, `9`, `24`, `66`, `70`, `71`, `106`, `127`, `145`, `158`).
+- **SSE2 integer / double / conversions:** `pextrw`, `pinsrw`, `pmovmskb`, `movd`, `cvtdq2ps`, `cvtsi2ss/sd`, `cvttss2si/sd2si`, `cvtss2sd/sd2ss/pd2ps/ps2pd` (`0F 5A`), `cvtdq2pd/cvtpd2dq/cvttpd2dq` (`op2==0xE6`), `punpck*`, `pshufd`, `psll*/psrl*/psra*`, **`66 0F 73` shift-imm (`psrlq /2`, `psrldq /3`, `psllq /6`, `pslldq /7`, `postlift191`)**, `pand/pandn/por/pxor`, `pcmpgt/pcmpeq b/w/d`, `padd/psub b/w/d/q`, `packsswb/packuswb/packssdw`, `paddusb/usw`, `psubusb/usw`, `pminub/maxub/pminsw/maxsw`, generalized `cmpss/sd/ppd/pps` (`0xC2`) (`postlift8`, `9`, `24`, `66`, `70`, `71`, `106`, `127`, `145`, `158`, `191`).
 - **Bit / integer / system:** `rol/ror`, `bsf` (`0F BC`), fixed 32-bit `bsr` (`0F BD`), `cbw/cwde/cdqe` (`0x98`), `prefetchw` (`0F 0D`), `0F AE` (`ldmxcsr`/`stmxcsr`/fences using `c.mxcsr`), `lock add/or/and/sub/xor [mem], imm`, and 11-byte segment-hinted MSVC NOPs (`66 66 2E 0F 1F ...`, prefix cap raised to 10) (`postlift11`, `14`, `25`, `26`, `62`, `64`, `105`, `154`).
 - **Known caveat (`postlift55`):** `leaf_step` returns full VA (`kImageBase + rva`) on `lea [rip+d]`, whereas lifted shards sometimes store bare RVAs — watch dual-sentinel checks like `0x047B05A0` vs `0x1447B05A0` (handled in `override_009C3BE0`, `override_009B8250`, `override_01595129`).
 - **Recursion cap (`postlift69`):** `thunk_dispatch` depth raised `8 → 64` (`5dd72d8`) for 114-frame recursive chains (`sub_008829B0`).
 
 ---
 
-## 5. Notable Runtime Overrides & Post-Rebuild Fixes (`postlift1`–`184`)
+## 5. Notable Runtime Overrides & Post-Rebuild Fixes (`postlift1`–`264`)
 
-Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`697` `kRvaOverrides`** (lines `21966..22665`) and **`42` `kRvaShims`** (lines `1005..1048`), plus **`kHostTrampBase = 0x200000000`**.
+Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`871` `kRvaOverrides`** (lines `22757..23630`, O(1) 2048-slot open-addressed hash `g_ov_keys`/`g_ov_fns`) and **`42` `kRvaShims`** (lines `1048..1091`), plus **`kHostTrampBase = 0x200000000`**.
 
 | Override / Fix | Location | Commit | Root Cause & Effect |
 |---|---|---|---|
-| `override_0084C2D0` / `C340` | [runtime.cpp:19800](../phase2/src/runtime/runtime.cpp#L19800) | `b402e28` | `norm_pe_va()` normalizes bare-RVA `lea [rip+disp]` pointers to `0x140000000+`, unlocking HSM transitions (`act_cnt=2, tcnt=3→5`, registers `0x01331460`). |
-| `override_005DA460` | [runtime.cpp:10226](../phase2/src/runtime/runtime.cpp#L10226) | `0dadb19` | Complete 5-chunk `.pdata`-split UTF-16 `vsnwprintf`. |
-| `hsm_ev0_override` (×58) | [runtime.cpp:19844](../phase2/src/runtime/runtime.cpp#L19844) | `0dadb19` | Templated fix for `emitter.py:475-489` `call [rsp+0x70]` off-by-8 across 20 `ev0` + 38 `ev0_deref` HSM dispatchers (`kRvaOverrides` + link-time `sub_` wrappers). |
+| `override_0084C2D0` / `C340` | [runtime.cpp:20167](../phase2/src/runtime/runtime.cpp#L20167) | `b402e28` | `norm_pe_va()` normalizes bare-RVA `lea [rip+disp]` pointers to `0x140000000+`, unlocking HSM transitions (`act_cnt=2, tcnt=3→5`, registers `0x01331460`). |
+| `hsm_ev*` overrides (×`220`) | [runtime.cpp:20211](../phase2/src/runtime/runtime.cpp#L20211) | `0dadb19`..`488f9fd` | Templated fixes for `emitter.py:475-489` `call [rsp+0x70]` off-by-8 across **`220`** HSM dispatchers (`ev0`, `ev1`, `evn`, `ev1_u8`, `ev2_u8`, `ev3`; `kRvaOverrides` + link-time `sub_` wrappers). |
+| `override_032A85B0` | [runtime.cpp:13028](../phase2/src/runtime/runtime.cpp#L13028) | `ee06cbc` | Exact native `NO_PDATA` Havok packed-keyframe unpack (loads bias `0x038E1400`, scale `0x046F9D30`). |
+| `override_02382AC0` | [runtime.cpp:12756](../phase2/src/runtime/runtime.cpp#L12756) | `5eb0605` | 40-case switch factory decoded from PE → unlocked **`4/4 BinkClose`** (incl. `pc_WarningSaving.mp4`). |
+| `override_016855C5` | [runtime.cpp:13011](../phase2/src/runtime/runtime.cpp#L13011) | `628450d` | Tail-chunk refcount-release epilogue. |
+| `override_0085B1F0` | [runtime.cpp:12851](../phase2/src/runtime/runtime.cpp#L12851) | `4e690fa` | 13-case switch (cases `0x12..0x1E`) → entered 3D render loop (`idxInst=22,126`, `88` pipelines). |
+| `override_00967ED0` | [runtime.cpp:21430](../phase2/src/runtime/runtime.cpp#L21430) | `311227c` | Quarantined 6-face cubemap camera loop tail of `sub_0093F090` (cleared post-`ENTER` transition). |
+| `0x0082BFC0` direct call | [host_win32.cpp:696](../phase2/src/shim/host_win32.cpp#L696) | `311227c` | `DispatchMessageA` feeds 48 B `RAWINPUT` directly to lifted `sub_0082BFC0`, bypassing 28 B quarantined stub `0x02BF0E40`. |
 | `override_027DB2AE` | [runtime.cpp:19826](../phase2/src/runtime/runtime.cpp#L19826) | `0dadb19` | Shared tail for switch cases 3..8 of `sub_027DB090` (jumped via `dispatch_direct`). |
 | `override_00875280` | [runtime.cpp:8833](../phase2/src/runtime/runtime.cpp#L8833) | `468c570` | Fixed `kind == 2u` (`AND` region) child layout offset (`cur_off = child_sz` per PE `0x00875364`), clearing `SIGSEGV 0x10000004c` (`+70s`). |
 | `is_empty_mip_sentinel()` | [runtime.cpp:18354](../phase2/src/runtime/runtime.cpp#L18354) | `01e2b42` | Handles both bare RVA `0x047B05A0` and full VA `0x1447B05A0` across all 6 `override_01594F50` cases. |
@@ -296,4 +301,17 @@ Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`697
 | `postlift180`–`181` | `938ad89` / `d82df7f` | Confirmed `0x04BAE14F=1` is intentional `.CRT$XCU` ctor (`0x349cda8 → 0x00156880`) and HSM table was empty (`tcnt=0`) |
 | `postlift182` | `b402e28` | `norm_pe_va()` in `override_0084C2D0`/`C340` unlocked HSM transitions (`act_cnt=2, tcnt=3→5`, registered `0x01331460`) |
 | `postlift183` | `0dadb19` | `override_005DA460` + 58 `hsm_ev0_override` (`kRvaOverrides` + `sub_` wrappers) + `override_027DB2AE`; `0x01331460` polled 4× |
-| **`postlift184`** | **`468c570`** | **Fixed `override_00875280` `kind==2` overlap + removed all temp HSM probes (`429s`, `Present(900)`, `bcnHw=2320`); new stop `0x032A85B0`** |
+| **`postlift184`** | **`468c570`** | Fixed `override_00875280` `kind==2` overlap (`429s`, `Present(900)`, `bcnHw=2320`); new stop `0x032A85B0` |
+| **`postlift185`–`189`** | `7822797`..**`7d9bedf`** | **Startup `360.90s → 91.08s` (`3.96×`!)**, `Tap 86.60s`, `CsShard`/`SrwShard`, `pread64`, 8 hot overrides, `ZIP_STORED` `16 KB` APK |
+| `postlift190`–`194` | `ee06cbc`..`488f9fd` | Cleared `0x032A85B0`, `66 0F 73` shift-imm, expanded `hsm_ev*` overrides `58 → 220` |
+| **`postlift195`** | **`5eb0605`** | `override_02382AC0` (40-case switch) → **`4/4 BinkClose`**, incl. `pc_WarningSaving.mp4` (`fn=180/180`) |
+| **`postlift197`–`198`** | `e02e92a` / **`ef70a8a`** | **Live MP4 AAC → `AAudio`** (`clip_ring`, 3-arg `BinkSetVolume`, fresh `open()` fd; `peak=0.7075`, `nz=556,976`) |
+| `postlift199` | `63d8a45` | `XINPUT_STATE` 16 B, `GetKeyboardState`, `PeekMessageA`, `MainActivity`/`NativeBridge` JNI (`7/7` keys) |
+| **`postlift205`–`210`** | `9079c24`..**`0f8196d`** | `Draw*Indirect`/`DispatchIndirect` → pinned **`0x2FA00000` (799M idx)** KGSL TDR → fixed `StructuredBuffer` view (`2,001 → 66 ms`, `0` `-4`!) |
+| **`postlift211`–`212`** | **`c55b561`** / `6529934` | **First *AC Origins* 3D Title Logo** + `ANativeWindow` lifetime + reverse-Z `D32_SFLOAT_S8_UINT` (`vk=130`) |
+| **`postlift215`–`219`** | **`228837f`** | `Texture3D`/Cube/Array, `B10G11R11`/stencil/`indBlend`, `csBoth=31,905` `GENERAL` fix → **`0` halftone / `0` `5×2` cutouts** |
+| **`postlift230`–`239`** | **`b93ce68`** | `64 MiB` `dyn_buf` ring, `ClearUAVUint` fix, `OMSetRTAndUAVs` `KEEP`, `SRV-STENCIL`, beveled gold 3D Title Logo (`postlift237`) |
+| **`postlift240`–`244`** | **`311227c`** | `siWwo`/`siRwo`, `4 MiB` `cpu_mirror` page-diff, `RAWINPUT → sub_0082BFC0`, `override_00967ED0` (post-`ENTER` transition!) |
+| **`postlift246`–`248`** | `5b55951`..`b156155` | `A8_UNORM` swizzle, real `GenerateMips`, **`6,778` `SPAK` (`0` fallbacks)**, pooled `SnapBuf` (`VmSwap 243 → 19 MiB`) |
+| **`postlift251`–`253`** | `d740c9d`..`1475a91` | `geom`/`tess`, XInput latch + DPAD, touch → `1920×1080` cursor + `RIM_TYPEMOUSE` → **live `Play` highlight** |
+| **`postlift256`–`264`** | **`3dcf5cd`** | `dualSrcBlend`, `sub_views`/`gen_rt_mask` (`OPS99(RT)` gone), `bcn-zero` (`#22`/`#23`), `vb_strides[0..7]`, `cpu_mirror` coherence → **`3/3` crisp Main Menu (`postlift259`)**, clean `366s` verify (`PROBE_LEAKS=0`) |

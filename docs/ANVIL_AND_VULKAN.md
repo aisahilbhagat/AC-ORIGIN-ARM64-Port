@@ -1,10 +1,10 @@
 # AnvilNext 2.0 Internals, D3D11 → Vulkan 1.1 & Shader/Audio Pipeline
 
-Deep developer reference covering **AnvilNext 2.0 / Scimitar** engine internals, **COM/D3D11 → Vulkan 1.1** translation lessons, the **`override_00B75F30` `BindFlags` post-mortem**, the **`postlift169` offscreen `VkRenderPass` cache**, **upright 16:9 framing (`postlift170`–`173`)**, the **AnvilNext HSM state-machine unlock (`postlift174`–`184`)**, the **`SPAK` `6,744 / 6,744` shader pipeline**, and **`postlift184` (`468c570`) startup profiling**.
+Deep developer reference covering **AnvilNext 2.0 / Scimitar** engine internals, **COM/D3D11 → Vulkan 1.1** translation lessons, the **`override_00B75F30` `BindFlags` post-mortem**, the **`postlift169` offscreen `VkRenderPass` cache**, **upright 16:9 framing (`postlift170`–`173`)**, the **AnvilNext HSM state-machine unlock (`postlift174`–`194`)**, the **Adreno 730 `0x2FA00000` KGSL TDR post-mortem (`postlift205`–`210`)**, **`csBoth=31,905`, `dyn_buf`/`SnapBuf`/`cpu_mirror`, `dualSrcBlend`, `sub_views`, `bcn-zero`, and `GenerateMips` (`postlift215`–`264`)**, the **`SPAK` `6,778`-entry shader pipeline (`0` fallbacks)**, and the **`360.90s → 91.08s` startup speedup (`postlift185`–`189`)**.
 
 > **Clean-Room & Copyright Notice:** No proprietary game binaries, `.forge` archives, `.pck`/`.bnk` audio packs, DXBC/SPIR-V dumps, or `shaders.pack` binaries are included in this repository.
 >
-> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift184` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift264` (`3dcf5cd`) and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
 ← Back to [README.md](../README.md) · Related: [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) · [MSVC x64 Cheat Sheet](MSVC_X64_CHEATSHEET.md) · [Recompiler Notes](RECOMPILER_NOTES.md) · [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [Bring-Up History](BRINGUP_HISTORY.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
 
@@ -86,14 +86,15 @@ During `postlift54` (`457e87e`), `override_00B75F30` ([runtime.cpp:18080](../pha
 
 ---
 
-## 4. `SPAK` Shader Pipeline (`6,744 / 6,744` Valid Vulkan 1.1)
+## 4. `SPAK` Shader Pipeline (`6,778` Valid Vulkan 1.1, `0` Fallbacks)
 
 Offline translation via [phase4/tools/build_shaders_pack.py](../phase4/tools/build_shaders_pack.py) (`vkd3d 2.2` `ac_dxbc2spv.exe` + NDK `spirv-val --target-env vulkan1.1`):
 
-### 4.1 `SPAK` Binary Layout ([vk_backend.cpp:265–284](../phase4/src/gfx/vk_backend.cpp#L265-L284))
-- **`SpakHeader` (32 bytes):** `uint32_t magic` (`0x4B415053` = `'SPAK'`), `version`, `uint64_t count`, `index_off`, `data_off`.
+### 4.1 `SPAK` Binary Layout ([vk_backend.cpp:345–362](../phase4/src/gfx/vk_backend.cpp#L345-L362))
+- **`SpakHeader` (32 bytes):** `uint32_t magic` (`0x4B415053` = `'SPAK'`), `uint32_t version` (`1`), `uint64_t count` (`6,778`), `index_off` (`32`), `data_off` (`189,816`).
 - **`SpakEntry` (28 bytes):** `uint64_t dxbc_hash` (FNV-1a 64-bit), `uint64_t spirv_hash`, `uint32_t offset`, `length`, `uint16_t stage`, `flags`.
 - **Pipeline cache isolation:** Persisted under `<asset_root>/shader_cache/<vendor>_<device>_<driver>_<pipelineCacheUUID>.bin` (`47,195 B` flushed in `postlift169`).
+- **Missing-34 repack (`postlift247`, `29ac97e`):** Live-dumped the `34` missing DXBC shaders (`22` VS + `12` PS) absent from `shader_dump_live`, translated them with the exact same `vkd3d 2.2` toolchain so bindings matched, and repacked `phase4/shaders.pack` from `6,744 → 6,778` entries (`217,950,596 B`, **`pack_ok=6744 pack_fail=0 fallback=0`**).
 
 ### 4.2 Three Translation Bugs Fixed (`postlift130`–`postlift138`)
 1. **`vkd3d 2.2` Vulkan 1.1 validation quirks (`build_shaders_pack.py:18–75`, `27a5ffa`):**
@@ -121,6 +122,38 @@ Offline translation via [phase4/tools/build_shaders_pack.py](../phase4/tools/bui
 1. **No video frames decoded (`postlift166`–`167`):** Android 15 `AMediaExtractor_setDataSource(path)` `EACCES`, dummy `HBINK = 1`, empty `BINKFRAMEBUFFERS`, inverted `BinkWait` polarity, and missing NV12 → Y/cR/cB upload.
 2. **Broken `BindFlags` (`postlift168`):** 113-split `override_00B75F30` 1-bit right shift turned `RTV=0x20` into `0x10`, sending all 4 offscreen passes per frame into `NULL` RTVs (`draws_null_rtv=3,600`).
 3. **No offscreen `VkRenderPass` (`postlift169`):** Even with real RTVs created, Vulkan 1.1 only opened a render pass for the swapchain. Adding the cached offscreen RTV/DSV `VkRenderPass` + barriers unlocked the golden-bronze Ubisoft logo (`pl169_0.png`, `9,136` colors) immediately on the first run.
+
+### 4.5 Adreno 730 2s KGSL TDR Post-Mortem (`postlift205`–`210`, `9079c24`..`0f8196d`)
+Enabling `Draw*Indirect`, `DispatchIndirect`, and `VK_VERTEX_INPUT_RATE_INSTANCE` (`postlift205`) jumped real 3D pipelines **`88 → 158`**, but immediately triggered Qualcomm Adreno 730 **`VK_ERROR_DEVICE_LOST (-4)`** (`2,001–2,031 ms` hang = exact 2s KGSL TDR):
+1. **Binary isolation (`postlift206`–`208`):** Gating off `DispatchIndirect` and `DrawIndirect` left `-4` firing inside `DrawIndexedIndirect` (`f=660: 66 ms` → `f=669: 2,031 ms` hang).
+2. **Smoking gun (`postlift209`, `e481dec`):** Capturing GPU-written `VkDrawIndexedIndirectCommand` structs on lost-device revealed `IND[4,5,7,8]` all held **`indexCount = 0x2FA00000` (`799,014,912` indices!)** against a `61.8 MB` index buffer. Frame time scaled linearly with instance count: `2× → 355 ms`, `3× → 560 ms`, `4× → 1,023 ms`, **`5× → 2,001 ms` TDR**.
+3. **Root cause & fix (`postlift210`, `0f8196d`):** `get_buf_texel_view_locked()` created default views for `dxgi=0` / `R32_TYPELESS (39)` `StructuredBuffer`s that disagreed with SPIR-V `OpTypeImage` `img_sampled_type` (`42u` `R32_UINT`, `43u` `R32_SINT`, `2u` float4). Matching the `VkBufferView` format (plus `case 43` in `dxgi_to_vk`) collapsed frame times **`2,001 ms → 66–69 ms` (`15 FPS`)** with **zero `-4` TDRs ever since**, jumping `F720` from `7 → 154` lines and unlocking live 3D geometry (`postlift211` `c55b561`, **first *AC Origins* Title Logo**!).
+
+### 4.6 3D Render Pipeline Fixes (`postlift211`–`264`)
+Driver-agnostic bugs fixed across stock Adreno 730 (and kept portable for Mali):
+- **Window lifetime (`postlift211`, `c55b561`):** `ANativeWindow_acquire`/`release` + `vk_backend_set_window(nullptr)` on `surfaceDestroyed` prevented `RefBase::incStrong` null crashes across sleep/wake (`3.9h` / `157,860` frames survived).
+- **Reverse-Z `D32_SFLOAT_S8_UINT` & `SRV-STENCIL` (`postlift212`, `234`):** Added `vk=130` (`D32_S8`) / `D16_S8` to `is_depth_vk` (`ClearDSV vk=130 d=0.000 s=1 [REAL]`, `GREATER_OR_EQUAL`), plus `tm.srv_view_stencil` (`VK_IMAGE_ASPECT_STENCIL_BIT`, `tex_dxgi=19 srv_dxgi=21`).
+- **`csBoth=31,905` layout UB (`postlift218`, `228837f`):** Compute shaders bound the **same `VkImage`** as both SRV (`SHADER_READ_ONLY_OPTIMAL`) and UAV (`GENERAL`). Switching both to `VK_IMAGE_LAYOUT_GENERAL` on conflict (plus real `Texture3D` `16/16` boot, `Cube`/`Array` slices, `B10G11R11`/`A2B10G10R10`/`R8_SNORM`, `IndependentBlendEnable`, VS-only depth-only pipeline retry → `pfail=0`) **permanently eliminated halftone / `5×2` L-cutouts**.
+- **`64 MiB` `dyn_buf` ring, pooled `SnapBuf` & `cpu_mirror` (`postlift230`, `241`, `248`, `260`):**
+  - `Map(WRITE_DISCARD)` (`map_type==4`) and `UpdateSubresource(Buffer)` snapshot into a `64 MiB` per-frame ring replayed via in-order `kCmdCopyBufRegion` (`df=0`).
+  - `kMaxSnapBufSize` raised `1 → 4 MiB` (`postlift241`) to cover a `3 MiB` VB that had bypassed `dyn_buf`, plus `BufferMeta::cpu_mirror` + **4 KiB page-diff** replay for `Map(WRITE_NO_OVERWRITE)` (`map_type==5`).
+  - `SnapBuf` pool (`cap=48`, O(1) swap, zero-fill skip, `postlift248` `b156155`) dropped `VmSwap` **`243.4 → 18.8 MiB`** (`-92%`!).
+  - `postlift260` (`3dcf5cd`) fixed `cpu_mirror` coherence across ALL `<= 4 MiB` `Map(4)`, `UpdateSubresource`, deferred `Map(5)`, and deferred `kCmdCopyBufRegion` replay + offscreen `ClearRTV` mip/slice — eliminating `SC-comp` `cb5` oscillation (`0.0000`/`7.0000`/`0.0225`) and `s86↔s87` swaps (`0` flips `f=1900..2400`).
+- **UAV/OM/Storage/Format completeness (`postlift234`, `240`, `246`, `251`, `256`–`259`):**
+  - Moved `kCmdClearUAVUint` out of `kCmdCopyBufRegion` switch fallthrough to `kCmdClearUAVFloat` (`postlift234`).
+  - `OMSetRenderTargetsAndUAVs` honors `KEEP` (`0xFFFFFFFFu`) + `om_uav[8]` (`postlift234`).
+  - Enabled `shaderStorageImageWriteWithoutFormat` & `shaderStorageImageReadWithoutFormat` (`424` shaders use `CapabilityStorageImageWriteWithoutFormat`), `geometryShader`, `tessellationShader`, `independentBlend`, `imageCubeArray`, `depthBiasClamp`, `fragmentStoresAndAtomics`, `shaderImageGatherExtended`, and `dualSrcBlend` (`SRC1_*`, `D3D11_BLEND 16..19`).
+  - `DXGI_FORMAT_A8_UNORM` (`dxgi=65`) SRV swizzle → crisp UI/menu fonts (`postlift246` `5b55951`).
+  - Real `vkCmdBlitImage` **`GenerateMips`** (`1,760` calls incl. `1024×512` `mips=11` HDR chains, `dxgi=10`, `postlift246`).
+  - `get_gfx_pipeline_locked`: hashed `vb_strides[0..7]` (was `[0..3]`, `postlift256`).
+  - Per-subresource `RTV`/`DSV`/`SRV` + `TextureMeta::sub_views` cache + disjoint-mip `gen_rt_mask` `GENERAL` layout (eliminated `OPS99(RT)` mip-pyramid self-hazard, `postlift258`).
+  - Zero-initialized small `init=0` BCn textures (`<= 4 MiB`: `#22` `128×128×8` & `#23` `128×128×48` cube `BC1_SRGB`, killing `OPS52`/`OPS53` dummy-black binds, `postlift259`).
+  - `kFrames=2` A/B (`postlift248`) verified **`+52%` FPS**; temporarily kept at `kFrames=1` + `vkQueueWaitIdle` while debugging the Menu flash.
+
+### 4.7 Open Constraints (`postlift264` @ `3dcf5cd`)
+- **Intermittent `SC-comp` flash (`sh_6b41bdeb4c1e5e9c.spv`):** Shader computes `c = ui(t86) + scene(t87) * (1 - ui.a); rgb = exp2(log2(abs(c.rgb)) * cb5[0].x);`. Although `postlift259` captured **`3/3` crisp Main Menu frames (`767–771 KB`)** and `postlift260` killed `cb5` `m=0` stale `mapped`, frames still intermittently render black (`194 KB`, `crop_mean=0.43`), solid `(224,224,224)` (`23,040 B`), or `(255,255,255)` (`23,054 B`). Next lead: GPU readback of `b5` (`ps_cb[5]`) + `t86`/`t87` on a `(224,224,224)` frame.
+- **`Play` → Save Slots:** `cap_259_click1.png` held Main Menu; `ENTER`/`BUTTON_A` flashed dark/red and returned. `CreateTexture2D #40..#43` (`6336×6336` `init=0` `dxgi=77/83/71/80`) remain `BCn-skip`.
+- **`QI` misses:** Only `ID3D11DeviceContext2` (`420d5b32-b90c-4da4-bef0-359f6a24a83a`) and `ID3D11Device2` (`9d06dffa-d1e5-4d07-83a8-1bb123f2f841`).
 
 ---
 
@@ -162,7 +195,7 @@ Any `VirtualAlloc` shim returning 4 KB-aligned `mmap` pointers collides adjacent
 - **VFS root quirk (`postlift117` → `postlift120`, `9aa04d0`):** Wwise's `io+0x20` stored bare `"sounddata/PC/"`, failing VFS device match (`0x479FBC8` expects `"C:/sounddata/PC/"`). Prepending `L"C:/"` cleared `AK_Fail (2)`.
 - **Live `WASAPI → AAudio` (`postlift121`–`122`, `0eca199`/`1abb171`):** [phase3/src/audio/xaudio2_aaudio.cpp](../phase3/src/audio/xaudio2_aaudio.cpp) implements `CLSID_MMDeviceEnumerator` → `IAudioClient` → `AAudio` (`48000 Hz / 2ch / F32 / SHARED / cap=4096 / burst=192`).
 - **`Init.bnk` loaded (`postlift125`, `32aedbf`):** Overriding `CAkPeakLimiterFXParams::SetParamsBlock` (`0x02C48DD0`) and 64-bit bank-cursor increments (`0x02CEAC80`/`AEA0`, `postlift128` `c78b49f`) achieved **`Init.bnk loaded! pck_mounted=20/29 flag_4278FF0=1`**.
-- **Current audio status (`postlift184`):** `AAudio` streams steadily (`cb=210,600`, `wr=20,062,208`, `pl=20,059,008`, `ur=38` / `21` steady-state, `pad=3,200`), still silent (`peak=0.0000`, `rms=0.00000`, `nz=0`) pending live audio event triggering and Bink `.mp4` audio decoding.
+- **Current audio status (`postlift264`):** Live **MP4 AAC → `AAudio`** audio plays via lock-free SPSC `clip_ring` (`peak=0.7075`, `-3.0 dB`, `rms=0.00918`, `nz=556,976`, `clipPush=1,007,955` — see [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md#4-live-aac-audio--aaudio--postlift198-44-binkclose-metrics)). The Wwise `.pck` mix itself remains silent (`peak=0` outside video clips) pending gameplay voice events.
 
 ### 5.6 Hierarchical State Machine (HSM) & `postlift174`–`184` Deep Dive
 *AC Origins* drives boot flow, playlist transitions, and world-loading gates through a custom **Hierarchical State Machine (HSM)** supporting both **XOR (exclusive)** and **AND (orthogonal)** composite regions:
@@ -184,13 +217,14 @@ Any `VirtualAlloc` shim returning 4 KB-aligned `mmap` pointers collides adjacent
 1. **Dual-sentinel `is_empty_mip_sentinel()` (`postlift177`, `01e2b42`, [runtime.cpp:18354](../phase2/src/runtime/runtime.cpp#L18354)):** Static `.data` stores `0x1447B05A0` while lifted `lea [rip+disp]` passes bare RVA `0x047B05A0`. Checking only `kImageBase + 0x047B05A0` broke all 6 `override_01594F50` queue/slot cases.
 2. **Intentional `0x04BAE14F == 1` (`postlift180`–`181`, `938ad89`/`d82df7f`):** `.CRT$XCU` slot `0x349cda8` → `0x00156880` → `sub_015894E0(0x04BACAB0)` writes `0x04BAE14F=1` (`[rbp+0x169e]=0x100`). Do **not** force-clear it.
 3. **Bare-RVA HSM node/transition mismatch (`postlift182`, `b402e28`, [runtime.cpp:19800](../phase2/src/runtime/runtime.cpp#L19800)):** `0x00869BC0` compared `0x144220410 != 0x04220410`, saw no common ancestor, and left `act_cnt=1, tcnt=0` — silently dropping `ev74=0x5251` and never registering `0x01331460` (`[g_04B9C670+0x1DA]=1` poller). Normalizing pointers with `norm_pe_va()` in `override_0084C2D0` / `override_0084C340` unlocked `act_cnt=2, tcnt=3→5` (`0x14421BC40` → `0x14421BAF0`).
-4. **58 HSM `call [rsp+0x70]` dispatchers (`postlift183`, `0dadb19`) & `override_00875280` `kind==2` overlap (`postlift184`, `468c570`):**
-   - `emitter.py:475-489` pushes `ret` before reading `[rsp+0x70]` (689 `ff 54 24` sites in `.text`). Fixed for all **58** byte-verified HSM dispatchers (`20 ev0`, `36 ev0_deref r9=0`, `2 ev0_deref r9=1`) via `hsm_ev0_override` in both `kRvaOverrides` and link-time `sub_` wrappers (needed for direct calls like `sub_020A4DD0 → sub_0209A2B0`).
-   - `override_00875280` ([runtime.cpp:8858](../phase2/src/runtime/runtime.cpp#L8858)) previously reset `child_sz = off` for every `kind == 2u` (`AND`/orthogonal) child instead of advancing `ebp = [rsp+0x70]` (PE `0x00875364`), causing sibling overlap and `SIGSEGV 0x10000004c`. Fixing it cleared the crash (`+70s`, `429s`, `Present(900)`).
-   - *Next stop (`postlift184`, tid `14265`):* `SIGTRAP unknown-target a=32a85b0 b=2d7c2e0` (`leaf-fail-p1 b=32a85c3`, `movdqu xmm0, [rip+0x638e35]`).
+4. **220 HSM `call [rsp+0x70]` dispatchers (`postlift183`, `192`–`194`) & `override_00875280` `kind==2` overlap (`postlift184`, `468c570`):**
+   - `emitter.py:475-489` pushes `ret` before reading `[rsp+0x70]` (689 `ff 54 24` sites in `.text`). Expanded from `58` (`ev0` / `ev0_deref`) to **`220` byte-verified HSM dispatchers** (`ev0`, `ev1`, `evn`, `ev1_u8`, `ev2_u8`, `ev3`) across both `kRvaOverrides` and link-time `sub_` wrappers.
+   - `override_00875280` ([runtime.cpp:8876](../phase2/src/runtime/runtime.cpp#L8876)) previously reset `child_sz = off` for every `kind == 2u` (`AND`/orthogonal) child instead of advancing `ebp = [rsp+0x70]` (PE `0x00875364`), causing sibling overlap and `SIGSEGV 0x10000004c`. Fixing it cleared the crash (`+70s`, `429s`, `Present(900)`).
+   - Clearing `0x032A85B0` (`postlift190`), `66 0F 73` (`postlift191`), all `220` HSM dispatchers (`postlift192`–`194`), and `override_02382AC0` (40-case switch, `postlift195` `5eb0605`) unlocked **`4/4 BinkClose`**, including `pc_WarningSaving.mp4` (`fn=180/180`)!
 
-### 5.7 `postlift184` Startup Profile (`360.90s` → `UbisoftLogo.mp4`)
-One timed run on `HA21MMD4` (`adb logcat -v threadtime` + `top -H`) measured `Start proc` → `BinkOpen(UbisoftLogo.mp4)` = **`360.90s`** (`356.28s` from Launch tap):
-- **Fast / NOT the bottleneck:** `loadLibrary` + `JNI_OnLoad` + `HW Gate` = **`0.08s`**; `shaders.pack` (6,744 idx) + Vulkan 1.1 + `VkPipelineCache` (`47,195 B`) = **`0.07s`** (`Displayed: +186ms`); `map_pe_sections` (`91.6 MB`) + TLS/IAT/`mprotect` = **`0.07s`**; `Init.bnk` itself = **`0.19s`**.
-- **Real bottleneck (`319.72s`, `88.6%`):** `tid 26195` pegged at `88–103%` of **1 core** (44 other threads sleeping) executing **`162.6M` `ac_dispatch()` calls** (`850k → 423k disp/s`, `VmRSS 2.6→3.4 GiB`, swap `2.07 GiB`). Major culprits: `try_rva_override()` 697-entry linear scan, global atomic `g_disp_seq.fetch_add(1)`, `find_cs()`/`find_srw()` global-mutex vector scans, `sh_ReadFile` `fseek`/`fread`, `OodleLZ_Decompress` per-chunk scratch alloc/zero/copy, and `-O1` lifted shards.
-- **APK packaging defect (install-time only):** `build_apk.ps1:78-79` writes `libacorigins.so` as ZIP `method=8` deflate-stored (`comp=902,104,535 > raw=901,966,880`, unaligned `data_off=9710`) with `extractNativeLibs="true"`. See [ANVIL_CONTAINERS_AND_SUBSYSTEMS.md](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) and [POST_REBUILD_RESEARCH.md](../POST_REBUILD_RESEARCH.md#startup-profiling-findings-postlift184--468c570-ha21mmd4).
+### 5.7 Startup Speedup: `360.90s → 91.08s` (`postlift184` → `postlift189`)
+One timed baseline (`postlift184`, `Start proc → UbisoftLogo = 360.90s`, `Tap → Logo = 356.28s`) proved linker/Vulkan/`VkPipelineCache`/PE map took only **`0.22s`** while **`319.72s` (`88.6%`)** burned inside `tid 26195` doing `162.6M` `ac_dispatch()` calls. Pure incremental fixes (**no 142-shard rebuild**) cut launch **`3.96×`** (`4.11×` from tap):
+- **`postlift185` (`7822797`, `-154.7s`):** 2048-slot open-addressed override hash (`g_ov_keys`/`g_ov_fns`), 4096-entry `thread_local` `t_fn_cache`, `alignas(64)` `DispSlot[512]`, `AC_ENABLE_DISPATCH_ABI_GUARDS=0`.
+- **`postlift186` (`7e106bd`, `-12.7s`, `-658 MiB` swap):** 64-sharded `CsShard`/`SrwShard`, `thread_local` `t_src_pad`/`t_dst_pad` in Oodle (no zero-fill), lock-free `::pread64` + `::fstat`.
+- **`postlift187` (`1b36dbc`, `-99.8s`):** Per-thread `t_import_trace`, 16-slot `thread_local` CS/SRW caches, cached `gettid()`, plus 8 native overrides for the hottest unlifted RVAs (`0x005D45B0`, `0x005D7E80`, `0x00630320`, `0x0063D8C0`, `0x00641F70`, `0x00643AC0`, `0x00661DD0`, `0x00814D40`).
+- **`postlift188`–`189` (`c0e19d2` / `7d9bedf`):** True `ZIP_STORED` (`method=0`) + `0xD935` TLV **`16 KB` `data_off=16384`** + `extractNativeLibs="false"` (`adb install -r` `~31.8–32.6s`, `+1 GB` freed) → **`StartProc → UbisoftLogo = 91.08s`**, `#999 → Init.bnk` **`255.78s → 45.38s` (`5.64×`)**, `disp/s` **`2.33M` early / `1.14M` late**, `Epilepsy` **`11.2 → 34.3 FPS`**.
