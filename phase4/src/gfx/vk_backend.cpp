@@ -58,6 +58,7 @@ struct TextureMeta {
     VkImageView srv_view_2d_arr = VK_NULL_HANDLE;
     VkImageView srv_view_cube = VK_NULL_HANDLE;
     VkImageView srv_view_cube_arr = VK_NULL_HANDLE;
+    VkImageView srv_view_stencil = VK_NULL_HANDLE;
     VkImageView rtv_view = VK_NULL_HANDLE;
     VkImageView dsv_view = VK_NULL_HANDLE;
     VkImageView uav_view = VK_NULL_HANDLE;
@@ -187,6 +188,7 @@ enum CmdOpKind : uint32_t {
     kCmdPSSetSampler,
     kCmdCSSetSampler,
     kCmdCSSetUAV,
+    kCmdOMSetUAV,
     kCmdDraw,
     kCmdDrawIndexed,
     kCmdDrawInstanced,
@@ -199,6 +201,7 @@ enum CmdOpKind : uint32_t {
     kCmdCopySubresourceRegion,
     kCmdClearUAVUint,
     kCmdClearUAVFloat,
+    kCmdCopyBufRegion,
 };
 
 struct CmdOp {
@@ -236,6 +239,7 @@ struct ContextState {
     uint64_t vs_srv[128]{}, ps_srv[128]{}, cs_srv[128]{};
     uint64_t vs_samp[16]{}, ps_samp[16]{}, cs_samp[16]{};
     uint64_t cs_uav[64]{};
+    uint64_t om_uav[8]{};
     std::vector<CmdOp> recorded;
 };
 
@@ -391,6 +395,23 @@ struct VkState {
     VkBuffer dummy_buffer = VK_NULL_HANDLE;
     VkDeviceMemory dummy_buffer_mem = VK_NULL_HANDLE;
     VkBufferView dummy_texel_buf_view = VK_NULL_HANDLE;
+    static constexpr uint64_t kDynBufSize = 64ull << 20;
+    VkBuffer dyn_buf = VK_NULL_HANDLE;
+    VkDeviceMemory dyn_buf_mem = VK_NULL_HANDLE;
+    uint8_t* dyn_mapped = nullptr;
+    uint64_t dyn_cursor = 0;
+    uint64_t dyn_peak = 0;
+    uint64_t next_snap_id = 1;
+    struct PendingMapSnap {
+        uint64_t ctx = 0;
+        uint64_t res = 0;
+        std::vector<uint8_t> shadow;
+    };
+    std::vector<PendingMapSnap> pending_map_snaps;
+    std::unordered_map<uint64_t, std::vector<uint8_t>> deferred_snaps;
+    uint64_t map_discard_snaps = 0;
+    uint64_t upd_buf_snaps = 0;
+    uint64_t dyn_fallbacks = 0;
     VkDescriptorPool desc_pool[kFrames]{};
     VkDescriptorPool oneshot_desc_pool = VK_NULL_HANDLE;
     VkClearColorValue next_clear_color{{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -1699,6 +1720,33 @@ bool create_device_and_swapchain() {
                 }
             }
         }
+        // Per-frame dynamic snapshot ring for in-order Map(WRITE_DISCARD) & UpdateSubresource(Buffer).
+        {
+            VkBufferCreateInfo dci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            dci.size = VkState::kDynBufSize;
+            dci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            if (ok(vkCreateBuffer(g->device, &dci, nullptr, &g->dyn_buf), "dyn_buf create")) {
+                VkMemoryRequirements req{};
+                vkGetBufferMemoryRequirements(g->device, g->dyn_buf, &req);
+                VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                mai.allocationSize = req.size;
+                mai.memoryTypeIndex = mem_type(req.memoryTypeBits,
+                                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                if (mai.memoryTypeIndex != UINT32_MAX &&
+                    ok(vkAllocateMemory(g->device, &mai, nullptr, &g->dyn_buf_mem), "dyn_buf mem") &&
+                    ok(vkBindBufferMemory(g->device, g->dyn_buf, g->dyn_buf_mem, 0), "dyn_buf bind")) {
+                    void* dp = nullptr;
+                    if (ok(vkMapMemory(g->device, g->dyn_buf_mem, 0, VK_WHOLE_SIZE, 0, &dp), "dyn_buf map")) {
+                        g->dyn_mapped = static_cast<uint8_t*>(dp);
+                    }
+                }
+                if (!g->dyn_mapped) {
+                    if (g->dyn_buf) { vkDestroyBuffer(g->device, g->dyn_buf, nullptr); g->dyn_buf = VK_NULL_HANDLE; }
+                    if (g->dyn_buf_mem) { vkFreeMemory(g->device, g->dyn_buf_mem, nullptr); g->dyn_buf_mem = VK_NULL_HANDLE; }
+                }
+            }
+        }
         VKLOG("dummy fallback resources ready (img=%d view=%d 2da=%d 3d=%d cube=%d cuba=%d simg=%d simg3d=%d samp=%d buf=%d tview=%d) [REAL]",
               g->dummy_image != VK_NULL_HANDLE, g->dummy_image_view != VK_NULL_HANDLE,
               g->dummy_2d_arr_view != VK_NULL_HANDLE, g->dummy_3d_view != VK_NULL_HANDLE,
@@ -1743,6 +1791,7 @@ void destroy_state() {
             if (kv.second.srv_view_2d_arr) vkDestroyImageView(g->device, kv.second.srv_view_2d_arr, nullptr);
             if (kv.second.srv_view_cube) vkDestroyImageView(g->device, kv.second.srv_view_cube, nullptr);
             if (kv.second.srv_view_cube_arr) vkDestroyImageView(g->device, kv.second.srv_view_cube_arr, nullptr);
+            if (kv.second.srv_view_stencil) vkDestroyImageView(g->device, kv.second.srv_view_stencil, nullptr);
             if (kv.second.rtv_view) vkDestroyImageView(g->device, kv.second.rtv_view, nullptr);
             if (kv.second.dsv_view) vkDestroyImageView(g->device, kv.second.dsv_view, nullptr);
             if (kv.second.uav_view) vkDestroyImageView(g->device, kv.second.uav_view, nullptr);
@@ -1793,6 +1842,11 @@ void destroy_state() {
         if (g->dummy_texel_buf_view) vkDestroyBufferView(g->device, g->dummy_texel_buf_view, nullptr);
         if (g->dummy_buffer) vkDestroyBuffer(g->device, g->dummy_buffer, nullptr);
         if (g->dummy_buffer_mem) vkFreeMemory(g->device, g->dummy_buffer_mem, nullptr);
+        if (g->dyn_buf_mem && g->dyn_mapped) { vkUnmapMemory(g->device, g->dyn_buf_mem); g->dyn_mapped = nullptr; }
+        if (g->dyn_buf) { vkDestroyBuffer(g->device, g->dyn_buf, nullptr); g->dyn_buf = VK_NULL_HANDLE; }
+        if (g->dyn_buf_mem) { vkFreeMemory(g->device, g->dyn_buf_mem, nullptr); g->dyn_buf_mem = VK_NULL_HANDLE; }
+        g->pending_map_snaps.clear();
+        g->deferred_snaps.clear();
         if (g->dummy_sampler) vkDestroySampler(g->device, g->dummy_sampler, nullptr);
         if (g->dummy_storage_3d_view) vkDestroyImageView(g->device, g->dummy_storage_3d_view, nullptr);
         if (g->dummy_storage_3d_image) vkDestroyImage(g->device, g->dummy_storage_3d_image, nullptr);
@@ -2072,6 +2126,8 @@ void end_frame_locked() {
         VKWARN("present returned %d", (int)pr);
     vkQueueWaitIdle(g->queue);
 
+    if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
+    g->dyn_cursor = 0;
     g->frame_open = false;
     g->sc_rp_opened = false;
     g->frame_index = (g->frame_index + 1) % VkState::kFrames;
@@ -2297,6 +2353,7 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
         if (staging) vkDestroyBuffer(g->device, staging, nullptr);
         if (smem) vkFreeMemory(g->device, smem, nullptr);
     }
+
 
     const uint64_t handle = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjTexture);
     if (handle) g->textures[handle] = tm;
@@ -2996,6 +3053,23 @@ HRESULT tramp_map(ac::CPUContext& c) {
         auto it = g->buffers.find(res);
         if (it != g->buffers.end()) {
             if (it->second.mapped) {
+                if (map_type == 4u && it->second.size > 0u && it->second.size <= (1ull << 20) &&
+                    g->initialized && g->dyn_buf && g->dyn_mapped) {
+                    VkState::PendingMapSnap snap{};
+                    snap.ctx = c.rcx;
+                    snap.res = res;
+                    snap.shadow.resize((size_t)it->second.size);
+                    for (auto pit = g->pending_map_snaps.begin(); pit != g->pending_map_snaps.end(); ++pit) {
+                        if (pit->ctx == c.rcx && pit->res == res) { g->pending_map_snaps.erase(pit); break; }
+                    }
+                    void* ptr = snap.shadow.data();
+                    g->pending_map_snaps.push_back(std::move(snap));
+                    *reinterpret_cast<void**>(mapped) = ptr;
+                    *reinterpret_cast<uint32_t*>(mapped + 8) = 0;
+                    *reinterpret_cast<uint32_t*>(mapped + 12) = 0;
+                    c.rax = S_OK;
+                    return S_OK;
+                }
                 *reinterpret_cast<void**>(mapped) = it->second.mapped;
                 *reinterpret_cast<uint32_t*>(mapped + 8) = 0;
                 *reinterpret_cast<uint32_t*>(mapped + 12) = 0;
@@ -3079,11 +3153,51 @@ HRESULT tramp_map(ac::CPUContext& c) {
     return E_FAIL;
 }
 
+void submit_cmd_op(uint64_t ctx_handle, const CmdOp& op);
+
 HRESULT tramp_unmap(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
     if (!g || !g->initialized || !g->device) { c.rax = S_OK; return S_OK; }
     const uint64_t res = c.rdx;
     const uint32_t subres = (uint32_t)c.r8;
+    if (subres == 0u) {
+        for (auto pit = g->pending_map_snaps.begin(); pit != g->pending_map_snaps.end(); ++pit) {
+            if (pit->ctx == c.rcx && pit->res == res) {
+                std::vector<uint8_t> data = std::move(pit->shadow);
+                g->pending_map_snaps.erase(pit);
+                auto bit = g->buffers.find(res);
+                if (bit != g->buffers.end() && bit->second.buffer && !data.empty()) {
+                    auto cit = g->ctx_states.find(c.rcx);
+                    const bool is_def = (cit != g->ctx_states.end() && cit->second.is_deferred);
+                    if (is_def && g->deferred_snaps.size() < 4096u) {
+                        const uint64_t sid = g->next_snap_id++;
+                        const uint32_t sz = (uint32_t)data.size();
+                        g->deferred_snaps[sid] = std::move(data);
+                        CmdOp op{}; op.kind = kCmdCopyBufRegion;
+                        op.obj0 = res; op.obj1 = sid; op.u0 = 0u; op.u1 = sz; op.u2 = 1u;
+                        submit_cmd_op(c.rcx, op);
+                        g->map_discard_snaps++;
+                    } else {
+                        const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
+                        if (g->dyn_buf && g->dyn_mapped && aligned + data.size() <= VkState::kDynBufSize) {
+                            std::memcpy(g->dyn_mapped + aligned, data.data(), data.size());
+                            g->dyn_cursor = aligned + data.size();
+                            if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
+                            CmdOp op{}; op.kind = kCmdCopyBufRegion;
+                            op.obj0 = res; op.obj1 = aligned; op.u0 = 0u; op.u1 = (uint32_t)data.size(); op.u2 = 0u;
+                            submit_cmd_op(c.rcx, op);
+                            g->map_discard_snaps++;
+                        } else if (bit->second.mapped) {
+                            std::memcpy(bit->second.mapped, data.data(), data.size());
+                            g->dyn_fallbacks++;
+                        }
+                    }
+                }
+                c.rax = S_OK;
+                return S_OK;
+            }
+        }
+    }
     if (subres != 0u) { c.rax = S_OK; return S_OK; }
     auto tit = g->textures.find(res);
     if (tit == g->textures.end() || !tit->second.image || tit->second.swapchain_owned) {
@@ -3132,10 +3246,13 @@ HRESULT tramp_unmap(ac::CPUContext& c) {
                 std::memcpy(mapped, sit->second.data(), (size_t)bytes);
                 vkUnmapMemory(g->device, smem);
                 one_shot("unmap_upload", [&](VkCommandBuffer cmd) {
+                    const bool undef = (tm.layout == VK_IMAGE_LAYOUT_UNDEFINED);
                     image_barrier(cmd, tm.image,
                                   tm.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                  0, VK_ACCESS_TRANSFER_WRITE_BIT);
+                                  undef ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                  VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                  undef ? 0u : (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
+                                  VK_ACCESS_TRANSFER_WRITE_BIT);
                     VkBufferImageCopy region{};
                     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                     region.imageExtent = {w, h, 1};
@@ -3143,7 +3260,7 @@ HRESULT tramp_unmap(ac::CPUContext& c) {
                                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
                     image_barrier(cmd, tm.image,
                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                   VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
                 });
                 tm.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -3188,7 +3305,36 @@ HRESULT tramp_update_subresource(ac::CPUContext& c) {
             if (depth_pitch) n = std::min<uint64_t>(n, (uint64_t)depth_pitch);
             else if (pitch) n = std::min<uint64_t>(n, (uint64_t)pitch);
         }
-        std::memcpy(static_cast<uint8_t*>(it->second.mapped) + dst_off, src, (size_t)n);
+        if (n > 0u && n <= (1ull << 20) && g->initialized && it->second.buffer && g->dyn_buf && g->dyn_mapped) {
+            auto cit = g->ctx_states.find(c.rcx);
+            const bool is_def = (cit != g->ctx_states.end() && cit->second.is_deferred);
+            if (is_def && g->deferred_snaps.size() < 4096u) {
+                const uint64_t sid = g->next_snap_id++;
+                std::vector<uint8_t> tmp(static_cast<const uint8_t*>(src), static_cast<const uint8_t*>(src) + (size_t)n);
+                g->deferred_snaps[sid] = std::move(tmp);
+                CmdOp op{}; op.kind = kCmdCopyBufRegion;
+                op.obj0 = dst; op.obj1 = sid; op.u0 = (uint32_t)dst_off; op.u1 = (uint32_t)n; op.u2 = 1u;
+                submit_cmd_op(c.rcx, op);
+                g->upd_buf_snaps++;
+            } else {
+                const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
+                if (aligned + n <= VkState::kDynBufSize) {
+                    std::memcpy(g->dyn_mapped + aligned, src, (size_t)n);
+                    g->dyn_cursor = aligned + n;
+                    if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
+                    CmdOp op{}; op.kind = kCmdCopyBufRegion;
+                    op.obj0 = dst; op.obj1 = aligned; op.u0 = (uint32_t)dst_off; op.u1 = (uint32_t)n; op.u2 = 0u;
+                    submit_cmd_op(c.rcx, op);
+                    g->upd_buf_snaps++;
+                } else {
+                    std::memcpy(static_cast<uint8_t*>(it->second.mapped) + dst_off, src, (size_t)n);
+                    g->dyn_fallbacks++;
+                }
+            }
+        } else {
+            std::memcpy(static_cast<uint8_t*>(it->second.mapped) + dst_off, src, (size_t)n);
+            if (n > (1ull << 20)) g->dyn_fallbacks++;
+        }
         c.rax = S_OK;
         return S_OK;
     }
@@ -3514,11 +3660,28 @@ static VkFramebuffer get_off_framebuffer_locked(VkRenderPass rp, uint32_t w, uin
     return fb;
 }
 
-static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 1u, bool want_arr = false) {
+static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 1u, bool want_arr = false,
+                                           uint32_t srv_dxgi_fmt = 0u, uint32_t sampled_type = 0u) {
     if (!g || !g->device || !tm.image || tm.swapchain_owned) return VK_NULL_HANDLE;
     if (tm.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
         tm.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) return VK_NULL_HANDLE;
-    const VkImageAspectFlags asp = is_depth_vk(tm.vk_format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    const bool is_d = is_depth_vk(tm.vk_format);
+    const bool want_stencil = is_d && ((depth_aspect_vk(tm.vk_format) & VK_IMAGE_ASPECT_STENCIL_BIT) != 0u) &&
+                              (srv_dxgi_fmt == 21u || srv_dxgi_fmt == 46u || sampled_type == 2u);
+    const VkImageAspectFlags asp = is_d ? (want_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT)
+                                        : VK_IMAGE_ASPECT_COLOR_BIT;
+    if (want_stencil && want_dim == 1u && !want_arr) {
+        if (tm.srv_view_stencil) return tm.srv_view_stencil;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = tm.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = tm.vk_format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(g->device, &vi, nullptr, &tm.srv_view_stencil) != VK_SUCCESS) return VK_NULL_HANDLE;
+        static bool s_st_log = false;
+        if (!s_st_log) { s_st_log = true;
+        VKLOG("SRV-STENCIL created: %ux%u tex_dxgi=%d srv_dxgi=%u vk=%d st=%u [REAL]",
+              tm.width, tm.height, tm.dxgi_format, srv_dxgi_fmt, (int)tm.vk_format, sampled_type); }
+        return tm.srv_view_stencil;
+    }
     if (want_dim == 2u) {
         if (!tm.is_3d) return VK_NULL_HANDLE;
         if (tm.srv_view) return tm.srv_view;
@@ -3771,7 +3934,8 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
                     }
                     auto tit = g->textures.find(sit->second.resource);
                     if (!rt_haz && !dsv_haz && tit != g->textures.end()) {
-                        VkImageView v = get_tex_srv_view_locked(tit->second, rb.dim, rb.arrayed);
+                        VkImageView v = get_tex_srv_view_locked(tit->second, rb.dim, rb.arrayed,
+                                                                sit->second.dxgi_format, rb.img_sampled_type);
                         if (v) {
                             view = v; real = true; tw = tit->second.width; th = tit->second.height; rfmt = tit->second.dxgi_format;
                             if (is_depth_vk(tit->second.vk_format)) srv_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
@@ -3792,7 +3956,9 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
             bool real = false;
             uint64_t res = 0;
             if (rb.binding >= 600u && rb.binding < 664u) {
-                auto uit = g->uavs.find(st.cs_uav[rb.binding - 600u]);
+                const uint32_t uslot = rb.binding - 600u;
+                const uint64_t uhandle = (set_idx == 1u && uslot < 8u) ? st.om_uav[uslot] : st.cs_uav[uslot];
+                auto uit = g->uavs.find(uhandle);
                 if (uit != g->uavs.end()) res = uit->second.resource;
             } else if (rb.binding >= 300u && rb.binding < 428u) {
                 auto sit = g->srvs.find(srvs[rb.binding - 300u]);
@@ -3817,8 +3983,9 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
             bool real = false;
             uint32_t tw = 0, th = 0;
             uint32_t slot = (rb.binding >= 500u && rb.binding < 564u) ? (rb.binding - 500u) : UINT32_MAX;
-            if (slot < 64u && st.cs_uav[slot] && (rb.dim == 1u || rb.dim == 2u) && !rb.arrayed) {
-                auto uit = g->uavs.find(st.cs_uav[slot]);
+            const uint64_t uhandle_img = (slot < 64u) ? ((set_idx == 1u && slot < 8u) ? st.om_uav[slot] : st.cs_uav[slot]) : 0ull;
+            if (uhandle_img && (rb.dim == 1u || rb.dim == 2u) && !rb.arrayed) {
+                auto uit = g->uavs.find(uhandle_img);
                 if (uit != g->uavs.end()) {
                     auto tit = g->textures.find(uit->second.resource);
                     if (tit != g->textures.end()) {
@@ -3847,12 +4014,20 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
             if (!is_st && rb.binding >= 300u && rb.binding < 428u && srvs[rb.binding - 300u]) {
                 auto sit = g->srvs.find(srvs[rb.binding - 300u]);
                 if (sit != g->srvs.end()) { res = sit->second.resource; dfmt = sit->second.dxgi_format; }
-            } else if (is_st && rb.binding >= 500u && rb.binding < 564u && st.cs_uav[rb.binding - 500u]) {
-                auto uit = g->uavs.find(st.cs_uav[rb.binding - 500u]);
-                if (uit != g->uavs.end()) { res = uit->second.resource; dfmt = uit->second.dxgi_format; }
-            } else if (is_st && rb.binding >= 600u && rb.binding < 664u && st.cs_uav[rb.binding - 600u]) {
-                auto uit = g->uavs.find(st.cs_uav[rb.binding - 600u]);
-                if (uit != g->uavs.end()) { res = uit->second.resource; dfmt = uit->second.dxgi_format; }
+            } else if (is_st && rb.binding >= 500u && rb.binding < 564u) {
+                const uint32_t us = rb.binding - 500u;
+                const uint64_t uh = (set_idx == 1u && us < 8u) ? st.om_uav[us] : st.cs_uav[us];
+                if (uh) {
+                    auto uit = g->uavs.find(uh);
+                    if (uit != g->uavs.end()) { res = uit->second.resource; dfmt = uit->second.dxgi_format; }
+                }
+            } else if (is_st && rb.binding >= 600u && rb.binding < 664u) {
+                const uint32_t us = rb.binding - 600u;
+                const uint64_t uh = (set_idx == 1u && us < 8u) ? st.om_uav[us] : st.cs_uav[us];
+                if (uh) {
+                    auto uit = g->uavs.find(uh);
+                    if (uit != g->uavs.end()) { res = uit->second.resource; dfmt = uit->second.dxgi_format; }
+                }
             }
             if (res) {
                 auto bit = g->buffers.find(res);
@@ -4704,6 +4879,9 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             for (uint32_t i = 0; i < 8u; ++i) st.bound_rtvs[i] = 0;
             st.bound_rtvs[0] = op.obj0;
             st.bound_dsv = op.obj1;
+            if (op.u1 == 0u) {
+                for (uint32_t i = 0; i < 8u; ++i) st.om_uav[i] = 0;
+            }
             if (g->counters.om_set_rt++ < 8u) {
                 int sc = 0; uint32_t rw = 0, rh = 0, rf = 0;
                 if (op.obj0) {
@@ -4758,6 +4936,7 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
         case kCmdPSSetSampler: if (op.u0 < 16) st.ps_samp[op.u0] = op.obj0; break;
         case kCmdCSSetSampler: if (op.u0 < 16) st.cs_samp[op.u0] = op.obj0; break;
         case kCmdCSSetUAV: if (op.u0 < 64) st.cs_uav[op.u0] = op.obj0; break;
+        case kCmdOMSetUAV: if (op.u0 < 8) st.om_uav[op.u0] = op.obj0; break;
         case kCmdDraw:
             g->counters.draws++;
             log_draw_diag("Draw", st, op.u0, op.u1, 0);
@@ -4886,6 +5065,63 @@ void exec_cmd_op_locked(ContextState& st, const CmdOp& op) {
             }
             break;
         }
+        case kCmdCopyBufRegion: {
+            if (!g->initialized || g->device_lost || !op.obj0 || op.u1 == 0u) break;
+            auto dbit = g->buffers.find(op.obj0);
+            if (dbit == g->buffers.end() || !dbit->second.buffer) {
+                if (op.u2 == 1u) g->deferred_snaps.erase(op.obj1);
+                break;
+            }
+            const uint64_t dst_off = op.u0;
+            uint64_t len = op.u1;
+            if (dst_off >= dbit->second.size) {
+                if (op.u2 == 1u) g->deferred_snaps.erase(op.obj1);
+                break;
+            }
+            len = std::min<uint64_t>(len, dbit->second.size - dst_off);
+            uint64_t src_off = 0;
+            bool ok_src = false;
+            if (op.u2 == 1u) {
+                auto sit = g->deferred_snaps.find(op.obj1);
+                if (sit != g->deferred_snaps.end()) {
+                    const uint64_t csz = std::min<uint64_t>(len, sit->second.size());
+                    const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
+                    if (g->dyn_buf && g->dyn_mapped && aligned + csz <= VkState::kDynBufSize) {
+                        std::memcpy(g->dyn_mapped + aligned, sit->second.data(), (size_t)csz);
+                        g->dyn_cursor = aligned + csz;
+                        if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
+                        src_off = aligned; len = csz; ok_src = true;
+                    } else if (dbit->second.mapped) {
+                        std::memcpy(static_cast<uint8_t*>(dbit->second.mapped) + dst_off, sit->second.data(), (size_t)csz);
+                        g->dyn_fallbacks++;
+                    }
+                    g->deferred_snaps.erase(sit);
+                }
+            } else {
+                if (g->dyn_buf && op.obj1 + len <= VkState::kDynBufSize) {
+                    src_off = op.obj1; ok_src = true;
+                }
+            }
+            if (ok_src && len > 0u && ensure_frame_cmd_locked()) {
+                end_active_rp_locked();
+                VkCommandBuffer cmd = g->frame_cmd[g->frame_index];
+                VkMemoryBarrier b0{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                b0.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                b0.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     0, 1, &b0, 0, nullptr, 0, nullptr);
+                VkBufferCopy bc{src_off, dst_off, len};
+                vkCmdCopyBuffer(cmd, g->dyn_buf, dbit->second.buffer, 1, &bc);
+                VkMemoryBarrier b1{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                b1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                b1.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+                                   VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
+                                   VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                     0, 1, &b1, 0, nullptr, 0, nullptr);
+            }
+            break;
+        }
         case kCmdClearUAVUint:
         case kCmdClearUAVFloat: {
             if (!g->initialized || g->device_lost || !op.obj0) break;
@@ -4995,9 +5231,12 @@ HRESULT tramp_clear_dsv(ac::CPUContext& c) {
     return S_OK;
 }
 HRESULT tramp_om_set_rt(ac::CPUContext& c) {
+    // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL == 0xFFFFFFFFu
+    if ((uint32_t)c.rdx == 0xFFFFFFFFu) return S_OK;
     CmdOp op{}; op.kind = kCmdOMSetRT;
     const uint32_t n = std::min<uint32_t>((uint32_t)c.rdx, 8u);
     op.u0 = n;
+    op.u1 = 0u; // OMSetRenderTargets unbinds OM UAVs
     op.obj1 = c.r9;
     const auto* arr = (n > 0 && c.r8) ? reinterpret_cast<const uint64_t*>(xlate(c.r8)) : nullptr;
     if (arr) op.obj0 = arr[0];
@@ -5025,14 +5264,28 @@ HRESULT tramp_om_set_rt(ac::CPUContext& c) {
     return S_OK;
 }
 HRESULT tramp_om_set_rt_and_uavs(ac::CPUContext& c) {
-    tramp_om_set_rt(c);
+    const uint32_t nrt = (uint32_t)c.rdx;
     const uint32_t ustart = (uint32_t)host_arg(c, 4);
     const uint32_t unum = (uint32_t)host_arg(c, 5);
     const uint64_t uptr = host_arg(c, 6);
-    if (unum > 0 && uptr) {
-        const auto* uavs = reinterpret_cast<const uint64_t*>(xlate(uptr));
-        for (uint32_t i = 0; i < unum && (ustart + i) < 16u; ++i) {
-            CmdOp op{}; op.kind = kCmdCSSetUAV; op.u0 = ustart + i; op.obj0 = uavs[i];
+    if (nrt != 0xFFFFFFFFu) {
+        CmdOp op{}; op.kind = kCmdOMSetRT;
+        const uint32_t n = std::min<uint32_t>(nrt, 8u);
+        op.u0 = n;
+        op.u1 = 1u; // preserve OM UAVs; updated explicitly below when unum != KEEP
+        op.obj1 = c.r9;
+        const auto* arr = (n > 0 && c.r8) ? reinterpret_cast<const uint64_t*>(xlate(c.r8)) : nullptr;
+        if (arr) op.obj0 = arr[0];
+        submit_cmd_op(c.rcx, op);
+        for (uint32_t i = 1; arr && i < n; ++i) {
+            CmdOp s{}; s.kind = kCmdOMSetRTSlot; s.u0 = i; s.obj0 = arr[i];
+            submit_cmd_op(c.rcx, s);
+        }
+    }
+    if (ustart != 0xFFFFFFFFu && unum != 0xFFFFFFFFu && unum > 0u) {
+        const auto* uavs = uptr ? reinterpret_cast<const uint64_t*>(xlate(uptr)) : nullptr;
+        for (uint32_t i = 0; i < unum && (ustart + i) < 8u; ++i) {
+            CmdOp op{}; op.kind = kCmdOMSetUAV; op.u0 = ustart + i; op.obj0 = uavs ? uavs[i] : 0ull;
             submit_cmd_op(c.rcx, op);
         }
     }
@@ -5208,7 +5461,7 @@ HRESULT tramp_present(ac::CPUContext& c) {
                 flush_pipeline_cache_locked("present-60");
             }
             const auto& rc = g->counters;
-            VKLOG("render-stats @frame=%llu: clears=%llu(sc=%llu,off=%llu) draws=%llu(real=%llu,null=%llu,off=%llu,offReal=%llu) idx=%llu inst=%llu idxInst=%llu pfail=%llu disp=%llu(real=%llu) unmapUp=%llu cmdFin=%llu cmdExec=%llu ops=%llu bcnHw=%llu bcnSkip=%llu",
+            VKLOG("render-stats @frame=%llu: clears=%llu(sc=%llu,off=%llu) draws=%llu(real=%llu,null=%llu,off=%llu,offReal=%llu) idx=%llu inst=%llu idxInst=%llu pfail=%llu disp=%llu(real=%llu) unmapUp=%llu cmdFin=%llu cmdExec=%llu ops=%llu bcnHw=%llu bcnSkip=%llu dyn=%lluK/%lluK md=%llu upd=%llu df=%llu",
                   (unsigned long long)frame,
                   (unsigned long long)rc.clears, (unsigned long long)rc.clear_sc, (unsigned long long)rc.clear_offscreen,
                   (unsigned long long)rc.draws, (unsigned long long)rc.real_draws,
@@ -5219,7 +5472,10 @@ HRESULT tramp_present(ac::CPUContext& c) {
                   (unsigned long long)rc.dispatches, (unsigned long long)rc.real_dispatches,
                   (unsigned long long)rc.unmap_uploads, (unsigned long long)rc.cmdlists_finished,
                   (unsigned long long)rc.cmdlists_exec, (unsigned long long)rc.cmdlist_ops,
-                  (unsigned long long)rc.bcn_hw_uploads, (unsigned long long)rc.bcn_fallback_skips);
+                  (unsigned long long)rc.bcn_hw_uploads, (unsigned long long)rc.bcn_fallback_skips,
+                  (unsigned long long)(g->dyn_cursor >> 10), (unsigned long long)(g->dyn_peak >> 10),
+                  (unsigned long long)g->map_discard_snaps, (unsigned long long)g->upd_buf_snaps,
+                  (unsigned long long)g->dyn_fallbacks);
         }
         if (g_shader_fallback_total != g_shader_fallback_last_present_logged) {
             g_shader_fallback_last_present_logged = g_shader_fallback_total;
