@@ -632,24 +632,112 @@ extern "C" uint64_t sh_GetSystemMetrics(CPUContext&, uint64_t* a) {
     switch (U32(a, 0)) { case 0: case 1: return 1920; case 2: return 1080; case 4: return 1; default: return 0; }
 }
 extern "C" uint64_t sh_GetDesktopWindow(CPUContext&, uint64_t*) { return 0x9004; }
-extern "C" uint64_t sh_GetForegroundWindow(CPUContext&, uint64_t*) { return 0x9005; }
-extern "C" uint64_t sh_GetActiveWindow(CPUContext&, uint64_t*) { return 0x9005; }
+extern "C" uint64_t sh_GetForegroundWindow(CPUContext&, uint64_t*) { return 0x9006; }
+extern "C" uint64_t sh_GetActiveWindow(CPUContext&, uint64_t*) { return 0x9006; }
 extern "C" uint64_t sh_GetTopWindow(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetWindow(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_CreateWindowExA(CPUContext&, uint64_t*) { return 0x9006; }
-extern "C" uint64_t sh_RegisterClassA(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_RegisterClassExA(CPUContext&, uint64_t*) { return 1; }
+// postlift241: Real WndProc dispatch + WM_INPUT (GetRawInputData) keyboard ring.
+static std::atomic<uint64_t> g_wndproc{0};
+static std::mutex g_raw_mtx;
+static constexpr uint32_t kRawRing = 64u;
+static uint8_t g_raw_ring[kRawRing][48]{};
+static uint64_t g_raw_tag[kRawRing]{};
+static uint32_t g_raw_next = 0u;
+static uint64_t g_raw_serial = 1u;
+
+static uint16_t vk_to_scancode(uint32_t vk, bool& is_ext) {
+    is_ext = false;
+    switch (vk) {
+        case 0x08: return 0x0E; // Backspace
+        case 0x09: return 0x0F; // Tab
+        case 0x0D: return 0x1C; // Enter
+        case 0x10: return 0x2A; // Shift
+        case 0x11: return 0x1D; // Ctrl
+        case 0x12: return 0x38; // Alt
+        case 0x1B: return 0x01; // Escape
+        case 0x20: return 0x39; // Space
+        case 0x25: is_ext = true; return 0x4B; // Left
+        case 0x26: is_ext = true; return 0x48; // Up
+        case 0x27: is_ext = true; return 0x4D; // Right
+        case 0x28: is_ext = true; return 0x50; // Down
+        case '0': return 0x0B; case '1': return 0x02; case '2': return 0x03; case '3': return 0x04; case '4': return 0x05;
+        case '5': return 0x06; case '6': return 0x07; case '7': return 0x08; case '8': return 0x09; case '9': return 0x0A;
+        case 'A': return 0x1E; case 'B': return 0x30; case 'C': return 0x2E; case 'D': return 0x20; case 'E': return 0x12;
+        case 'F': return 0x21; case 'G': return 0x22; case 'H': return 0x23; case 'I': return 0x17; case 'J': return 0x24;
+        case 'K': return 0x25; case 'L': return 0x26; case 'M': return 0x32; case 'N': return 0x31; case 'O': return 0x18;
+        case 'P': return 0x19; case 'Q': return 0x10; case 'R': return 0x13; case 'S': return 0x1F; case 'T': return 0x14;
+        case 'U': return 0x16; case 'V': return 0x2F; case 'W': return 0x11; case 'X': return 0x2D; case 'Y': return 0x15;
+        case 'Z': return 0x2C;
+        case 0x70: return 0x3B; case 0x71: return 0x3C; case 0x72: return 0x3D; case 0x73: return 0x3E;
+        case 0x74: return 0x3F; case 0x75: return 0x40; case 0x76: return 0x41; case 0x77: return 0x42;
+        case 0x78: return 0x43; case 0x79: return 0x44; case 0x7A: return 0x57; case 0x7B: return 0x58;
+        default: return 0;
+    }
+}
+
+static uint64_t enqueue_raw_keyboard(uint32_t msg, uint32_t vk) {
+    bool is_ext = false;
+    uint16_t make = vk_to_scancode(vk, is_ext);
+    uint16_t flags = (msg == 0x101u ? 1u : 0u) | (is_ext ? 2u : 0u); // RI_KEY_BREAK | RI_KEY_E0
+    std::lock_guard<std::mutex> lk(g_raw_mtx);
+    uint32_t idx = g_raw_next & (kRawRing - 1u);
+    g_raw_next++;
+    uint64_t hraw = 0x52410000ull | ((g_raw_serial++ & 0xFFFFull) << 8) | idx;
+    uint8_t* p = g_raw_ring[idx];
+    std::memset(p, 0, 48);
+    // RAWINPUTHEADER (24 bytes): dwType=RIM_TYPEKEYBOARD(1), dwSize=48, hDevice=0x10001, wParam=RIM_INPUT(0)
+    uint32_t dwType = 1u, dwSize = 48u;
+    uint64_t hDev = 0x10001ull, wParam = 0ull;
+    std::memcpy(p + 0x00, &dwType, 4);
+    std::memcpy(p + 0x04, &dwSize, 4);
+    std::memcpy(p + 0x08, &hDev, 8);
+    std::memcpy(p + 0x10, &wParam, 8);
+    // RAWKEYBOARD (16 bytes at +0x18; trailing 8 bytes zeroed so 48-byte copy in sub_0082BFC0 stays valid)
+    uint16_t vkey = (uint16_t)(vk & 0xFFFFu);
+    std::memcpy(p + 0x18, &make, 2);
+    std::memcpy(p + 0x1A, &flags, 2);
+    std::memcpy(p + 0x1E, &vkey, 2);
+    std::memcpy(p + 0x20, &msg, 4);
+    g_raw_tag[idx] = hraw;
+    return hraw;
+}
+
+extern "C" uint64_t sh_RegisterClassA(CPUContext&, uint64_t* a) {
+    if (a[0]) {
+        uint64_t wndproc = l64(a[0] + 8);
+        if (wndproc) g_wndproc.store(wndproc, std::memory_order_release);
+    }
+    return 1;
+}
+extern "C" uint64_t sh_RegisterClassExA(CPUContext&, uint64_t* a) {
+    if (a[0]) {
+        uint64_t wndproc = l64(a[0] + 8);
+        if (wndproc) g_wndproc.store(wndproc, std::memory_order_release);
+    }
+    return 1;
+}
 extern "C" uint64_t sh_UnregisterClassA(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_DestroyWindow(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_ShowWindow(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_MoveWindow(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetWindowPos(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetWindowLongA(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_SetWindowLongPtrA(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_SetWindowLongPtrW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SetWindowLongPtrA(CPUContext&, uint64_t* a) {
+    if (static_cast<int32_t>(U32(a, 1)) == -4 && a[0] == 0x9006ull) {
+        return g_wndproc.exchange(a[2], std::memory_order_acq_rel);
+    }
+    return 0;
+}
+extern "C" uint64_t sh_SetWindowLongPtrW(CPUContext& c, uint64_t* a) { return sh_SetWindowLongPtrA(c, a); }
 extern "C" uint64_t sh_GetWindowLongA(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_GetWindowLongPtrA(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_GetWindowLongPtrW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetWindowLongPtrA(CPUContext&, uint64_t* a) {
+    if (static_cast<int32_t>(U32(a, 1)) == -4 && a[0] == 0x9006ull) {
+        return g_wndproc.load(std::memory_order_acquire);
+    }
+    return 0;
+}
+extern "C" uint64_t sh_GetWindowLongPtrW(CPUContext& c, uint64_t* a) { return sh_GetWindowLongPtrA(c, a); }
 extern "C" uint64_t sh_GetWindowTextA(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_SetWindowTextA(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetDlgItemTextA(CPUContext&, uint64_t*) { return 1; }
@@ -681,7 +769,33 @@ extern "C" uint64_t sh_PeekMessageA(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_GetMessageA(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_TranslateMessage(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_DispatchMessageA(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_DispatchMessageA(CPUContext& c, uint64_t* a) {
+    if (!a[0]) return 0;
+    uint32_t m = l32(a[0] + 0x08);
+    if (m == 0x100u || m == 0x101u) {
+        uint32_t vk = (uint32_t)l64(a[0] + 0x10);
+        // Game WndProc (0x2bf0e40) is quarantined (invalid_bytes, 28B) and its WM_INPUT (0xFF)
+        // branch only calls GetRawInputData(RID_INPUT) -> sub_0082BFC0(RAWINPUT*).
+        // sub_0082BFC0 is fully lifted (7,304B), so queue the 48-byte RAWINPUT directly.
+        uint64_t hraw = enqueue_raw_keyboard(m, vk);
+        uint8_t raw_copy[48]{};
+        {
+            std::lock_guard<std::mutex> lk(g_raw_mtx);
+            uint32_t idx = (uint32_t)(hraw & (kRawRing - 1u));
+            std::memcpy(raw_copy, g_raw_ring[idx], 48u);
+        }
+        CPUContext saved = c;
+        uint64_t raw_va = (saved.rsp & ~0xFull) - 0x40ull;
+        std::memcpy(guest_buf(raw_va), raw_copy, 48u);
+        c.rsp = raw_va - 0x40ull;
+        push64(c, 0ull);
+        c.rcx = raw_va;
+        ac_dispatch(c, 0x0082BFC0ull);
+        c = saved;
+        return 0;
+    }
+    return 0;
+}
 extern "C" uint64_t sh_PostQuitMessage(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_PostMessageA(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_PostThreadMessageA(CPUContext&, uint64_t*) { return 1; }
@@ -702,7 +816,29 @@ extern "C" uint64_t sh_DrawTextW(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_FillRect(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_TrackMouseEvent(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_RegisterRawInputDevices(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_GetRawInputData(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetRawInputData(CPUContext&, uint64_t* a) {
+    const uint64_t hraw = a[0];
+    const uint32_t uiCmd = U32(a, 1);
+    const uint64_t pData = a[2];
+    const uint64_t pcbSize = a[3];
+    const uint32_t cbHdr = U32(a, 4);
+    if (uiCmd != 0x10000003u || !pcbSize || cbHdr != 24u) return (uint64_t)(uint32_t)-1;
+    std::lock_guard<std::mutex> lk(g_raw_mtx);
+    uint32_t idx = (uint32_t)(hraw & (kRawRing - 1u));
+    if (g_raw_tag[idx] != hraw) return (uint64_t)(uint32_t)-1;
+    if (!pData) {
+        s32(pcbSize, 48u);
+        return 0u;
+    }
+    uint32_t cap = l32(pcbSize);
+    if (cap < 48u) {
+        s32(pcbSize, 48u);
+        return (uint64_t)(uint32_t)-1;
+    }
+    std::memcpy(guest_buf(pData), g_raw_ring[idx], 48u);
+    s32(pcbSize, 48u);
+    return 48u;
+}
 extern "C" uint64_t sh_RegisterDeviceNotificationA(CPUContext&, uint64_t*) { return 0x9009; }
 extern "C" uint64_t sh_RegisterDeviceNotificationW(CPUContext&, uint64_t*) { return 0x9009; }
 extern "C" uint64_t sh_UnregisterDeviceNotification(CPUContext&, uint64_t*) { return 1; }
@@ -1046,7 +1182,10 @@ std::once_flag g_di8_once;
 void di8_qi(CPUContext& c) { if (c.r8) s64(c.r8, 0); c.rax = 0x80004002u; }
 void di8_addref(CPUContext& c) { c.rax = 2u; }
 void di8_release(CPUContext& c) { c.rax = 1u; }
-void di8_create_device(CPUContext& c) { if (c.r8) s64(c.r8, 0); c.rax = 0x80040154u; } // DIERR_DEVICENOTREG
+void di8_create_device(CPUContext& c) {
+    if (c.r8) s64(c.r8, 0);
+    c.rax = 0x80040154u;
+} // DIERR_DEVICENOTREG
 void di8_ok(CPUContext& c) { c.rax = 0u; } // DI_OK (EnumDevices reports 0 devices)
 void di8_get_status(CPUContext& c) { c.rax = 0x80070015u; } // DIERR_NOTINITIALIZED
 void di8_find_device(CPUContext& c) { c.rax = 0x80040154u; }

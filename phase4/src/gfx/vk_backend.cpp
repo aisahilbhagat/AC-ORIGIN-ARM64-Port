@@ -124,6 +124,8 @@ struct BufferMeta {
     void* mapped = nullptr;
     uint8_t desc_bytes[24]{}; // D3D11_BUFFER_DESC
     bool has_desc = false;
+    bool has_cpu_mirror = false;
+    std::vector<uint8_t> cpu_mirror;
     std::unordered_map<uint32_t, VkBufferView> texel_views;
 };
 
@@ -373,6 +375,8 @@ struct VkState {
     bool has_draw_params = false;
     bool has_cube_array = false;
     bool has_ind_blend = false;
+    bool has_si_write_wo_fmt = false;
+    bool has_si_read_wo_fmt = false;
     std::unordered_map<uint32_t, bool> fmt_sampled_cache;
     VkImage dummy_image = VK_NULL_HANDLE;
     VkDeviceMemory dummy_image_mem = VK_NULL_HANDLE;
@@ -405,6 +409,7 @@ struct VkState {
     struct PendingMapSnap {
         uint64_t ctx = 0;
         uint64_t res = 0;
+        uint32_t map_type = 0;
         std::vector<uint8_t> shadow;
     };
     std::vector<PendingMapSnap> pending_map_snaps;
@@ -1346,15 +1351,21 @@ bool create_device_and_swapchain() {
     if (supported.fragmentStoresAndAtomics) enabled.fragmentStoresAndAtomics = VK_TRUE;
     if (supported.shaderImageGatherExtended) enabled.shaderImageGatherExtended = VK_TRUE;
     if (supported.textureCompressionBC) enabled.textureCompressionBC = VK_TRUE;
+    if (supported.shaderStorageImageWriteWithoutFormat) enabled.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+    if (supported.shaderStorageImageReadWithoutFormat) enabled.shaderStorageImageReadWithoutFormat = VK_TRUE;
     g->has_tex_bc = (supported.textureCompressionBC == VK_TRUE);
     g->has_ind_blend = (enabled.independentBlend == VK_TRUE);
     g->has_cube_array = (enabled.imageCubeArray == VK_TRUE);
-    VKLOG("features: aniso=%d nonSolid=%d depthClamp=%d dbClamp=%d indBl=%d cubeArr=%d fStore=%d gather=%d texBC=%d texASTC=%d",
+    g->has_si_write_wo_fmt = (enabled.shaderStorageImageWriteWithoutFormat == VK_TRUE);
+    g->has_si_read_wo_fmt = (enabled.shaderStorageImageReadWithoutFormat == VK_TRUE);
+    VKLOG("features: aniso=%d nonSolid=%d depthClamp=%d dbClamp=%d indBl=%d cubeArr=%d fStore=%d gather=%d texBC=%d texASTC=%d siWwo=%d siRwo=%d geom=%d tess=%d",
           (int)enabled.samplerAnisotropy, (int)enabled.fillModeNonSolid,
           (int)enabled.depthClamp, (int)enabled.depthBiasClamp,
           (int)enabled.independentBlend, (int)enabled.imageCubeArray,
           (int)enabled.fragmentStoresAndAtomics, (int)enabled.shaderImageGatherExtended,
-          (int)supported.textureCompressionBC, (int)supported.textureCompressionASTC_LDR);
+          (int)supported.textureCompressionBC, (int)supported.textureCompressionASTC_LDR,
+          (int)g->has_si_write_wo_fmt, (int)g->has_si_read_wo_fmt,
+          (int)supported.geometryShader, (int)supported.tessellationShader);
 
     auto probe_fmt = [&](VkFormat f) -> VkFormatFeatureFlags {
         VkFormatProperties fp{};
@@ -1893,6 +1904,7 @@ void destroy_state() {
     g = nullptr;
 }
 
+static bool is_depth_vk(VkFormat f);
 VkImageAspectFlags depth_aspect_vk(VkFormat f) {
     if (f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D16_UNORM_S8_UINT)
         return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -2352,6 +2364,49 @@ uint64_t create_texture(const void* desc_ptr, const void* initial_ptr) {
         }
         if (staging) vkDestroyBuffer(g->device, staging, nullptr);
         if (smem) vkFreeMemory(g->device, smem, nullptr);
+    } else if (!is_bcn) {
+        // Zero-clear init=0 non-BCn 2D textures so they never start in VK_IMAGE_LAYOUT_UNDEFINED
+        // (mirrors CreateTexture3D behavior; safe on both Adreno and Mali).
+        if (is_dsv_bind && is_depth_vk(tm.vk_format) &&
+            (tm.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+            const VkImageAspectFlags asp = depth_aspect_vk(tm.vk_format);
+            one_shot("tex2d_clr_d", [&](VkCommandBuffer cmd) {
+                VkImageSubresourceRange rng{asp, 0, 1, 0, arr_sz};
+                VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                b.srcAccessMask = 0; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.image = tm.image; b.subresourceRange = rng;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+                VkClearDepthStencilValue dsv{0.0f, 0u};
+                vkCmdClearDepthStencilImage(cmd, tm.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dsv, 1, &rng);
+                b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                b.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+                b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                b.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     0, 0, nullptr, 0, nullptr, 1, &b);
+            });
+            tm.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        } else if (bpp != 0u && (tm.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+                   tm.vk_format != VK_FORMAT_UNDEFINED) {
+            one_shot("tex2d_clr", [&](VkCommandBuffer cmd) {
+                VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, arr_sz};
+                VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                b.srcAccessMask = 0; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.image = tm.image; b.subresourceRange = rng;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+                VkClearColorValue z{};
+                vkCmdClearColorImage(cmd, tm.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &rng);
+                b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            });
+            tm.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
     }
 
 
@@ -3053,12 +3108,39 @@ HRESULT tramp_map(ac::CPUContext& c) {
         auto it = g->buffers.find(res);
         if (it != g->buffers.end()) {
             if (it->second.mapped) {
-                if (map_type == 4u && it->second.size > 0u && it->second.size <= (1ull << 20) &&
+                static constexpr uint64_t kMaxSnapBufSize = 4ull << 20;
+                auto cit_m = g->ctx_states.find(c.rcx);
+                const bool is_def_m = (cit_m != g->ctx_states.end() && cit_m->second.is_deferred);
+                if (map_type == 4u && it->second.size > 0u && it->second.size <= kMaxSnapBufSize &&
                     g->initialized && g->dyn_buf && g->dyn_mapped) {
                     VkState::PendingMapSnap snap{};
                     snap.ctx = c.rcx;
                     snap.res = res;
+                    snap.map_type = 4u;
                     snap.shadow.resize((size_t)it->second.size);
+                    for (auto pit = g->pending_map_snaps.begin(); pit != g->pending_map_snaps.end(); ++pit) {
+                        if (pit->ctx == c.rcx && pit->res == res) { g->pending_map_snaps.erase(pit); break; }
+                    }
+                    void* ptr = snap.shadow.data();
+                    g->pending_map_snaps.push_back(std::move(snap));
+                    *reinterpret_cast<void**>(mapped) = ptr;
+                    *reinterpret_cast<uint32_t*>(mapped + 8) = 0;
+                    *reinterpret_cast<uint32_t*>(mapped + 12) = 0;
+                    c.rax = S_OK;
+                    return S_OK;
+                }
+                if (map_type == 5u && !is_def_m && it->second.size > 0u && it->second.size <= kMaxSnapBufSize &&
+                    g->initialized && g->dyn_buf && g->dyn_mapped) {
+                    if (!it->second.has_cpu_mirror || it->second.cpu_mirror.size() != (size_t)it->second.size) {
+                        it->second.cpu_mirror.resize((size_t)it->second.size);
+                        std::memcpy(it->second.cpu_mirror.data(), it->second.mapped, (size_t)it->second.size);
+                        it->second.has_cpu_mirror = true;
+                    }
+                    VkState::PendingMapSnap snap{};
+                    snap.ctx = c.rcx;
+                    snap.res = res;
+                    snap.map_type = 5u;
+                    snap.shadow = it->second.cpu_mirror;
                     for (auto pit = g->pending_map_snaps.begin(); pit != g->pending_map_snaps.end(); ++pit) {
                         if (pit->ctx == c.rcx && pit->res == res) { g->pending_map_snaps.erase(pit); break; }
                     }
@@ -3163,13 +3245,48 @@ HRESULT tramp_unmap(ac::CPUContext& c) {
     if (subres == 0u) {
         for (auto pit = g->pending_map_snaps.begin(); pit != g->pending_map_snaps.end(); ++pit) {
             if (pit->ctx == c.rcx && pit->res == res) {
+                const uint32_t snap_type = pit->map_type;
                 std::vector<uint8_t> data = std::move(pit->shadow);
                 g->pending_map_snaps.erase(pit);
                 auto bit = g->buffers.find(res);
                 if (bit != g->buffers.end() && bit->second.buffer && !data.empty()) {
                     auto cit = g->ctx_states.find(c.rcx);
                     const bool is_def = (cit != g->ctx_states.end() && cit->second.is_deferred);
-                    if (is_def && g->deferred_snaps.size() < 4096u) {
+                    if (snap_type == 5u && bit->second.has_cpu_mirror && bit->second.cpu_mirror.size() == data.size()) {
+                        // Diff 4 KiB pages so WRITE_NO_OVERWRITE replays ONLY newly written ranges without clobbering prior draws.
+                        constexpr size_t kPage = 4096u;
+                        const size_t sz = data.size();
+                        size_t off = 0u;
+                        while (off < sz) {
+                            size_t pend = std::min(off + kPage, sz);
+                            if (std::memcmp(data.data() + off, bit->second.cpu_mirror.data() + off, pend - off) == 0) {
+                                off = pend;
+                                continue;
+                            }
+                            size_t lo = off, hi = pend;
+                            while (hi < sz) {
+                                size_t nend = std::min(hi + kPage, sz);
+                                if (std::memcmp(data.data() + hi, bit->second.cpu_mirror.data() + hi, nend - hi) == 0) break;
+                                hi = nend;
+                            }
+                            const size_t len = hi - lo;
+                            std::memcpy(bit->second.cpu_mirror.data() + lo, data.data() + lo, len);
+                            const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
+                            if (g->dyn_buf && g->dyn_mapped && aligned + len <= VkState::kDynBufSize) {
+                                std::memcpy(g->dyn_mapped + aligned, data.data() + lo, len);
+                                g->dyn_cursor = aligned + len;
+                                if (g->dyn_cursor > g->dyn_peak) g->dyn_peak = g->dyn_cursor;
+                                CmdOp op{}; op.kind = kCmdCopyBufRegion;
+                                op.obj0 = res; op.obj1 = aligned; op.u0 = (uint32_t)lo; op.u1 = (uint32_t)len; op.u2 = 0u;
+                                submit_cmd_op(c.rcx, op);
+                                g->map_discard_snaps++;
+                            } else if (bit->second.mapped) {
+                                std::memcpy(static_cast<uint8_t*>(bit->second.mapped) + lo, data.data() + lo, len);
+                                g->dyn_fallbacks++;
+                            }
+                            off = hi;
+                        }
+                    } else if (is_def && g->deferred_snaps.size() < 4096u) {
                         const uint64_t sid = g->next_snap_id++;
                         const uint32_t sz = (uint32_t)data.size();
                         g->deferred_snaps[sid] = std::move(data);
@@ -3178,6 +3295,12 @@ HRESULT tramp_unmap(ac::CPUContext& c) {
                         submit_cmd_op(c.rcx, op);
                         g->map_discard_snaps++;
                     } else {
+                        if (snap_type == 4u && data.size() == (size_t)bit->second.size && bit->second.size > (1ull << 20)) {
+                            bit->second.cpu_mirror = data;
+                            bit->second.has_cpu_mirror = true;
+                        } else if (bit->second.has_cpu_mirror) {
+                            bit->second.has_cpu_mirror = false;
+                        }
                         const uint64_t aligned = (g->dyn_cursor + 255ull) & ~255ull;
                         if (g->dyn_buf && g->dyn_mapped && aligned + data.size() <= VkState::kDynBufSize) {
                             std::memcpy(g->dyn_mapped + aligned, data.data(), data.size());
@@ -3305,6 +3428,7 @@ HRESULT tramp_update_subresource(ac::CPUContext& c) {
             if (depth_pitch) n = std::min<uint64_t>(n, (uint64_t)depth_pitch);
             else if (pitch) n = std::min<uint64_t>(n, (uint64_t)pitch);
         }
+        it->second.has_cpu_mirror = false;
         if (n > 0u && n <= (1ull << 20) && g->initialized && it->second.buffer && g->dyn_buf && g->dyn_mapped) {
             auto cit = g->ctx_states.find(c.rcx);
             const bool is_def = (cit != g->ctx_states.end() && cit->second.is_deferred);
@@ -3664,7 +3788,10 @@ static VkImageView get_tex_srv_view_locked(TextureMeta& tm, uint32_t want_dim = 
                                            uint32_t srv_dxgi_fmt = 0u, uint32_t sampled_type = 0u) {
     if (!g || !g->device || !tm.image || tm.swapchain_owned) return VK_NULL_HANDLE;
     if (tm.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
-        tm.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) return VK_NULL_HANDLE;
+        tm.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL &&
+        tm.layout != VK_IMAGE_LAYOUT_GENERAL) {
+        return VK_NULL_HANDLE;
+    }
     const bool is_d = is_depth_vk(tm.vk_format);
     const bool want_stencil = is_d && ((depth_aspect_vk(tm.vk_format) & VK_IMAGE_ASPECT_STENCIL_BIT) != 0u) &&
                               (srv_dxgi_fmt == 21u || srv_dxgi_fmt == 46u || sampled_type == 2u);
@@ -3938,7 +4065,8 @@ static VkDescriptorSet alloc_and_write_set_locked(VkDescriptorPool pool, VkDescr
                                                                 sit->second.dxgi_format, rb.img_sampled_type);
                         if (v) {
                             view = v; real = true; tw = tit->second.width; th = tit->second.height; rfmt = tit->second.dxgi_format;
-                            if (is_depth_vk(tit->second.vk_format)) srv_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+                            if (tit->second.layout == VK_IMAGE_LAYOUT_GENERAL) srv_layout = VK_IMAGE_LAYOUT_GENERAL;
+                            else if (is_depth_vk(tit->second.vk_format)) srv_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
                             if (!cs_uav_set.empty() &&
                                 std::find(cs_uav_set.begin(), cs_uav_set.end(), sit->second.resource) != cs_uav_set.end()) {
                                 srv_layout = VK_IMAGE_LAYOUT_GENERAL;
@@ -4353,6 +4481,57 @@ static VkPipeline get_gfx_pipeline_locked(uint64_t vs_hash, const ShaderMeta& vs
     return pipe;
 }
 
+static void collect_srv_needs_transition_locked(uint32_t set_idx, const ShaderReflection& refl,
+                                                const ContextState& st, uint32_t num_active_rt,
+                                                const uint64_t* active_rt_res, uint64_t active_dsv_res,
+                                                const std::vector<uint64_t>& skip_set,
+                                                std::vector<uint64_t>& out_tex) {
+    const uint64_t* srvs = (set_idx == 0) ? st.vs_srv : (set_idx == 1 ? st.ps_srv : st.cs_srv);
+    for (const auto& rb : refl.bindings) {
+        if (rb.set != set_idx || rb.type != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) continue;
+        const uint32_t slot = rb.binding >= 100u ? rb.binding - 100u : 0u;
+        if (slot >= 128u || !srvs[slot] || (rb.dim != 1u && rb.dim != 2u && rb.dim != 3u)) continue;
+        auto sit = g->srvs.find(srvs[slot]);
+        if (sit == g->srvs.end() || !sit->second.resource) continue;
+        const uint64_t rh = sit->second.resource;
+        bool haz = (active_dsv_res && active_dsv_res == rh);
+        for (uint32_t ai = 0; ai < num_active_rt && !haz; ++ai) {
+            if (active_rt_res && active_rt_res[ai] == rh) haz = true;
+        }
+        if (haz) continue;
+        if (!skip_set.empty() && std::find(skip_set.begin(), skip_set.end(), rh) != skip_set.end()) continue;
+        auto tit = g->textures.find(rh);
+        if (tit == g->textures.end() || !tit->second.image || tit->second.swapchain_owned) continue;
+        if (dxgi_is_bcn((uint32_t)tit->second.dxgi_format) && tit->second.layout == VK_IMAGE_LAYOUT_UNDEFINED) continue;
+        const VkImageLayout want = is_depth_vk(tit->second.vk_format)
+                                       ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                       : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (tit->second.layout != want && tit->second.layout != VK_IMAGE_LAYOUT_GENERAL) {
+            out_tex.push_back(rh);
+        }
+    }
+}
+
+static void transition_srvs_for_read_locked(VkCommandBuffer cmd, const std::vector<uint64_t>& srv_tex,
+                                            VkPipelineStageFlags dst_stage) {
+    for (uint64_t rh : srv_tex) {
+        auto tit = g->textures.find(rh);
+        if (tit == g->textures.end() || !tit->second.image || tit->second.swapchain_owned) continue;
+        const bool is_d = is_depth_vk(tit->second.vk_format);
+        const VkImageLayout want = is_d ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                        : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (tit->second.layout == want || tit->second.layout == VK_IMAGE_LAYOUT_GENERAL) continue;
+        const bool undef = (tit->second.layout == VK_IMAGE_LAYOUT_UNDEFINED);
+        const VkImageAspectFlags asp = is_d ? depth_aspect_vk(tit->second.vk_format) : VK_IMAGE_ASPECT_COLOR_BIT;
+        image_barrier_aspect(cmd, tit->second.image, tit->second.layout, want,
+                             undef ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             dst_stage,
+                             undef ? 0u : (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
+                             VK_ACCESS_SHADER_READ_BIT, asp);
+        tit->second.layout = want;
+    }
+}
+
 static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uint32_t gy, uint32_t gz,
                                         uint64_t indirect_buf = 0, uint32_t indirect_off = 0) {
     if (!g || !g->initialized || !st.cs) return false;
@@ -4409,6 +4588,27 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
         vkResetDescriptorPool(g->device, g->oneshot_desc_pool, 0);
     }
     std::vector<uint64_t> uav_tex;
+    for (const auto& rb0 : csit->second.refl.bindings) {
+        if (rb0.set == 2u && rb0.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE &&
+            rb0.binding >= 500u && rb0.binding < 564u && st.cs_uav[rb0.binding - 500u]) {
+            auto uit0 = g->uavs.find(st.cs_uav[rb0.binding - 500u]);
+            if (uit0 != g->uavs.end() && uit0->second.resource) {
+                auto tit0 = g->textures.find(uit0->second.resource);
+                if (tit0 != g->textures.end() && tit0->second.image && (tit0->second.usage & VK_IMAGE_USAGE_STORAGE_BIT))
+                    uav_tex.push_back(uit0->second.resource);
+            }
+        }
+    }
+    std::sort(uav_tex.begin(), uav_tex.end());
+    uav_tex.erase(std::unique(uav_tex.begin(), uav_tex.end()), uav_tex.end());
+    std::vector<uint64_t> srv_tex;
+    collect_srv_needs_transition_locked(2u, csit->second.refl, st, 0u, nullptr, 0ull, uav_tex, srv_tex);
+    std::sort(srv_tex.begin(), srv_tex.end());
+    srv_tex.erase(std::unique(srv_tex.begin(), srv_tex.end()), srv_tex.end());
+    if (in_frame && !srv_tex.empty()) {
+        transition_srvs_for_read_locked(g->frame_cmd[g->frame_index], srv_tex, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
+    uav_tex.clear();
     VkDescriptorSet ds = alloc_and_write_set_locked(cpool, dsl2, 2, csit->second.refl, st, diag, "CS", 0u, nullptr, &uav_tex);
     if (!ds) return false;
     // Deduplicate UAV image handles before emitting layout barriers.
@@ -4417,6 +4617,9 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
     g->last_cs_hash = csh;
     g->last_cs_gx = gx; g->last_cs_gy = gy; g->last_cs_gz = gz;
     auto record_cs = [&](VkCommandBuffer cmd) {
+        if (!in_frame && !srv_tex.empty()) {
+            transition_srvs_for_read_locked(cmd, srv_tex, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        }
         for (uint64_t rh : uav_tex) {
             auto tit = g->textures.find(rh);
             if (tit != g->textures.end() && tit->second.image && tit->second.layout != VK_IMAGE_LAYOUT_GENERAL) {
@@ -4445,8 +4648,10 @@ static bool try_execute_dispatch_locked(const ContextState& st, uint32_t gx, uin
                 image_barrier(cmd, tit->second.image,
                               VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                              VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+                              VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              VK_ACCESS_SHADER_WRITE_BIT,
+                              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
                 tit->second.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             }
         }
@@ -4551,9 +4756,24 @@ static bool try_execute_sc_draw_locked(const ContextState& st, CmdOpKind kind, u
     }
 
     if (!ensure_frame_cmd_locked()) return false;
-    const bool need_rp_switch = is_sc ? (!g->active_is_sc || g->active_fb != g->framebuffers[g->image_index])
-                                      : (g->active_is_sc || g->active_rp != target_rp || g->active_fb != target_fb);
-    if (need_rp_switch) end_active_rp_locked();
+    bool need_rp_switch = is_sc ? (!g->active_is_sc || g->active_fb != g->framebuffers[g->image_index])
+                                : (g->active_is_sc || g->active_rp != target_rp || g->active_fb != target_fb);
+    std::vector<uint64_t> srv_tex;
+    const std::vector<uint64_t> no_skip;
+    collect_srv_needs_transition_locked(0u, vsit->second.refl, st, is_sc ? 0u : num_color, is_sc ? nullptr : color_res, is_sc ? 0ull : depth_res, no_skip, srv_tex);
+    if (has_ps) {
+        collect_srv_needs_transition_locked(1u, psit->second.refl, st, is_sc ? 0u : num_color, is_sc ? nullptr : color_res, is_sc ? 0ull : depth_res, no_skip, srv_tex);
+    }
+    if (!srv_tex.empty()) {
+        std::sort(srv_tex.begin(), srv_tex.end());
+        srv_tex.erase(std::unique(srv_tex.begin(), srv_tex.end()), srv_tex.end());
+        end_active_rp_locked();
+        need_rp_switch = true;
+        transition_srvs_for_read_locked(g->frame_cmd[g->frame_index], srv_tex,
+                                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    } else if (need_rp_switch) {
+        end_active_rp_locked();
+    }
 
     const VkRenderPass pipe_rp = is_sc ? (g->sc_rp_opened ? g->sc_load_rp : g->render_pass) : target_rp;
     const VkRenderPass exact_rp = (is_sc && g->active_is_sc && g->active_rp) ? g->active_rp : pipe_rp;

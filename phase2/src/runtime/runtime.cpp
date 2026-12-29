@@ -21426,6 +21426,81 @@ static void override_02F9FC40(CPUContext& c) {
     }
 }
 
+// postlift243: PE 0x00967ED0..0x0096808B (quarantined 6-face cubemap camera loop tail of sub_0093F090).
+static void override_00967ED0(CPUContext& c) {
+    for (;;) {
+        const uint32_t m = l32(c.rsi);
+        if (((uint32_t)c.r13 & m) != 0u) {
+            const uint32_t eax = l32(c.rbp + 0x110ull);
+            s32(c.r15 + 0x14ull, eax);
+            c.rcx = c.r15 + 8ull;
+            c.rdx = c.r12 & 0xFFFFFFFFull;
+            std::memcpy(&c.r8, g_image_base + 0x47F3B80ull, 8u);
+            push64(c, 0x967EF8ull);
+            ac_dispatch(c, 0x009660F0ull);
+            bool have_dir = true;
+            float fwd[4]{}, up[4]{};
+            switch (m) {
+                case 1u:  fwd[2] =  1.0f; up[1] =  1.0f; break;
+                case 2u:  fwd[2] = -1.0f; up[1] =  1.0f; break;
+                case 4u:  fwd[0] =  1.0f; up[1] =  1.0f; break;
+                case 8u:  fwd[0] = -1.0f; up[1] =  1.0f; break;
+                case 16u: fwd[1] =  1.0f; up[2] = -1.0f; break;
+                case 32u: fwd[1] = -1.0f; up[2] =  1.0f; break;
+                default:  have_dir = false; break;
+            }
+            if (have_dir) {
+                std::memcpy(&c.xmm[6], fwd, 16u);
+                std::memcpy(reinterpret_cast<void*>(xlate(c.rsp + 0x30ull)), up, 16u);
+            }
+            c.rbx = (uint64_t)l32(c.rbp + 0x120ull) + l64(c.r15 + 8ull);
+            float pos[4]{}, x6[4]{}, tgt[4]{};
+            std::memcpy(pos, reinterpret_cast<const void*>(xlate(c.rsp + 0x40ull)), 16u);
+            std::memcpy(x6, &c.xmm[6], 16u);
+            for (int i = 0; i < 4; ++i) tgt[i] = pos[i] + x6[i];
+            std::memcpy(reinterpret_cast<void*>(xlate(c.rsp + 0x50ull)), tgt, 16u);
+            c.rcx = c.rbp + 0x40ull;
+            c.rdx = c.rsp + 0x40ull;
+            c.r8  = c.rsp + 0x50ull;
+            c.r9  = c.rsp + 0x30ull;
+            push64(c, 0x967FB3ull);
+            ac_dispatch(c, 0x00A160E0ull);
+            c.rcx = c.rbp - 0x80ull;
+            c.rdx = c.rbp + 0x40ull;
+            push64(c, 0x967FC0ull);
+            ac_dispatch(c, 0x009DEC30ull);
+            std::memcpy(reinterpret_cast<void*>(xlate(c.rbx)),
+                        reinterpret_cast<const void*>(xlate(c.rbp - 0x80ull)), 0x80u);
+            std::memcpy(reinterpret_cast<void*>(xlate(c.rbx + 0xC0ull)),
+                        reinterpret_cast<const void*>(xlate(c.rbp)), 0x40u);
+            c.rcx = c.rbx;
+            push64(c, 0x968033ull);
+            ac_dispatch(c, 0x0096B910ull);
+            c.r12 = (uint32_t)(c.r12 + 1u);
+            s32(c.rbx + 0x15Cull, c.xmm[9].u32[0]);
+            s32(c.rbp + 0x120ull, l32(c.rbp + 0x120ull) + 0x160u);
+            s32(c.rbx + 0x158ull, (uint32_t)c.rdi);
+        }
+        c.rdi = (uint32_t)(c.rdi + 1u);
+        c.rsi += 4ull;
+        if ((uint32_t)c.rdi >= 6u) break;
+    }
+    c.r14 = l64(c.rsp + 0x1F0ull);
+    const uint64_t r11 = c.rsp + 0x1C0ull;
+    c.r11 = r11;
+    c.rbx = l64(r11 + 0x38ull);
+    c.rsi = l64(r11 + 0x40ull);
+    std::memcpy(&c.xmm[6], reinterpret_cast<const void*>(xlate(r11 - 0x10ull)), 16u);
+    std::memcpy(&c.xmm[9], reinterpret_cast<const void*>(xlate(r11 - 0x40ull)), 16u);
+    c.rsp = r11;
+    c.r15 = pop64(c);
+    c.r13 = pop64(c);
+    c.r12 = pop64(c);
+    c.rdi = pop64(c);
+    c.rbp = pop64(c);
+    c.rsp += 8ull;
+}
+
 // postlift157: PE 0x02F9FD10..0x02F9FD88 (NO_PDATA sister lock-free freelist push).
 static void override_02F9FD10(CPUContext& c) {
     const uint64_t pool = c.rcx;
@@ -23537,6 +23612,7 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x025E8326u, &override_025E8326},
     {0x02F9FC40u, &override_02F9FC40},
     {0x02F9FD10u, &override_02F9FD10},
+    {0x00967ED0u, &override_00967ED0},
     {0x020E63A0u, &override_020E63A0},
     {0x020E7540u, &override_020E7540},
     {0x02C85F80u, &override_02C85F80},
