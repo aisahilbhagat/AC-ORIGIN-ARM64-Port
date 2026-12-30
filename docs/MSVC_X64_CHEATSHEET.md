@@ -1,8 +1,8 @@
 # MSVC x64 CRT, SEH, `.pdata`, TLS & Win32 ABI Cheat Sheet
 
-Consolidated quick-reference for static **x86-64 PE (MSVC)** → **ARM64** recompiler and compatibility-layer developers, distilled from `phase1`, `phase2`, [runtime.cpp](../phase2/src/runtime/runtime.cpp), [host_core.cpp](../phase2/src/shim/host_core.cpp), and [host_win32.cpp](../phase2/src/shim/host_win32.cpp) through **`postlift264` (`3dcf5cd`)**.
+Consolidated quick-reference for static **x86-64 PE (MSVC)** → **ARM64** recompiler and compatibility-layer developers, distilled from `phase1`, `phase2`, [runtime.cpp](../phase2/src/runtime/runtime.cpp), [host_core.cpp](../phase2/src/shim/host_core.cpp), and [host_win32.cpp](../phase2/src/shim/host_win32.cpp) through **`postlift305`** *(knowledge-only updates for `postlift265`–`305`; private fixes and memory-trimming details omitted)*.
 
-> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift264` (`3dcf5cd`) and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift305` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
 ← Back to [README.md](../README.md) · Related: [Recompiler Notes](RECOMPILER_NOTES.md) · [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md) · [Bring-Up History](BRINGUP_HISTORY.md)
 
@@ -80,6 +80,17 @@ Every emulated Win32 thread requires its own TEB + cloned `.tls` block (sharing 
 - **Win32 `RAWINPUT` & Focus Traps (`postlift240`–`242`, `249`):** `DispatchMessageA` dropped `WM_KEYDOWN/UP`, `GetForegroundWindow`/`GetActiveWindow` returned mismatched HWNDs (`0x9005 → 0x9006`), and `wndproc` `0x02BF0E40` was a 28 B quarantined stub. A 64-entry 48 B `RAWINPUT` ring calling lifted **`sub_0082BFC0`** directly (plus `RIM_TYPEMOUSE` and `XINPUT_STATE` 16 B layout + one-poll latch) fixed keyboard, mouse, touch, and gamepad input.
 - **3-arg `BinkSetVolume` & `dup(fd)` Traps (`postlift197`–`198`):** `BinkSetVolume(bnk, trackid, vol)` takes `32768 = 1.0` (arg 2, not arg 1!). Sharing a `dup(fd)` across two `AMediaExtractor`s races on file offset — always `open()` an independent fd.
 - **Android 15 APK Packaging (`postlift188`, `c0e19d2`):** `ZIP_STORED` (`method=0`) + `0xD935` TLV **`16 KB` `data_off=16384`** + `android:extractNativeLibs="false"` eliminates duplicate `902 MB` extraction.
+- **Win32 Locale, Topology, `CondVar` & `GetProcAddress` Contracts (`postlift278`–`289`):**
+  - `GetUserPreferredUILanguages` argument order matters during UI startup alongside `GetStringTypeW`, `GetLocaleInfoA/W/Ex`, `CompareStringEx`, `LCMapStringEx`, `LCIDToLocaleName`/`LocaleNameToLCID`, `GetUserDefaultLocaleName`, and `IsValidLocaleName`.
+  - `GetCurrentPackageId` returns **`APPMODEL_ERROR_NO_PACKAGE` (`15700`)** for unpackaged Win32 executables; `GetLogicalProcessorInformation` expects `8 × 32 B = 256 B` on 8-core ARM64 SoCs.
+  - Delay-loaded `kernel32` sync APIs (`InitializeConditionVariable`, `SleepConditionVariableCS`, `SleepConditionVariableSRW`, `WakeConditionVariable`, `WakeAllConditionVariable`, `Fls*`, `SRWLock*`, `CreateEventExW`, `CreateSemaphoreExW`, `GetNativeSystemInfo`, `RegOpenKeyExW`, `CreateDXGIFactory` — `35` APIs total) are resolved dynamically via `GetProcAddress` during UI bring-up.
+  - `UPLAY_INSTALLER_Init`, `UPLAY_INSTALLER_UpdateInstallOrder`, `UPLAY_FRIENDS_Init`, and `UPLAY_PARTY_Init` are checked for **nonzero** return values.
+  - **`XINPUT_STATE.dwPacketNumber` monotonicity:** Must strictly increment on every latched/changed input poll — decrementing breaks guest button-edge detection.
+- **Android API 29+ Platform Research Traps (`postlift300`–`305`, knowledge only):**
+  - **`DT_RELR` on API 29:** `-Wl,--pack-dyn-relocs=android+relr` **without** `-Wl,--use-android-relr-tags` emits standard `DT_RELR`, which API 29 bionic ignores (`SIGSEGV` inside `.init_array`).
+  - **`dumpsys meminfo` `SwapPss` accounting:** On Android 10+, individual row `Pss Total` **excludes** `SwapPss`, while the bottom **`TOTAL PSS` includes `SwapPss`**. Check `VmRSS + VmSwap` to tell zRAM reclaim apart from real leaks.
+  - **Android Scudo zero-pages:** Under Android 11+ Scudo, `calloc()` preserves kernel zero-pages on large secondary `mmap` allocations until touched, whereas `malloc()` + `memset(0)` dirties physical RAM immediately.
+  - **Process exit diagnosis:** `adb shell dumpsys activity exit-info <pkg>` distinguishes user task removal (`reason=10, subreason=22`) from `lmkd` OOM kills.
 - **Missing optional DLLs:** `LoadLibrary*` returns `0` with `ERROR_MOD_NOT_FOUND` (`126`) for `opencl.dll`; `0x50000000` sentinel otherwise.
 - **`GetEnvironmentStrings` / `GetCommandLine`:** Return static NUL/double-NUL strings (`"ACOrigins.exe"`, `"PATH=C:\\\0TEMP=C:\\Temp\0\0"`).
 - **UCRT formatting:** `sh__vsnwprintf`/`sh__snwprintf_s`/`sh_swprintf_s` in `host_core.cpp` return empty strings — guest code calling its own statically linked UTF-16 `vsnwprintf` (`0x005DA460`, 5-chunk `.pdata` split) needed `override_005DA460` (`postlift183`).
@@ -94,8 +105,8 @@ Every emulated Win32 thread requires its own TEB + cloned `.tls` block (sharing 
 | `bsrv()` 16/32-bit `bits-1-clzll` (`ac_runtime.hpp:385`) | **Fixed** (`postlift30`) | Wrapped negative indices |
 | Null-load UB in SSE stores (`_mm_loadu_ps(0)`) | **Fixed** (`fix_sse_store_sources.py`) | Clang `-O1`/`-O2` deleted entire null checks |
 | `emitter.py:475-489` `call [rsp+N]` / `call reg` push-before-eval | **Workaround** (**`220`** HSM dispatchers) | **`689`** `ff 54 24` sites in `.text` |
-| Bare-RVA `lea [rip+disp]` vs `0x140000000` static `.data` | **Workaround** (`0x0084C2D0`/`C340`, `is_empty_mip_sentinel`) | Breaks pointer equality vs static tables |
-| `emitter.py:841` `movq [mem], xmm` (`u32[0]` vs `u64[0]`) | **Workaround** (`override_014F5330`) | `~408` true memory-dest sites |
+| Bare-RVA `lea [rip+disp]` vs `0x140000000` static `.data` | **Workaround** (HSM + UI `ItemsControl` + `25` `.data` slots) | Breaks pointer equality vs static tables (`0x047B05A0` vs `0x1447B05A0`) |
+| `emitter.py:841` `movq [mem], xmm` (`u32[0]` vs `u64[0]`) | **Workaround** (`014F5330` + UI `0154FB10`/`01574070`/`013638B0`) | `~408` true memory-dest sites |
 | Scalar `mulss` 16-byte `ldr q3` over-read (`sub_00B3EC80`) | **Workaround** (`override_00B3EC80`) | Page-boundary `SIGSEGV` |
 | `cmpxchg16b` alignment warning (`runtime.cpp:25882`) | Open audit | `-Watomic-alignment` (8 B vs 16 B on AArch64) |
 | Clang `-fhalf-no-semantic-interposition` | Diagnostic rule | Same-TU small callees inline even with `--allow-multiple-definition`; check `bl` via `llvm-objdump` |

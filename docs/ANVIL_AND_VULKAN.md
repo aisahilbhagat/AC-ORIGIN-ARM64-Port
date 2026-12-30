@@ -4,7 +4,9 @@ Deep developer reference covering **AnvilNext 2.0 / Scimitar** engine internals,
 
 > **Clean-Room & Copyright Notice:** No proprietary game binaries, `.forge` archives, `.pck`/`.bnk` audio packs, DXBC/SPIR-V dumps, or `shaders.pack` binaries are included in this repository.
 >
-> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift264` (`3dcf5cd`) and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift305` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
+>
+> **Knowledge-Only Policy:** Sections covering `postlift265`–`305` document **generalizable engine, Vulkan 1.1, and Android discoveries only** — maintainer-specific patches, private workarounds, and memory-trimming recipes are intentionally excluded.
 
 ← Back to [README.md](../README.md) · Related: [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) · [MSVC x64 Cheat Sheet](MSVC_X64_CHEATSHEET.md) · [Recompiler Notes](RECOMPILER_NOTES.md) · [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [Bring-Up History](BRINGUP_HISTORY.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
 
@@ -150,10 +152,24 @@ Driver-agnostic bugs fixed across stock Adreno 730 (and kept portable for Mali):
   - Zero-initialized small `init=0` BCn textures (`<= 4 MiB`: `#22` `128×128×8` & `#23` `128×128×48` cube `BC1_SRGB`, killing `OPS52`/`OPS53` dummy-black binds, `postlift259`).
   - `kFrames=2` A/B (`postlift248`) verified **`+52%` FPS**; temporarily kept at `kFrames=1` + `vkQueueWaitIdle` while debugging the Menu flash.
 
-### 4.7 Open Constraints (`postlift264` @ `3dcf5cd`)
-- **Intermittent `SC-comp` flash (`sh_6b41bdeb4c1e5e9c.spv`):** Shader computes `c = ui(t86) + scene(t87) * (1 - ui.a); rgb = exp2(log2(abs(c.rgb)) * cb5[0].x);`. Although `postlift259` captured **`3/3` crisp Main Menu frames (`767–771 KB`)** and `postlift260` killed `cb5` `m=0` stale `mapped`, frames still intermittently render black (`194 KB`, `crop_mean=0.43`), solid `(224,224,224)` (`23,040 B`), or `(255,255,255)` (`23,054 B`). Next lead: GPU readback of `b5` (`ps_cb[5]`) + `t86`/`t87` on a `(224,224,224)` frame.
-- **`Play` → Save Slots:** `cap_259_click1.png` held Main Menu; `ENTER`/`BUTTON_A` flashed dark/red and returned. `CreateTexture2D #40..#43` (`6336×6336` `init=0` `dxgi=77/83/71/80`) remain `BCn-skip`.
-- **`QI` misses:** Only `ID3D11DeviceContext2` (`420d5b32-b90c-4da4-bef0-359f6a24a83a`) and `ID3D11Device2` (`9d06dffa-d1e5-4d07-83a8-1bb123f2f841`).
+### 4.7 Sub-Range Buffer Views, Indirect-Draw Anatomy & Flash Root Cause (`postlift265`–`274`)
+Earlier `postlift260`/`264` frames intermittently flashed black (`194 KB`), `(224,224,224)`, or `(255,255,255)` even after `cb5` oscillation was eliminated:
+- **Exact culprit (`t81` / `cs_f4b4` `0xf4b4e4593f36e94c`):** `cs_f4b4` reads `cb5[0]`, `cb3[19].y` (`rel`, wraps at `0x300000`), `t86` (`7,488 B`), `t87` (`9,472 B`), `t88` (`8,388,604 B`), and **`t81` (`134,217,728 B`, `dxgi=2`)**, emitting 5 `uint32`s per indirect draw `(indexCount, 1, firstIndex, 0, tid)` into `u0` (`args_buf`, `3,031,040 B`).
+- **GPU-driven buffer pattern:** Neither `t81` (`128 MiB`) nor `t88` (`8 MiB`) is ever `Map(5)`'d on deferred contexts (`dm5=0`).
+- **D3D11 → Vulkan trap:** Ignoring **`D3D11_BUFFER_SRV::FirstElement`/`NumElements`** and **`D3D11_BUFFER_UAV::FirstElement`/`NumElements`** (creating `VkBufferView` with `offset = 0`) misaligns sub-range reads into `t81`, returning `float4(1.0f, -0.0f, 0.0f, 0.0f)` (`ptr2 = 0` → `args = (0, 1, 7102219, 0, 51)` instead of valid `(192, 1, 2112, 0, ...)`). Uninitialized host-visible buffers can also expose heap residue (`0xb400007e` Scudo tags) when read before write.
+- **Additional Vulkan 1.1 requirements observed:** Answering `D3D11_FEATURE_THREADING` and emitting explicit `VK_ACCESS_INDIRECT_COMMAND_READ_BIT` / `VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT` visibility barriers before `vkCmdDrawIndexedIndirect` consumes compute-written argument buffers eliminated the intermittent Menu flash (`9/9` crisp frames across cold boots).
+
+### 4.8 Post-New Game Shader Coverage, Android Memory & TBDR Research Notes (`postlift297`–`305`)
+- **`SPAK` expanded `6,778 → 6,785` (`218,109,316 B`, `data_off=190,012`):** Entering `New Game` hit `7` additional DXBC shaders (`5` VS: `61a2cf9e497d7a6b`, `a911c1a55b9b2427`, `ae2ac5df0b7f817b`, `dd05c5e0486eaa48`, `301b788e417b9b13`; `2` PS: `3088356a484f525e`, `a44be2082cf7b2be`), all valid Vulkan 1.1 SPIR-V (`pack_ok=6744`, `pack_fail=0`, `fallback=0`). Zero `ResolveSubresource` calls occur even past New Game.
+- **Open post-New Game frontier (`194 KB` black screen):** Holding `Easy` writes local saves (`1835 B`) and keeps rendering `~143` offscreen draws/f, `5` swapchain draws/f, and `84` compute dispatches/f (`bcnHw=2,465`, `0` crashes, `0` shader/asset misses), without querying `DataPC_ACE_Egypt*.forge` yet.
+- **General Android 15 + UMA GPU observations (knowledge only — no implementation recipes):**
+  - **`dumpsys meminfo` trap (Android 10+):** Individual row `Pss Total` **excludes** `SwapPss`, while the printed **`TOTAL PSS` includes `SwapPss`**. In a `postlift300` pre-Egypt snapshot (`4,800,553 KB` `TOTAL PSS`), `387.9 MiB` sat in zRAM (`98.7%` inside `Unknown`).
+  - **zRAM reclaim vs leak:** Comparing `VmRSS + VmSwap` separates real leaks from Linux reclaim pressure (`MemFree` dropping to `91–101 MiB` pushes cold anonymous pages into zRAM while total footprint stays flat).
+  - **KGSL `Gfx dev` is non-swappable:** On Qualcomm Android, Vulkan `VkImage`/`VkBuffer` allocations never page out to zRAM. Notably, AnvilNext reserves **`114.86 MiB`** upfront for `4` empty `6336×6336` `init=0` BCn textures (`#40` `dxgi=77` `38.29 MiB`, `#41` `dxgi=83` `38.29 MiB`, `#42` `dxgi=71` `19.14 MiB`, `#43` `dxgi=80` `19.14 MiB`).
+  - **Vulkan 1.1 `VkShaderModule` lifetime:** The Vulkan 1.1 spec permits destroying a `VkShaderModule` immediately after `vkCreateGraphicsPipelines` / `vkCreateComputePipelines` returns (compiled ISA is owned by the pipeline).
+  - **Mobile TBDR pitfalls (Adreno 730 & ARM Mali CSF):** `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT` with `ACCESS_MEMORY_READ|WRITE`, un-fused `LOAD_OP_LOAD`/`STORE_OP_STORE` passes after clears, and omitting `TRANSIENT_ATTACHMENT_BIT` / `LAZILY_ALLOCATED_BIT` on ephemeral depth/scratch attachments stall tile-RAM overlap and force DDR round-trips.
+  - **VRAM reporting & internal scale:** Hardcoding `4 GiB` dedicated + `4 GiB` shared in `DXGI_ADAPTER_DESC` hides real UMA pressure on 6–8 GB devices (`VK_EXT_memory_budget` exposes live `heapUsage`/`heapBudget`). On PC/desktop engines, `ACO.ini`'s `ResolutionModifier` scales 3D render targets independently of crisp native UI.
+  - **Observed `QI` misses:** Only `ID3D11DeviceContext2` (`420d5b32-b90c-4da4-bef0-359f6a24a83a`) and `ID3D11Device2` (`9d06dffa-d1e5-4d07-83a8-1bb123f2f841`).
 
 ---
 
@@ -228,3 +244,11 @@ One timed baseline (`postlift184`, `Start proc → UbisoftLogo = 360.90s`, `Tap 
 - **`postlift186` (`7e106bd`, `-12.7s`, `-658 MiB` swap):** 64-sharded `CsShard`/`SrwShard`, `thread_local` `t_src_pad`/`t_dst_pad` in Oodle (no zero-fill), lock-free `::pread64` + `::fstat`.
 - **`postlift187` (`1b36dbc`, `-99.8s`):** Per-thread `t_import_trace`, 16-slot `thread_local` CS/SRW caches, cached `gettid()`, plus 8 native overrides for the hottest unlifted RVAs (`0x005D45B0`, `0x005D7E80`, `0x00630320`, `0x0063D8C0`, `0x00641F70`, `0x00643AC0`, `0x00661DD0`, `0x00814D40`).
 - **`postlift188`–`189` (`c0e19d2` / `7d9bedf`):** True `ZIP_STORED` (`method=0`) + `0xD935` TLV **`16 KB` `data_off=16384`** + `extractNativeLibs="false"` (`adb install -r` `~31.8–32.6s`, `+1 GB` freed) → **`StartProc → UbisoftLogo = 91.08s`**, `#999 → Init.bnk` **`255.78s → 45.38s` (`5.64×`)**, `disp/s` **`2.33M` early / `1.14M` late**, `Epilepsy` **`11.2 → 34.3 FPS`**.
+
+### 5.8 Dynamic UI `ItemsControl` / `DataBinding` Architecture (`postlift285`–`296`)
+*AC Origins* renders all four primary frontend screens (`MainMenuPage`, `OptionsPage` `0xde9bfe2f`, `StorePage` `0x1de950e8`, `NewGamePage` `0x32e84c33`) through a dynamic ViewModel / `ItemsControl` / `DataBinding` layer:
+- **ViewModels are populated before UI instantiation:**
+  - `MainMenuPageViewModel` (`vtbl=0x37741e8`): `mm+0x48` holds **`5` `SaveGameViewModel`s** (`id=0,1,2,6,7`, `b55=0`, `b200=1`), each pointing `cb0 = 0x2214ee0` (`OpenPage(NewGamePage=0x32e84c33)`).
+  - `OptionsPageViewModel` (`vtbl=0x376c9e0`): `o218` holds **`6` tabs** (`rows=1/4/1/1/1/4`), `o228` holds `cnt=1`, `vram=4096`, and `OPTGPU = 'Qualcomm Adreno (TM) 730'`.
+- **Shared binding failure discovery (`postlift290`–`291`):** `0x01542DD0` (`GetCount`) returned `6` and `0x01570320` (`Refresh`) created `6` entries, yet `ctrl->dc` remained `0` because `sub_01542B40` compared `col->q18` (full image VA `0x1447B05A0`) against bare RVA **`0x047B05A0`** (`WeakPtr::Null`). Twenty-five static `.data` slots also embed `0x1447B05A0`, and adjacent UI code (`sub_0154FB10`, `sub_01574070`, `sub_013638B0`) hits the `emitter.py:841` `movq` `u32` truncation bug.
+- **Post-New Game control-flow targets encountered (`postlift294`–`296`):** `0x02387400` (49-entry switch invoking `0x013664F0` / `0x00EA0270`), `sub_00857AC0` (switch table `0x008582AC`, incl. `0x00857E94`/`0x00857FBE`/`0x00857CB2`), and `NO_PDATA` leaf `0x00ADB200` (`uint16_t[]` scan for `0xFFFF`). *(Cosmetic open note: `OptionsPage` left-side row labels still render blank even while tabs, tooltips, and the VRAM bar display cleanly.)*

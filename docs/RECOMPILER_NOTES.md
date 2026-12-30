@@ -1,10 +1,10 @@
 # Static x86-64 → ARM64 Recompiler & Runtime Field Notes
 
-Deep developer reference for the static AOT recompilation pipeline, MSVC x64 binary/ABI discoveries, UCRT/Win32 quirks, Clang/AArch64 traps, and runtime engineering lessons uncovered across Phases 1–4 and live Android bring-up through **`postlift264` (`3dcf5cd`)**.
+Deep developer reference for the static AOT recompilation pipeline, MSVC x64 binary/ABI discoveries, UCRT/Win32 quirks, Clang/AArch64 traps, and runtime engineering lessons uncovered across Phases 1–4 and live Android bring-up through **`postlift305`** *(knowledge-only updates for `postlift265`–`305`; private workarounds and memory-trimming details omitted)*.
 
 > **Clean-Room & Copyright Notice:** Contains only original engineering notes, ABI contracts, RVAs, struct offsets, and diagnostic findings. No proprietary game binaries, assets, shader packs, or full disassembly dumps are included.
 >
-> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift264` (`3dcf5cd`) and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift305` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
 ← Back to [README.md](../README.md) · Related: [MSVC x64 Cheat Sheet](MSVC_X64_CHEATSHEET.md) · [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) · [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md) · [Bring-Up History](BRINGUP_HISTORY.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
 
@@ -181,19 +181,19 @@ Caller stack on entry to callee:
 2. **`bsrv()` 16/32-bit `bsr` bug (`postlift25` → fixed `postlift30`):** [ac_runtime.hpp](../phase2/include/ac_runtime.hpp#L385) previously computed `bits - 1 - __builtin_clzll(v)` instead of `63 - __builtin_clzll(v)`, returning wrapped negative indices on 16-bit and 32-bit `bsr`. Now fixed to `63 - __builtin_clzll(v)`.
 
 ### Active / Parked for Next Full 142-Shard Rebuild (Do NOT edit shards mid-bring-up)
-1. **`movq [mem], xmm` upper-32-bit truncation ([emitter.py:841](../phase2/scripts/lifter/emitter.py#L841), caught `postlift134`):**
+1. **`movq [mem], xmm` upper-32-bit truncation ([emitter.py:841](../phase2/scripts/lifter/emitter.py#L841), caught `postlift134`, re-confirmed `postlift293`):**
    ```python
    out.append("s%d(%s, c.xmm[%d].u32[0]);" % (32 if base == "movd" else 64, ea, i))
    ```
-   Stores `u32[0]` instead of `u64[0]` on 64-bit `movq [mem], xmm`, truncating pointers/iterators across **~408** memory-dest sites in `.text` (bypassed on the boot path by `override_014F5330` at [runtime.cpp:20850](../phase2/src/runtime/runtime.cpp#L20850), `06eca9c`).
+   Stores `u32[0]` instead of `u64[0]` on 64-bit `movq [mem], xmm`, truncating pointers/iterators across **~408** memory-dest sites in `.text` (re-confirmed in UI data-binding paths `sub_0154FB10`, `sub_01574070`, and `sub_013638B0`!).
 2. **Scalar SSE memory-operand over-read (`sub_00B3EC80`, caught `postlift155`/`156`):**
    `00b3ee48: f3 0f 59 04 02 mulss xmm0, dword ptr [rdx + rax]` (4-byte scalar load) lowers to a 16-byte `ldr q3, [x11]` + `fmul v3.4s, v2.4s, v3.4s`, faulting at exact page boundaries (`far=0x7999e40000`, `x11=0x7999e3fff4`). Bypassed by `override_00B3EC80` ([runtime.cpp:20297](../phase2/src/runtime/runtime.cpp#L20297), `230582b`); audit all scalar `addss`/`subss`/`mulss`/`divss`/`minss`/`maxss`/`sqrtss` emitters before the next full rebuild.
 3. **`cmpxchg16b` alignment warning ([runtime.cpp:24832](../phase2/src/runtime/runtime.cpp#L24832)):**
    `__atomic_compare_exchange((U128*)p, ...)` triggers `-Watomic-alignment` (8-byte expected vs 16-byte required on AArch64); verify caller alignment / libatomic fallback post-stability (see [POST_REBUILD_RESEARCH.md](../POST_REBUILD_RESEARCH.md#22-cmpxchg16b--16-byte-alignment-known-warning)).
 4. **`call [rsp+N]` / `call reg` push-before-eval ([emitter.py:475-489](../phase2/scripts/lifter/emitter.py#L475-L489), caught `postlift183`):**
    Both `X86_OP_MEM` (line `477`) and `X86_OP_REG` (line `487`) emit `self.stack_push(out, ...)` *before* evaluating the callee expression (`ac_dispatch(c, l64(c.rsp + 0x70))`), reading `[orig_rsp+0x68]` (`this_obj`) instead of `[orig_rsp+0x70]` (`fn_ptr`). PE `.text` contains **`689`** `ff 54 24` (`call [rsp+disp8]`) sites; currently worked around for all **58** verified HSM dispatchers via `hsm_ev0_override` (both `kRvaOverrides` and link-time `sub_` wrappers).
-5. **Bare-RVA `lea reg, [rip+disp]` vs static `.data` `0x140000000` (caught `postlift182`):**
-   Lifted `lea [rip+disp]` emits bare RVAs (`0x04220410`) while static `.data` holds `0x140000000`-based VAs (`0x144220410`), breaking pointer equality inside `0x00869BC0`. Currently normalized globally for HSM init via `override_0084C2D0` / `override_0084C340` (`norm_pe_va()`).
+5. **Bare-RVA `lea reg, [rip+disp]` vs static `.data` `0x140000000` (caught `postlift182`, re-confirmed `postlift290`–`293`):**
+   Lifted `lea [rip+disp]` emits bare RVAs (`0x04220410`, `0x047B05A0`) while static `.data` holds `0x140000000`-based VAs (`0x144220410`, `0x1447B05A0`), breaking pointer equality inside both HSM init (`0x00869BC0`) and UI `ItemsControl` / `CollectionWrapper` (`sub_01542B40`, `25` static `.data` slots affected).
 
 ### Other Lifter, Clang & Android Host Lessons
 - **Dual-mode `xlate()`:** Translates both bare RVAs (`< kSizeOfImage`) and full VAs (`0x140000000+`), letting host heap pointers pass through untouched.
@@ -315,3 +315,8 @@ Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`871
 | **`postlift246`–`248`** | `5b55951`..`b156155` | `A8_UNORM` swizzle, real `GenerateMips`, **`6,778` `SPAK` (`0` fallbacks)**, pooled `SnapBuf` (`VmSwap 243 → 19 MiB`) |
 | **`postlift251`–`253`** | `d740c9d`..`1475a91` | `geom`/`tess`, XInput latch + DPAD, touch → `1920×1080` cursor + `RIM_TYPEMOUSE` → **live `Play` highlight** |
 | **`postlift256`–`264`** | **`3dcf5cd`** | `dualSrcBlend`, `sub_views`/`gen_rt_mask` (`OPS99(RT)` gone), `bcn-zero` (`#22`/`#23`), `vb_strides[0..7]`, `cpu_mirror` coherence → **`3/3` crisp Main Menu (`postlift259`)**, clean `366s` verify (`PROBE_LEAKS=0`) |
+| `postlift265`–`274` | *(private)* | Pinned `t81`/`cs_f4b4` indirect-draw flash (`D3D11_BUFFER_SRV`/`UAV` `FirstElement`/`NumElements` + `D3D11_FEATURE_THREADING` + `DRAW_INDIRECT` barriers) → **flash-free Main Menu** |
+| `postlift275`–`289` | *(private)* | Local `UPLAY_SAVE_*` (`AC4BF[8]`/`[58]`), `Documents/`/`dlc_`, `35` `GetProcAddress` APIs (`CondVar`, locale, `GetCurrentPackageId=15700`, 8-core LPI), monotonic `XINPUT_STATE.dwPacketNumber` |
+| `postlift290`–`293` | *(private)* | Found `sub_01542B40` bare-RVA `WeakPtr::Null` mismatch (`25` `.data` slots) + UI `movq` hits (`0154FB10`/`01574070`/`013638B0`) → **all 4 dynamic UI pages live** |
+| `postlift294`–`300` | *(private)* | Post-New Game targets (`0x02387400` 49-case switch, `sub_00857AC0`, `0x00ADB200` `0xFFFF` scan), `6,785` `SPAK` (`0` fallbacks); open `194 KB` post-NG black screen |
+| `postlift301`–`305` | *(private)* | Android 15 `dumpsys meminfo`/`SwapPss`/zRAM/`DT_RELR`/TBDR research + `exit-info` check + named-thread profiling (`ac_3252f84` `96.2%` post-UI spin); 4/4 UI pages verified @`frame=6000` |

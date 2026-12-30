@@ -1,10 +1,10 @@
 # DX11 & DXGI → Vulkan 1.1 Implementation Matrix
 
-Complete slot-by-slot reference of every synthetic COM vtable wired in [phase4/src/gfx/vk_backend.hpp](../phase4/src/gfx/vk_backend.hpp) and [phase4/src/gfx/vk_backend.cpp](../phase4/src/gfx/vk_backend.cpp) (`build_vtables()`, lines `6562–6713`), accurate through **`postlift264` (`3dcf5cd`)**. Intended for developers reusing or building a similar D3D11 → Vulkan 1.1 translation layer on ARM64 Android.
+Complete slot-by-slot reference of every synthetic COM vtable wired in [phase4/src/gfx/vk_backend.hpp](../phase4/src/gfx/vk_backend.hpp) and [phase4/src/gfx/vk_backend.cpp](../phase4/src/gfx/vk_backend.cpp), baseline accurate through **`postlift264` (`3dcf5cd`)** with API-contract updates through **`postlift305`** (knowledge-only; private teardown/memory-trimming details omitted). Intended for developers building a similar D3D11 → Vulkan 1.1 translation layer on ARM64 Android.
 
 > **Legend:** **`[REAL]`** = backed by Vulkan 1.1 objects/commands or faithful guest ABI state · **`[PARTIAL]`** = tracks state / validates subset or skips unsupported sub-cases · **`[STUB]`** = returns `S_OK` / `0` / `tramp_ok` no-op (default for every unlisted slot in `build_vtables()`).
 >
-> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift264` (`3dcf5cd`) and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
+> **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift305` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
 ← Back to [README.md](../README.md) · Related: [AnvilNext 2.0 & Vulkan 1.1](ANVIL_AND_VULKAN.md) · [MSVC x64 Cheat Sheet](MSVC_X64_CHEATSHEET.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md)
 
@@ -35,15 +35,15 @@ Every COM vtable slot stores a synthetic guest address allocated via `ac_host_tr
 | `4` | `CreateTexture1D` | `tramp_create_texture1d` | `[PARTIAL]` | Shares `tramp_create_texture_nd` (32 B desc) |
 | `5` | `CreateTexture2D` | `tramp_create_texture2d` | `[REAL]` | Uncompressed + depth/stencil + hw-BCn (`BC1`–`BC7`, `BC6H_UF16`) + `arrayLayers`/cubemap slices + multi-mip RT/HDR/UAV + `init=0` 2D zero-clear + small `init=0` BCn zero-init (`<=4 MiB`, `#22`/`#23` `[REAL:bcn-zero]`); saves 44 B desc (`#40..#43` `6336×6336` still `BCn-skip`) |
 | `6` | `CreateTexture3D` | `tramp_create_texture3d` | `[REAL]` | Full GPU `VkImage` creation + upload (`16/16` boot 3D textures, `postlift217`); saves 36 B desc |
-| `7` | `CreateShaderResourceView` | `tramp_create_srv` | `[REAL]` | Tracks `SrvMeta`; typed `2DArr`/`3D`/`Cube`/`CubeArr`, per-subresource `sub_views`, `A8_UNORM` swizzle, **`SRV-STENCIL`** (`VK_IMAGE_ASPECT_STENCIL_BIT`), auto `GENERAL` transitions |
-| `8` | `CreateUnorderedAccessView` | `tramp_create_uav` | `[REAL]` | Tracks `UavMeta` (`kObjUAVLocal = 26`); real `STORAGE_IMAGE` (incl. 3D) & `TEXEL_BUFFER` `VkBufferView`s (`dxgi=0`/typeless matched to SPIR-V `img_sampled_type`, `postlift210`) |
+| `7` | `CreateShaderResourceView` | `tramp_create_srv` | `[REAL]` | Tracks `SrvMeta`; typed `2DArr`/`3D`/`Cube`/`CubeArr`, per-subresource `sub_views`, `A8_UNORM` swizzle, **`SRV-STENCIL`**, auto `GENERAL` transitions. **Critical contract:** honor **`D3D11_BUFFER_SRV::FirstElement`/`NumElements`** (ignoring causes `t81`/`cs_f4b4` indirect-draw corruption, `postlift270`–`274`) |
+| `8` | `CreateUnorderedAccessView` | `tramp_create_uav` | `[REAL]` | Tracks `UavMeta` (`kObjUAVLocal = 26`); real `STORAGE_IMAGE` (incl. 3D) & `TEXEL_BUFFER` `VkBufferView`s (`dxgi=0`/typeless matched to SPIR-V `img_sampled_type`, `postlift210`). **Must honor `D3D11_BUFFER_UAV::FirstElement`/`NumElements`** |
 | `9` | `CreateRenderTargetView` | `tramp_create_rtv` | `[REAL]` | Backed by swapchain or offscreen `VkImageView`; requires `BindFlags & 0x20` |
 | `10` | `CreateDepthStencilView` | `tramp_create_dsv` | `[REAL]` | Backed by depth/stencil `VkImageView` (`D32_SFLOAT`, `D24_S8`, `D16`, `D32_S8` for `dxgi=19/20/21`) |
 | `11` | `CreateInputLayout` | `tramp_create_input_layout` | `[REAL]` | Stores `InputElementMeta[]`; reads arg 5 (`ppInputLayout`) from stack; matches VS `ISGN` semantics |
 | `12` | `CreateVertexShader` | `tramp_create_vs` | `[REAL]` | `SPAK` FNV-1a lookup → `VkShaderModule`, SPIR-V reflection, live DXBC `ISGN` parse |
 | `13` | `CreateGeometryShader` | `tramp_create_gs` | `[REAL]` | Creates `ShaderMeta` (`stage=3`); `geometryShader=1` enabled (`postlift251`) |
 | `14` | `CreateGeometryShaderWithStreamOutput` | `tramp_create_gs_so` | `[STUB]` | Placeholder object handle |
-| `15` | `CreatePixelShader` | `tramp_create_ps` | `[REAL]` | `SPAK` FNV-1a lookup → `VkShaderModule` + reflection (`6,778` pack, `0` fallbacks) |
+| `15` | `CreatePixelShader` | `tramp_create_ps` | `[REAL]` | `SPAK` FNV-1a lookup + reflection (**`6,785` pack entries**, `0` fallbacks as of `postlift297`; note Vulkan 1.1 allows destroying `VkShaderModule` immediately after pipeline creation) |
 | `16` | `CreateHullShader` | `tramp_create_hs` | `[REAL]` | Creates `ShaderMeta` (`stage=4`); `tessellationShader=1` enabled (`postlift251`) |
 | `17` | `CreateDomainShader` | `tramp_create_ds` | `[REAL]` | Creates `ShaderMeta` (`stage=5`); `tessellationShader=1` enabled (`postlift251`) |
 | `18` | `CreateComputeShader` | `tramp_create_cs` | `[REAL]` | `SPAK` lookup + reflection + `VkComputePipeline` (`setLayoutCount=3`, `firstSet=2`, `siWwo=1 siRwo=1`) |
@@ -58,7 +58,7 @@ Every COM vtable slot stores a synthetic guest address allocated via `ac_host_tr
 | `29` | `CheckFormatSupport` | `tramp_check_format_support` | `[REAL]` | Queries `vkGetPhysicalDeviceFormatProperties`; writes flags to **`r8`** |
 | `30` | `CheckMultisampleQualityLevels` | `tramp_check_msaa` | `[REAL]` | Writes quality level to **`r9`** (`r8` is `SampleCount` by value) |
 | `31–32` | `CheckCounterInfo` / `CheckCounter` | `tramp_ok` | `[STUB]` | No-op |
-| `33` | `CheckFeatureSupport` | `tramp_check_feature` | `[PARTIAL]` | Answers core feature queries |
+| `33` | `CheckFeatureSupport` | `tramp_check_feature` | `[PARTIAL]` | Answers core queries incl. **`D3D11_FEATURE_THREADING`** (`postlift274`) |
 | `34` | `GetPrivateData` | `tramp_get_private_data` | `[PARTIAL]` | Returns `DXGI_ERROR_NOT_FOUND` / zeroed |
 | `35–36` | `SetPrivateData` / `Interface` | `tramp_ok` | `[STUB]` | No-op |
 | `37` | `GetFeatureLevel` | `tramp_get_feature_level` | `[REAL]` | Reports `D3D_FEATURE_LEVEL_11_0` (`0xB000`) |
@@ -98,7 +98,7 @@ Slots not listed below default to `tramp_ok` (`[STUB]`). Deferred contexts recor
 | `34` | `OMSetRenderTargetsAndUAVs` | `tramp_om_set_rt_and_uavs` | `[REAL]` | Honors `KEEP` (`0xFFFFFFFFu`) + `om_uav[8]` (`postlift234`) |
 | `35` | `OMSetBlendState` | `tramp_om_set_blend` | `[REAL]` | Stored 264 B desc + `IndependentBlendEnable` + `dualSrcBlend` (`SRC1_*`) |
 | `36` | `OMSetDepthStencilState` | `tramp_om_set_ds` | `[REAL]` | Stored 52/56 B desc + dynamic stencil ref |
-| `39` | `DrawIndexedInstancedIndirect` | `tramp_unimpl_39` | `[REAL]` | Real `vkCmdDrawIndexedIndirect` (`postlift205`, TDR fixed `postlift210`) |
+| `39` | `DrawIndexedInstancedIndirect` | `tramp_unimpl_39` | `[REAL]` | Real `vkCmdDrawIndexedIndirect` (`postlift205`, TDR fixed `postlift210`; requires `INDIRECT_COMMAND_READ` / `DRAW_INDIRECT` barriers after CS writes, `postlift266`–`274`) |
 | `40` | `DrawInstancedIndirect` | `tramp_unimpl_40` | `[REAL]` | Real `vkCmdDrawIndirect` (`postlift205`/`211`) |
 | `41` | `Dispatch` | `tramp_dispatch` | `[REAL]` | In-frame CS dispatch (`disp=123,366(real=123,366)`, `csBoth` `GENERAL` layout fix) |
 | `42` | `DispatchIndirect` | `tramp_unimpl_42` | `[REAL]` | Real `vkCmdDispatchIndirect` (`postlift205`/`211`) |
@@ -191,7 +191,8 @@ Slots not listed below default to `tramp_ok` (`[STUB]`). Deferred contexts recor
 
 `IUnknown`, `ID3D11Device`, `ID3D11DeviceContext`, `IDXGISwapChain`, `IDXGIFactory`, `IDXGIFactory1`, `IDXGIDevice`, `IDXGIDevice1`, `IDXGIAdapter`, `IDXGIAdapter1`, `ID3D11Buffer`, **`ID3D11Texture2D`** (note `d4 = {..., 0x35, 0xD3, 0x4F, 0x9C}` — fixed in `postlift92`), `ID3D11ShaderResourceView`, `ID3D11RenderTargetView`, `ID3D11DepthStencilView`, `ID3D11VertexShader`, `ID3D11PixelShader`, `ID3D11ComputeShader`, `ID3D11InputLayout`, `ID3D11SamplerState`, `ID3D11CommandList`.
 
-*(Only observed `QI` misses through `postlift264`: `ID3D11DeviceContext2` `420d5b32-b90c-4da4-bef0-359f6a24a83a` and `ID3D11Device2` `9d06dffa-d1e5-4d07-83a8-1bb123f2f841`.)*
+*(Only observed `QI` misses through `postlift305`: `ID3D11DeviceContext2` `420d5b32-b90c-4da4-bef0-359f6a24a83a` and `ID3D11Device2` `9d06dffa-d1e5-4d07-83a8-1bb123f2f841`.)*
+*(Note on `Release()` / resource lifetime: on open-world streaming workloads, non-swappable KGSL `Gfx dev` allocations require real COM refcounting with fence-deferred teardown so in-flight GPU work never hits UAF.)*
 
 ---
 
