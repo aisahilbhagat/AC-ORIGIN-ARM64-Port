@@ -61,7 +61,7 @@ The pipeline is deterministic and reproducible:
 5. **Batches** — evidence-scored domain assignment plus SCC-topological `lift_order`, with cross-batch edges recorded.
 6. **Validation** — Ghidra 12.2 headless cross-check (no auto-analysis), REA 7.1.0 MCP registration and provider health, and independent Python verifiers.
 
-No game file was modified. All reads were from `<game_dir>`; all writes are under `F:\AC-ORIGIN`.
+No game file was modified. All reads were from `<game_dir>` (read-only user install); all writes are under `F:\AC-ORIGIN`.
 
 ---
 
