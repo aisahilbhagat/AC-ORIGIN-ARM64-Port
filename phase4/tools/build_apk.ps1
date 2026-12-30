@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 
 $root      = 'F:\AC-ORIGIN'
 $sdk       = "$root\tools\android-sdk"
-$jdk       = '%USERPROFILE%\.jdks\ms-21.0.12.1'
+$jdk       = if ($env:JAVA_HOME) { $env:JAVA_HOME } else { Get-ChildItem "$env:USERPROFILE\.jdks" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
 $app       = "$root\phase4\android_app"
 $buildDir  = "$app\build"
 $libSrc    = "$root\phase2\build\libacorigins.so"

@@ -4,7 +4,7 @@
 $ErrorActionPreference = 'Stop'
 
 $root      = 'F:\AC-ORIGIN'
-$exePath   = '<game_dir>\ACOrigins.exe'
+$exePath   = if ($env:AC_GAME_DIR) { Join-Path $env:AC_GAME_DIR 'ACOrigins.exe' } else { '' }
 $blobPath  = "$root\phase2\data\pe_image_blob.bin"
 $py        = "$root\tools\.venv\Scripts\python.exe"
 $ninja     = "$root\tools\.venv\Scripts\ninja.exe"
