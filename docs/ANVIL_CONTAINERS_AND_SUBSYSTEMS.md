@@ -1,6 +1,6 @@
 # AnvilNext 2.0 Containers, Compression, Audio & Runtime Subsystem Map
 
-Engineering map of *Assassin's Creed Origins*' **AnvilNext 2.0 / Scimitar** containers, decompression bridges, Wwise + AAC audio stack, shader pack format, memory allocator, and verified engine globals/RVAs — accurate through **`postlift305`** *(knowledge-only updates for `postlift265`–`305`; private fixes and memory-trimming details omitted)*.
+Engineering map of *Assassin's Creed Origins*' **AnvilNext 2.0 / Scimitar** containers, decompression bridges, Wwise + AAC audio stack, shader pack format, memory allocator, and verified engine globals/RVAs — accurate through **`postlift305`**.
 
 > **Clean-Room & Copyright Notice:** Zero proprietary `.forge`, `.pck`, `.bnk`, `.bk2`, `.mp4`, DXBC, or `shaders.pack` files are shipped in this repository.
 >
@@ -126,7 +126,7 @@ Implemented via guest Wwise overrides + [phase3/src/audio/xaudio2_aaudio.cpp](..
 - **Two-level 64 KB page-table allocator:** Every `VirtualAlloc` must return **64 KB-aligned** addresses (`ptr >> 16` indexes `l1`/`l2` pool ownership tables; 4 KB `mmap` collides adjacent pages).
 - **Per-thread context & hotspots:** `64 MiB` `MAP_NORESERVE` guest stack + dedicated `TEB` + cloned static `.tls` block (`ac_make_context()`). Baseline Menu runs `52–55` threads; naming guest threads (`ac_<rva>`) in `postlift305` showed **8 baseline `ac_3252f84` job workers** (`11–37%` each), **`ac_2ca0670` Wwise audio** (`7–11%`), `AudioTrack` (`3.7%`), and one extra **`ac_3252f84` worker** spinning at **`96.2%` CPU** after UI navigation (matching `postlift300`'s unnamed `TID 12937` at `96.4%`).
 - **`exit-info` vs `lmkd`:** Checking `adb shell dumpsys activity exit-info com.acorigins.port` distinguishes user task removal (`reason=10, subreason=22`) from actual Android `lmkd` kills.
-- **`dumpsys meminfo` & zRAM baseline (`postlift300` pre-Egypt):** `4,800,553 KB` `TOTAL PSS` (includes `397,182 KB` `SwapPss`; row `Pss Total` excludes it!), dominated by `Unknown` (`3,045.9 MiB` committed — guest heaps/pools/stacks/image copy) and non-swappable KGSL `Gfx dev` (`629.9 MiB`, incl. `114.86 MiB` for `#40–#43` `6336×6336` `init=0` textures). *(Private memory-reduction techniques are intentionally omitted from this public doc.)*
+- **`dumpsys meminfo` & zRAM baseline (`postlift300` pre-Egypt):** `4,800,553 KB` `TOTAL PSS` (includes `397,182 KB` `SwapPss`; row `Pss Total` excludes it!), dominated by `Unknown` (`3,045.9 MiB` committed — guest heaps/pools/stacks/image copy) and non-swappable KGSL `Gfx dev` (`629.9 MiB`, incl. `114.86 MiB` for `#40–#43` `6336×6336` `init=0` textures).
 - **Startup speedup achieved (`postlift184 → postlift189`, `360.90s → 91.08s`, `3.96×`):**
   - `oodle #0 → #999`: `63.94s → 24.36s` (`2.62×`); **`#999 → Init.bnk`: `255.78s → 45.38s` (`5.64×`!)**; `Init.bnk → Present(0)`: `23.55s → 11.32s`.
   - `ac_dispatch()` rate: `850k/423k → 2.33M/1.14M disp/s`.

@@ -1,6 +1,6 @@
 # DX11 & DXGI → Vulkan 1.1 Implementation Matrix
 
-Complete slot-by-slot reference of every synthetic COM vtable wired in [phase4/src/gfx/vk_backend.hpp](../phase4/src/gfx/vk_backend.hpp) and [phase4/src/gfx/vk_backend.cpp](../phase4/src/gfx/vk_backend.cpp), baseline accurate through **`postlift264` (`3dcf5cd`)** with API-contract updates through **`postlift305`** (knowledge-only; private teardown/memory-trimming details omitted). Intended for developers building a similar D3D11 → Vulkan 1.1 translation layer on ARM64 Android.
+Complete slot-by-slot reference of every synthetic COM vtable wired in [phase4/src/gfx/vk_backend.hpp](../phase4/src/gfx/vk_backend.hpp) and [phase4/src/gfx/vk_backend.cpp](../phase4/src/gfx/vk_backend.cpp), baseline accurate through **`postlift264` (`3dcf5cd`)** with API-contract updates through **`postlift305`**. Intended for developers building a similar D3D11 → Vulkan 1.1 translation layer on ARM64 Android.
 
 > **Legend:** **`[REAL]`** = backed by Vulkan 1.1 objects/commands or faithful guest ABI state · **`[PARTIAL]`** = tracks state / validates subset or skips unsupported sub-cases · **`[STUB]`** = returns `S_OK` / `0` / `tramp_ok` no-op (default for every unlisted slot in `build_vtables()`).
 >

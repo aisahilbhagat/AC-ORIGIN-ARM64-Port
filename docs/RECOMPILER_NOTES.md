@@ -1,6 +1,6 @@
 # Static x86-64 → ARM64 Recompiler & Runtime Field Notes
 
-Deep developer reference for the static AOT recompilation pipeline, MSVC x64 binary/ABI discoveries, UCRT/Win32 quirks, Clang/AArch64 traps, and runtime engineering lessons uncovered across Phases 1–4 and live Android bring-up through **`postlift305`** *(knowledge-only updates for `postlift265`–`305`; private workarounds and memory-trimming details omitted)*.
+Deep developer reference for the static AOT recompilation pipeline, MSVC x64 binary/ABI discoveries, UCRT/Win32 quirks, Clang/AArch64 traps, and runtime engineering lessons uncovered across Phases 1–4 and live Android bring-up through **`postlift305`**.
 
 > **Clean-Room & Copyright Notice:** Contains only original engineering notes, ABI contracts, RVAs, struct offsets, and diagnostic findings. No proprietary game binaries, assets, shader packs, or full disassembly dumps are included.
 >
@@ -315,8 +315,8 @@ Current table counts in [runtime.cpp](../phase2/src/runtime/runtime.cpp): **`871
 | **`postlift246`–`248`** | `5b55951`..`b156155` | `A8_UNORM` swizzle, real `GenerateMips`, **`6,778` `SPAK` (`0` fallbacks)**, pooled `SnapBuf` (`VmSwap 243 → 19 MiB`) |
 | **`postlift251`–`253`** | `d740c9d`..`1475a91` | `geom`/`tess`, XInput latch + DPAD, touch → `1920×1080` cursor + `RIM_TYPEMOUSE` → **live `Play` highlight** |
 | **`postlift256`–`264`** | **`3dcf5cd`** | `dualSrcBlend`, `sub_views`/`gen_rt_mask` (`OPS99(RT)` gone), `bcn-zero` (`#22`/`#23`), `vb_strides[0..7]`, `cpu_mirror` coherence → **`3/3` crisp Main Menu (`postlift259`)**, clean `366s` verify (`PROBE_LEAKS=0`) |
-| `postlift265`–`274` | *(private)* | Pinned `t81`/`cs_f4b4` indirect-draw flash (`D3D11_BUFFER_SRV`/`UAV` `FirstElement`/`NumElements` + `D3D11_FEATURE_THREADING` + `DRAW_INDIRECT` barriers) → **flash-free Main Menu** |
-| `postlift275`–`289` | *(private)* | Local `UPLAY_SAVE_*` (`AC4BF[8]`/`[58]`), `Documents/`/`dlc_`, `35` `GetProcAddress` APIs (`CondVar`, locale, `GetCurrentPackageId=15700`, 8-core LPI), monotonic `XINPUT_STATE.dwPacketNumber` |
-| `postlift290`–`293` | *(private)* | Found `sub_01542B40` bare-RVA `WeakPtr::Null` mismatch (`25` `.data` slots) + UI `movq` hits (`0154FB10`/`01574070`/`013638B0`) → **all 4 dynamic UI pages live** |
-| `postlift294`–`300` | *(private)* | Post-New Game targets (`0x02387400` 49-case switch, `sub_00857AC0`, `0x00ADB200` `0xFFFF` scan), `6,785` `SPAK` (`0` fallbacks); open `194 KB` post-NG black screen |
-| `postlift301`–`305` | *(private)* | Android 15 `dumpsys meminfo`/`SwapPss`/zRAM/`DT_RELR`/TBDR research + `exit-info` check + named-thread profiling (`ac_3252f84` `96.2%` post-UI spin); 4/4 UI pages verified @`frame=6000` |
+| `postlift265`–`274` | — | Pinned `t81`/`cs_f4b4` indirect-draw flash (`D3D11_BUFFER_SRV`/`UAV` `FirstElement`/`NumElements` + `D3D11_FEATURE_THREADING` + `DRAW_INDIRECT` barriers) → **flash-free Main Menu** |
+| `postlift275`–`289` | — | Local `UPLAY_SAVE_*` (`AC4BF[8]`/`[58]`), `Documents/`/`dlc_`, `35` `GetProcAddress` APIs (`CondVar`, locale, `GetCurrentPackageId=15700`, 8-core LPI), monotonic `XINPUT_STATE.dwPacketNumber` |
+| `postlift290`–`293` | — | Found `sub_01542B40` bare-RVA `WeakPtr::Null` mismatch (`25` `.data` slots) + UI `movq` hits (`0154FB10`/`01574070`/`013638B0`) → **all 4 dynamic UI pages live** |
+| `postlift294`–`300` | — | Post-New Game targets (`0x02387400` 49-case switch, `sub_00857AC0`, `0x00ADB200` `0xFFFF` scan), `6,785` `SPAK` (`0` fallbacks); open `194 KB` post-NG black screen |
+| `postlift301`–`305` | — | Android 15 `dumpsys meminfo`/`SwapPss`/zRAM/`DT_RELR`/TBDR research + `exit-info` check + named-thread profiling (`ac_3252f84` `96.2%` post-UI spin); 4/4 UI pages verified @`frame=6000` |

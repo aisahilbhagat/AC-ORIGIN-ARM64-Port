@@ -5,8 +5,6 @@ Deep developer reference covering **AnvilNext 2.0 / Scimitar** engine internals,
 > **Clean-Room & Copyright Notice:** No proprietary game binaries, `.forge` archives, `.pck`/`.bnk` audio packs, DXBC/SPIR-V dumps, or `shaders.pack` binaries are included in this repository.
 >
 > **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift305` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
->
-> **Knowledge-Only Policy:** Sections covering `postlift265`–`305` document **generalizable engine, Vulkan 1.1, and Android discoveries only** — maintainer-specific patches, private workarounds, and memory-trimming recipes are intentionally excluded.
 
 ← Back to [README.md](../README.md) · Related: [DX11/DXGI Matrix](DX11_DXGI_MATRIX.md) · [Containers & Subsystems](ANVIL_CONTAINERS_AND_SUBSYSTEMS.md) · [MSVC x64 Cheat Sheet](MSVC_X64_CHEATSHEET.md) · [Recompiler Notes](RECOMPILER_NOTES.md) · [Bink 2 & MediaCodec](BINK2_MEDIACODEC.md) · [Bring-Up History](BRINGUP_HISTORY.md) · [Post-Rebuild Research](../POST_REBUILD_RESEARCH.md)
 

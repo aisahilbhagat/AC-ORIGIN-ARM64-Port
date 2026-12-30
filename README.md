@@ -5,8 +5,6 @@ An ahead-of-time (AOT) static recompilation of **Assassin's Creed Origins** (**A
 > **Fun Fact:** **No Claude Code, Codex, or premium AI models were used anywhere in this project** — only free models were used (because I'm poor and a high school student), plus a human brain.
 >
 > **Clean-Room & Copyright Notice:** This repository contains **no game binaries, no `.forge`/`.pck`/`.bnk`/`.bk2`/`.mp4`/`.avi` assets, no `shaders.pack` or shader dumps, no cracked loaders, and no generated lifted C++ shards**. All addresses, struct layouts, ABI findings, and diagnostic notes are original engineering research. The only image files committed are 13 small runtime proof screenshots under `docs/screenshots/`. **Developers building the APK locally:** read the [Developer Disclaimer](#developer-disclaimer-building-the-apk-locally) first.
->
-> **Knowledge-Sharing Policy (Public Docs):** Recent encyclopedia updates share **generalizable engineering discoveries only** (API contracts, engine architecture, container behavior, Android/Vulkan pitfalls, and measurement gotchas). Maintainer-specific fixes, private workarounds, and memory-trimming implementation details are intentionally omitted from the public write-ups.
 
 ---
 
@@ -97,8 +95,6 @@ Running on real ARM64 hardware (**Lenovo TB320FC / Legion Y700**, Snapdragon 8+ 
 ---
 
 ## Biggest Engineering Discoveries (`postlift185`–`postlift305`)
-
-*(High-level generalizable findings only; maintainer-specific workarounds and memory-trimming recipes are kept private.)*
 
 1. **Sub-Range `D3D11_BUFFER_SRV`/`UAV` Offsets & `cs_f4b4` Indirect Draws (`postlift265`–`274`):**
    - Ignoring `FirstElement`/`NumElements` (always binding buffer view `offset=0`) caused compute shader `cs_f4b4` to read `float4(1.0f, -0.0f, 0.0f, 0.0f)` (`ptr2=0`) from `t81` (`128 MiB`, `dxgi=2`) and emit `indexCount=0` indirect draws — driving the intermittent dark/`(224,224,224)`/`(255,255,255)` Menu flash.

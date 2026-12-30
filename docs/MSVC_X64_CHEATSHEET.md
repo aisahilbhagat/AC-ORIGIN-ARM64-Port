@@ -1,6 +1,6 @@
 # MSVC x64 CRT, SEH, `.pdata`, TLS & Win32 ABI Cheat Sheet
 
-Consolidated quick-reference for static **x86-64 PE (MSVC)** → **ARM64** recompiler and compatibility-layer developers, distilled from `phase1`, `phase2`, [runtime.cpp](../phase2/src/runtime/runtime.cpp), [host_core.cpp](../phase2/src/shim/host_core.cpp), and [host_win32.cpp](../phase2/src/shim/host_win32.cpp) through **`postlift305`** *(knowledge-only updates for `postlift265`–`305`; private fixes and memory-trimming details omitted)*.
+Consolidated quick-reference for static **x86-64 PE (MSVC)** → **ARM64** recompiler and compatibility-layer developers, distilled from `phase1`, `phase2`, [runtime.cpp](../phase2/src/runtime/runtime.cpp), [host_core.cpp](../phase2/src/shim/host_core.cpp), and [host_win32.cpp](../phase2/src/shim/host_win32.cpp) through **`postlift305`**.
 
 > **WIP Accuracy Note:** The game is not running/playable yet — these discoveries reflect active bring-up through `postlift305` and may contain bugs or incomplete details that will be corrected as deeper code paths execute.
 
