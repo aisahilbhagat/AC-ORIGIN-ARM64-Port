@@ -344,23 +344,95 @@ extern "C" uint64_t sh_GetCPInfo(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_GetUserDefaultLCID(CPUContext&, uint64_t*) { return 0x409; }
 extern "C" uint64_t sh_IsValidLocale(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_EnumSystemLocalesW(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_GetStringTypeW(CPUContext&, uint64_t*) { return 0; }
+static const char* win_locale_info_str(uint32_t lctype) {
+    // Strip LOCALE_NOUSEROVERRIDE (0x80000000) and LOCALE_RETURN_* flags.
+    switch (lctype & 0x0000FFFFu) {
+        case 0x00000002u: return "English (United States)"; // LOCALE_SLOCALIZEDDISPLAYNAME
+        case 0x0000000Eu: return ".";                       // LOCALE_SDECIMAL
+        case 0x0000000Fu: return ",";                       // LOCALE_STHOUSAND
+        case 0x00000014u: return "$";                       // LOCALE_SCURRENCY
+        case 0x00000059u: return "en";                      // LOCALE_SISO639LANGNAME
+        case 0x0000005Au: return "US";                      // LOCALE_SISO3166CTRYNAME
+        case 0x0000005Cu: return "en-US";                   // LOCALE_SNAME
+        case 0x00000067u: return "eng";                     // LOCALE_SISO639LANGNAME2
+        case 0x00000068u: return "USA";                     // LOCALE_SISO3166CTRYNAME2
+        case 0x0000006Du: return "en";                      // LOCALE_SPARENT
+        case 0x00001001u: return "English";                 // LOCALE_SENGLISHLANGUAGENAME
+        case 0x00001002u: return "United States";           // LOCALE_SENGLISHCOUNTRYNAME
+        default:          return nullptr;
+    }
+}
+static uint64_t locale_out_a(const char* s, uint64_t dst, int cch) {
+    if (!s) return 0;
+    const int need = (int)std::strlen(s) + 1;
+    if (!dst || cch == 0) return (uint64_t)need;
+    if (cch < need) { set_last_error(122u); return 0; }
+    std::memcpy(guest_buf(dst), s, (size_t)need);
+    return (uint64_t)need;
+}
+static uint64_t locale_out_w(const char* s, uint64_t dst, int cch) {
+    if (!s) return 0;
+    const int need = (int)std::strlen(s) + 1;
+    if (!dst || cch == 0) return (uint64_t)need;
+    if (cch < need) { set_last_error(122u); return 0; }
+    uint16_t* out = (uint16_t*)guest_buf(dst);
+    for (int i = 0; i < need; ++i) out[i] = (uint16_t)(unsigned char)s[i];
+    return (uint64_t)need;
+}
+extern "C" uint64_t sh_GetStringTypeW(CPUContext&, uint64_t* a) {
+    // Minimal ASCII/UTF-16 C1 classification for CRT/UI string helpers.
+    if ((uint32_t)a[0] != 1u || !a[1] || !a[3]) return 0; // CT_CTYPE1 only
+    int cnt = (int)a[2];
+    const uint16_t* src = (const uint16_t*)guest_buf(a[1]);
+    uint16_t* dst = (uint16_t*)guest_buf(a[3]);
+    if (cnt < 0) { cnt = 0; while (src[cnt]) ++cnt; ++cnt; }
+    for (int i = 0; i < cnt; ++i) {
+        uint16_t ch = src[i], t = 0;
+        if (ch >= 'A' && ch <= 'Z') t |= 0x0001u | 0x0100u;      // C1_UPPER | C1_ALPHA
+        else if (ch >= 'a' && ch <= 'z') t |= 0x0002u | 0x0100u; // C1_LOWER | C1_ALPHA
+        if (ch >= '0' && ch <= '9') t |= 0x0004u | 0x0080u;      // C1_DIGIT | C1_XDIGIT
+        else if ((ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f')) t |= 0x0080u;
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '\f') t |= 0x0008u;
+        if (ch == ' ' || ch == '\t') t |= 0x0040u;               // C1_BLANK
+        if (ch < 0x20 || ch == 0x7F) t |= 0x0020u;               // C1_CNTRL
+        if (ch > 0x20 && ch < 0x7F && !(t & (0x0100u | 0x0004u))) t |= 0x0010u; // C1_PUNCT
+        if (ch >= 0x80) t |= 0x0100u;
+        dst[i] = t;
+    }
+    return 1;
+}
 extern "C" uint64_t sh_GetStringTypeA(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_LCMapStringW(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_LCMapStringA(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_GetLocaleInfoA(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_GetLocaleInfoW(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_GetLocaleInfoEx(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_GetLocaleInfoA(CPUContext&, uint64_t* a) {
+    return locale_out_a(win_locale_info_str((uint32_t)a[1]), a[2], (int)a[3]);
+}
+extern "C" uint64_t sh_GetLocaleInfoW(CPUContext&, uint64_t* a) {
+    return locale_out_w(win_locale_info_str((uint32_t)a[1]), a[2], (int)a[3]);
+}
+extern "C" uint64_t sh_GetLocaleInfoEx(CPUContext&, uint64_t* a) {
+    return locale_out_w(win_locale_info_str((uint32_t)a[1]), a[2], (int)a[3]);
+}
 extern "C" uint64_t sh_GetDateFormatW(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetTimeFormatW(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetDateFormatEx(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetTimeFormatEx(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetSystemDefaultLocaleName(CPUContext&, uint64_t* a) {
-    write_wide(a[0], u"en-US", a[1] ? (size_t)a[1] : 6); return 1;
+    write_wide(a[0], u"en-US", a[1] ? (size_t)a[1] : 6); return 6;
 }
 extern "C" uint64_t sh_GetUserPreferredUILanguages(CPUContext&, uint64_t* a) {
-    if (a[2]) write_wide(a[2], u"en-US\0", a[1] ? (size_t)a[1] : 7);
-    if (a[3]) *(uint32_t*)guest_buf(a[3]) = 1;
+    // Win32 ABI: (DWORD dwFlags, PULONG pulNumLanguages, PZZWSTR pwszLanguagesBuffer, PULONG pcchLanguagesBuffer)
+    // Multi-sz "en-US\0\0" = 7 UTF-16 code units.
+    static const uint16_t kEnUs[7] = {'e', 'n', '-', 'U', 'S', 0, 0};
+    if (a[1]) *(uint32_t*)guest_buf(a[1]) = 1u;
+    if (!a[3]) return 0;
+    uint32_t* pcch = (uint32_t*)guest_buf(a[3]);
+    const uint32_t cap = *pcch;
+    *pcch = 7u;
+    if (a[2] && cap > 0u) {
+        if (cap < 7u) { set_last_error(122u); return 0; } // ERROR_INSUFFICIENT_BUFFER
+        std::memcpy(guest_buf(a[2]), kEnUs, sizeof(kEnUs));
+    }
     return 1;
 }
 extern "C" uint64_t sh_CompareStringW(CPUContext&, uint64_t* a) {
