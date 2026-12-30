@@ -552,6 +552,22 @@ void ac_init_image() {
     }
     // 2b. Static TLS (loader work normally done by the Windows PE loader).
     init_static_tls();
+    // 2c. Drop clean file-backed .rodata pages of pe_image_blob.bin (~87.4 MiB)
+    // once map_pe_sections() and init_static_tls() are done reading it.
+    {
+        extern const uint8_t blob_end_sym[] __asm__("_ZN2ac12g_image_blob_endE");
+        const uintptr_t psz = (uintptr_t)sysconf(_SC_PAGESIZE);
+        if (psz >= 4096u) {
+            const uintptr_t lo = ((uintptr_t)g_image_blob + psz - 1u) & ~(psz - 1u);
+            const uintptr_t hi = (uintptr_t)blob_end_sym & ~(psz - 1u);
+            if (hi > lo) {
+                madvise((void*)lo, (size_t)(hi - lo), MADV_DONTNEED);
+                __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                    "blob-madvise: dropped %llu KiB clean .rodata pages",
+                                    (unsigned long long)((hi - lo) >> 10));
+            }
+        }
+    }
     // 3. IAT fixups
     // Sidecar DLL IAT entries extracted into import_iat.inc have module-local
     // RVAs in [0x1000, 0x36f0c0], whereas ACOrigins.exe's real IAT/delay-IAT

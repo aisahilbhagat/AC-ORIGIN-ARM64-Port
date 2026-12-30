@@ -14,6 +14,9 @@
 #include <cerrno>
 #include <climits>
 #include <algorithm>
+#if defined(__ANDROID__)
+#include <pthread.h>
+#endif
 
 namespace acshim {
 
@@ -487,9 +490,8 @@ extern "C" uint64_t sh_HeapDestroy(CPUContext&, uint64_t*) { return 1; }
 // the guest CRT's calloc path is HeapAlloc(heap, 8, size), so dropping the flag
 // hands back stale, recycled heap bytes instead of zeroed storage.
 extern "C" uint64_t sh_HeapAlloc(CPUContext&, uint64_t* a) {
-    uint64_t size = a[2] ? a[2] : 1;
-    void* p = guest_alloc(size);
-    if (p && (a[1] & 0x8u)) std::memset(p, 0, (size_t)size);
+    const size_t size = (size_t)(a[2] ? a[2] : 1);
+    void* p = (a[1] & 0x8u) ? std::calloc(1, size) : guest_alloc(size);
     return (uint64_t)p;
 }
 extern "C" uint64_t sh_HeapFree(CPUContext&, uint64_t* a) { guest_free((void*)a[2]); return 1; }
@@ -501,14 +503,14 @@ extern "C" uint64_t sh_HeapSize(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_HeapQueryInformation(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_HeapSetInformation(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_LocalAlloc(CPUContext&, uint64_t* a) {
-    void* p = guest_alloc(a[1] ? a[1] : 1);
-    if (p && (a[0] & 0x40u)) std::memset(p, 0, (size_t)(a[1] ? a[1] : 1)); // LMEM_ZEROINIT
+    const size_t size = (size_t)(a[1] ? a[1] : 1);
+    void* p = (a[0] & 0x40u) ? std::calloc(1, size) : guest_alloc(size); // LMEM_ZEROINIT
     return (uint64_t)p;
 }
 extern "C" uint64_t sh_LocalFree(CPUContext&, uint64_t* a) { guest_free((void*)a[0]); return 0; }
 extern "C" uint64_t sh_GlobalAlloc(CPUContext&, uint64_t* a) {
-    void* p = guest_alloc(a[1] ? a[1] : 1);
-    if (p && (a[0] & 0x40u)) std::memset(p, 0, (size_t)(a[1] ? a[1] : 1)); // GMEM_ZEROINIT
+    const size_t size = (size_t)(a[1] ? a[1] : 1);
+    void* p = (a[0] & 0x40u) ? std::calloc(1, size) : guest_alloc(size); // GMEM_ZEROINIT
     return (uint64_t)p;
 }
 extern "C" uint64_t sh_GlobalFree(CPUContext&, uint64_t* a) { guest_free((void*)a[0]); return 0; }
@@ -672,6 +674,11 @@ extern "C" uint64_t sh_CreateThread(CPUContext&, uint64_t* a) {
     HObj* o = new HObj(); o->kind = HK_THREAD;
     o->count = (a[4] & 4u) ? 1u : 0u; // CREATE_SUSPENDED (logical count only)
     o->th = std::thread([start, param]() {
+#if defined(__ANDROID__)
+        char tname[16];
+        std::snprintf(tname, sizeof(tname), "ac_%llx", (unsigned long long)(start & 0xffffffffull));
+        pthread_setname_np(pthread_self(), tname);
+#endif
         CPUContext* t = ac_make_context();
         if (!t) return;
         try {
