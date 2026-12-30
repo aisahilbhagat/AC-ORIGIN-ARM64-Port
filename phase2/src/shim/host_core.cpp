@@ -282,6 +282,8 @@ extern "C" uint64_t sh_QueryPerformanceCounter(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_QueryPerformanceFrequency(CPUContext&, uint64_t* a) { s64(a[0], 10000000ull); return 1; }
 extern "C" uint64_t sh_GetSystemTimeAsFileTime(CPUContext&, uint64_t* a) { s64(a[0], now_filetime()); return 0; }
+extern "C" uint64_t sh_GetSystemTimePreciseAsFileTime(CPUContext&, uint64_t* a) { s64(a[0], now_filetime()); return 0; }
+extern "C" uint64_t sh_GetCurrentPackageId(CPUContext&, uint64_t*) { return 15700ull; } // APPMODEL_ERROR_NO_PACKAGE
 extern "C" uint64_t sh_GetSystemTime(CPUContext&, uint64_t* a) { fill_systemtime(a[0], false); return 0; }
 extern "C" uint64_t sh_GetLocalTime(CPUContext&, uint64_t* a) { fill_systemtime(a[0], true); return 0; }
 extern "C" uint64_t sh_Sleep(CPUContext&, uint64_t* a) {
@@ -420,6 +422,43 @@ extern "C" uint64_t sh_GetTimeFormatEx(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetSystemDefaultLocaleName(CPUContext&, uint64_t* a) {
     write_wide(a[0], u"en-US", a[1] ? (size_t)a[1] : 6); return 6;
 }
+extern "C" uint64_t sh_GetUserDefaultLocaleName(CPUContext&, uint64_t* a) {
+    write_wide(a[0], u"en-US", a[1] ? (size_t)a[1] : 6); return 6;
+}
+extern "C" uint64_t sh_IsValidLocaleName(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_LCIDToLocaleName(CPUContext&, uint64_t* a) {
+    // (LCID, lpName, cchName, dwFlags)
+    if (!a[2]) return 6;
+    if (!a[1]) { set_last_error(87u); return 0; }
+    write_wide(a[1], u"en-US", (size_t)a[2]);
+    return 6;
+}
+extern "C" uint64_t sh_LocaleNameToLCID(CPUContext&, uint64_t*) { return 0x0409u; }
+extern "C" uint64_t sh_CompareStringEx(CPUContext& c, uint64_t* a) {
+    // Win64: (lpLocaleName, dwCmpFlags, lpString1, cchCount1, lpString2, cchCount2, ...)
+    // Wait: a[0..3] = rcx,rdx,r8,r9; a[4] = lpString2, a[5] = cchCount2.
+    // Callers coming through ac_import_dispatch supply a[0..5] directly; guard c.rsp too.
+    uint32_t flags = (uint32_t)a[1];
+    auto read_n = [](uint64_t ptr, int32_t cnt) -> std::u16string {
+        if (!ptr) return {};
+        if (cnt < 0) return read_wide(ptr);
+        const uint16_t* p = (const uint16_t*)xlate(ptr);
+        return std::u16string((const char16_t*)p, (size_t)cnt);
+    };
+    uint64_t s2_ptr = a[4];
+    int32_t s2_cnt = (int32_t)a[5];
+    (void)c;
+    std::u16string x = read_n(a[2], (int32_t)a[3]);
+    std::u16string y = read_n(s2_ptr, s2_cnt);
+    if (flags & 0x1u) { // NORM_IGNORECASE
+        auto low = [](std::u16string& s) {
+            for (char16_t& ch : s) if (ch >= u'A' && ch <= u'Z') ch = (char16_t)(ch + 32);
+        };
+        low(x); low(y);
+    }
+    return x == y ? 2u : (x < y ? 1u : 3u); // CSTR_EQUAL=2, LESS_THAN=1, GREATER_THAN=3
+}
+extern "C" uint64_t sh_LCMapStringEx(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetUserPreferredUILanguages(CPUContext&, uint64_t* a) {
     // Win32 ABI: (DWORD dwFlags, PULONG pulNumLanguages, PZZWSTR pwszLanguagesBuffer, PULONG pcchLanguagesBuffer)
     // Multi-sz "en-US\0\0" = 7 UTF-16 code units.
@@ -791,6 +830,11 @@ static uint64_t make_event(bool manual, bool initial) {
 }
 extern "C" uint64_t sh_CreateEventA(CPUContext&, uint64_t* a) { return make_event(a[1] != 0, a[2] != 0); }
 extern "C" uint64_t sh_CreateEventW(CPUContext&, uint64_t* a) { return make_event(a[1] != 0, a[2] != 0); }
+extern "C" uint64_t sh_CreateEventExW(CPUContext&, uint64_t* a) {
+    // (lpEventAttributes, lpName, dwFlags: bit0=MANUAL_RESET, bit1=INITIAL_SET, dwDesiredAccess)
+    uint32_t fl = (uint32_t)a[2];
+    return make_event((fl & 1u) != 0u, (fl & 2u) != 0u);
+}
 extern "C" uint64_t sh_SetEvent(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     if (!o) return 0;
@@ -894,6 +938,10 @@ extern "C" uint64_t sh_CreateSemaphoreA(CPUContext&, uint64_t* a) {
     return handle_new(o);
 }
 extern "C" uint64_t sh_CreateSemaphoreW(CPUContext& c, uint64_t* a) { return sh_CreateSemaphoreA(c, a); }
+extern "C" uint64_t sh_CreateSemaphoreExW(CPUContext& c, uint64_t* a) {
+    // (attrs, init, max, name, flags, access) -> same first 4 args as CreateSemaphoreA
+    return sh_CreateSemaphoreA(c, a);
+}
 extern "C" uint64_t sh_ReleaseSemaphore(CPUContext&, uint64_t* a) {
     HObj* o = handle_get(a[0]);
     uint32_t rel = a_u32(a, 1);
@@ -917,14 +965,94 @@ extern "C" uint64_t sh_CreateMutexA(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_CreateMutexW(CPUContext& c, uint64_t* a) { return sh_CreateMutexA(c, a); }
 extern "C" uint64_t sh_OpenMutexA(CPUContext&, uint64_t*) { return ~1ull; }
 extern "C" uint64_t sh_ReleaseMutex(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_InitializeConditionVariable(CPUContext&, uint64_t* a) { if (a[0]) std::memset(guest_buf(a[0]), 0, 8); return 0; }
-extern "C" uint64_t sh_SleepConditionVariableCS(CPUContext& c, uint64_t* a) {
-    sh_LeaveCriticalSection(c, a + 1);
-    sh_Sleep(c, a + 2);
-    sh_EnterCriticalSection(c, a + 1);
+struct CvEntry {
+    std::mutex m;
+    std::condition_variable cv;
+};
+struct CvShard {
+    std::mutex mtx;
+    std::unordered_map<uint64_t, std::shared_ptr<CvEntry>> map;
+};
+static CvShard g_cv_shards[kSyncShards];
+static std::shared_ptr<CvEntry> find_cv(uint64_t addr) {
+    if (!addr) return nullptr;
+    CvShard& sh = g_cv_shards[sync_shard_idx(addr)];
+    std::lock_guard<std::mutex> g(sh.mtx);
+    auto it = sh.map.find(addr);
+    if (it != sh.map.end()) return it->second;
+    auto e = std::make_shared<CvEntry>();
+    sh.map.emplace(addr, e);
+    return e;
+}
+extern "C" uint64_t sh_InitializeConditionVariable(CPUContext&, uint64_t* a) {
+    if (a[0]) {
+        std::memset(guest_buf(a[0]), 0, 8);
+        CvShard& sh = g_cv_shards[sync_shard_idx(a[0])];
+        std::lock_guard<std::mutex> g(sh.mtx);
+        sh.map.try_emplace(a[0], std::make_shared<CvEntry>());
+    }
+    return 0;
+}
+extern "C" uint64_t sh_SleepConditionVariableCS(CPUContext&, uint64_t* a) {
+    auto e = find_cv(a[0]);
+    auto* cs = find_cs(a[1]);
+    uint32_t ms = a_u32(a, 2);
+    if (!e) { set_last_error(87u); return 0; }
+    bool ok = true;
+    {
+        std::unique_lock<std::mutex> lk(e->m);
+        if (cs) cs->unlock();
+        if (ms == 0xFFFFFFFFu) {
+            e->cv.wait(lk);
+        } else {
+            ok = (e->cv.wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::no_timeout);
+        }
+    }
+    if (cs) cs->lock();
+    if (!ok) { set_last_error(1460u); return 0; } // ERROR_TIMEOUT
     return 1;
 }
-extern "C" uint64_t sh_WakeConditionVariable(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_SleepConditionVariableSRW(CPUContext&, uint64_t* a) {
+    // (cv, srw, ms, flags: bit0=LOCKMODE_SHARED)
+    auto e = find_cv(a[0]);
+    auto* srw = find_srw(a[1]);
+    uint32_t ms = a_u32(a, 2);
+    bool shared = (a_u32(a, 3) & 1u) != 0u;
+    if (!e) { set_last_error(87u); return 0; }
+    bool ok = true;
+    {
+        std::unique_lock<std::mutex> lk(e->m);
+        if (srw) {
+            if (shared) srw->unlock_shared();
+            else srw->unlock();
+        }
+        if (ms == 0xFFFFFFFFu) {
+            e->cv.wait(lk);
+        } else {
+            ok = (e->cv.wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::no_timeout);
+        }
+    }
+    if (srw) {
+        if (shared) srw->lock_shared();
+        else srw->lock();
+    }
+    if (!ok) { set_last_error(1460u); return 0; } // ERROR_TIMEOUT
+    return 1;
+}
+extern "C" uint64_t sh_WakeConditionVariable(CPUContext&, uint64_t* a) {
+    if (auto e = find_cv(a[0])) {
+        std::lock_guard<std::mutex> lk(e->m);
+        e->cv.notify_one();
+    }
+    return 0;
+}
+extern "C" uint64_t sh_WakeAllConditionVariable(CPUContext&, uint64_t* a) {
+    if (auto e = find_cv(a[0])) {
+        std::lock_guard<std::mutex> lk(e->m);
+        e->cv.notify_all();
+    }
+    return 0;
+}
 
 // TLS
 extern "C" uint64_t sh_TlsAlloc(CPUContext&, uint64_t*) {

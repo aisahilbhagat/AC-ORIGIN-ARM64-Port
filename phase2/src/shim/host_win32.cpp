@@ -1784,17 +1784,17 @@ extern "C" uint64_t sh_UPLAY_SAVE_Remove(CPUContext&, uint64_t* a) {
 extern "C" uint64_t sh_UPLAY_ACH_GetAchievements(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_ACH_ReleaseAchievementList(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_ACH_EarnAchievement(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_FRIENDS_Init(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_FRIENDS_Init(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UPLAY_PRESENCE_SetPresence(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_INSTALLER_Init(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_INSTALLER_UpdateInstallOrder(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_INSTALLER_Init(CPUContext&, uint64_t*) { return 1; }
+extern "C" uint64_t sh_UPLAY_INSTALLER_UpdateInstallOrder(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UPLAY_INSTALLER_AreChunksInstalled(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UPLAY_HasOverlappedOperationCompleted(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UPLAY_GetOverlappedOperationResult(CPUContext&, uint64_t* a) {
     if (a[1]) s32(a[1], 0u); // UPLAY_OverlappedResult_Ok
     return 1;
 }
-extern "C" uint64_t sh_UPLAY_PARTY_Init(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_PARTY_Init(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UPLAY_WIN_RefreshActions(CPUContext&, uint64_t*) { return 0; }
 
 // Tobii eye tracking: disconnected host.
@@ -1888,7 +1888,28 @@ extern "C" uint64_t sh_VirtualQueryEx(CPUContext& c, uint64_t* a) { uint64_t vq[
 extern "C" uint64_t sh_GetProcessAffinityMask(CPUContext&, uint64_t* a) { if (a[1]) s64(a[1], 0xfff); if (a[2]) s64(a[2], 0xfff); return 1; }
 extern "C" uint64_t sh_SetThreadAffinityMask(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_SetProcessAffinityMask(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_GetLogicalProcessorInformation(CPUContext&, uint64_t* a) { if (a[1]) s32(a[1], 0); set_last_error(kErrorInsufficientBuffer); return 0; }
+extern "C" uint64_t sh_GetLogicalProcessorInformation(CPUContext&, uint64_t* a) {
+    // Win64 SYSTEM_LOGICAL_PROCESSOR_INFORMATION is 32 bytes per entry.
+    constexpr uint32_t kCores = 8u;
+    constexpr uint32_t kEntrySz = 32u;
+    constexpr uint32_t kNeed = kCores * kEntrySz;
+    if (!a[1]) { set_last_error(87u); return 0; }
+    uint32_t cap = l32(a[1]);
+    s32(a[1], kNeed);
+    if (!a[0] || cap < kNeed) {
+        set_last_error(kErrorInsufficientBuffer);
+        return 0;
+    }
+    uint8_t* p = (uint8_t*)guest_buf(a[0]);
+    std::memset(p, 0, kNeed);
+    for (uint32_t i = 0; i < kCores; ++i) {
+        uint8_t* e = p + i * kEntrySz;
+        uint64_t mask = 1ull << i;
+        std::memcpy(e + 0, &mask, 8);
+        // Relationship (+8) = 0 (RelationProcessorCore), Flags (+12) = 0
+    }
+    return 1;
+}
 extern "C" uint64_t sh_GetNumaHighestNodeNumber(CPUContext&, uint64_t* a) { if (a[0]) s32(a[0], 0); return 1; }
 
 // ------------------------------------------------------------- timers

@@ -555,7 +555,7 @@ bool ac_input_get_xinput(uint32_t user_idx, AcXInputSnapshot& out) {
     const uint16_t live_btns = static_cast<uint16_t>(g_input.gamepad[0].buttons | g_input.gamepad[1].buttons);
     out.buttons = static_cast<uint16_t>(live_btns | g_input.xinput_latched_buttons);
     if (g_input.xinput_latched_buttons != 0u) {
-        out.packet++;
+        out.packet = ++g_input.xinput_packet;
         g_input.xinput_latched_buttons = 0u;
     }
     out.lt = std::max(g_input.gamepad[0].lt, g_input.gamepad[1].lt);

@@ -47,9 +47,47 @@ extern "C" uint64_t sh_DisableThreadLibraryCalls(CPUContext&, uint64_t*) { retur
 // ac_dispatch. Tramp body forwards to the static-import shim so bookkeeping
 // (critical-section registry) stays in one place.
 extern "C" uint64_t sh_InitializeCriticalSectionEx(CPUContext&, uint64_t*);
-static void cs_init_tramp(ac::CPUContext& c) {
-    uint64_t a[2] = { c.rcx, c.rdx };
-    c.rax = sh_InitializeCriticalSectionEx(c, a);  // must land in guest rax (BOOL success)
+extern "C" uint64_t sh_FlsAlloc(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_FlsFree(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_FlsGetValue(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_FlsSetValue(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_InitializeConditionVariable(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_WakeConditionVariable(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_WakeAllConditionVariable(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_SleepConditionVariableCS(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_SleepConditionVariableSRW(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_InitializeSRWLock(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_AcquireSRWLockExclusive(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_TryAcquireSRWLockExclusive(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_ReleaseSRWLockExclusive(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_GetTickCount64(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_GetCurrentProcessorNumber(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_GetLocaleInfoEx(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_GetUserDefaultLocaleName(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_IsValidLocaleName(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_LCIDToLocaleName(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_LocaleNameToLCID(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_CompareStringEx(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_AreFileApisANSI(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_GetSystemTimePreciseAsFileTime(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_GetLogicalProcessorInformation(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_GetCurrentPackageId(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_CreateEventExW(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_CreateSemaphoreW(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_CreateSemaphoreExW(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_CreateDXGIFactory1(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_GetSystemInfo(CPUContext&, uint64_t*);
+extern "C" uint64_t sh_RegOpenKeyExW(CPUContext&, uint64_t*);
+
+using ShimFn = uint64_t (*)(CPUContext&, uint64_t*);
+template <ShimFn Fn>
+static void gpa_tramp(ac::CPUContext& c) {
+    uint64_t a[6] = { c.rcx, c.rdx, c.r8, c.r9, 0ull, 0ull };
+    if (c.rsp) {
+        a[4] = l64(c.rsp + 0x28ull);
+        a[5] = l64(c.rsp + 0x30ull);
+    }
+    c.rax = Fn(c, a);
 }
 static void get_product_info_tramp(ac::CPUContext& c) {
     // BOOL GetProductInfo(major, minor, spMajor, spMinor, PDWORD outType)
@@ -64,17 +102,54 @@ static void get_product_info_tramp(ac::CPUContext& c) {
 extern "C" uint64_t sh_GetProcAddress(CPUContext&, uint64_t* a) {
     if (a[1] >= 0x10000ull) {               // named lookup (not MAKEINTRESOURCE ordinal)
         const char* name = guest_cstr(a[1]);
-        static uint64_t cs_tramp = 0;
-        static uint64_t gpi_tramp = 0;
-        if (!cs_tramp) cs_tramp = ac_host_tramp_alloc(&cs_init_tramp);
-        if (!gpi_tramp) gpi_tramp = ac_host_tramp_alloc(&get_product_info_tramp);
-        if (cs_tramp && name &&
-            (std::strcmp(name, "InitializeCriticalSectionEx") == 0 ||
-             std::strcmp(name, "InitializeCriticalSectionAndSpinCount") == 0 ||
-             std::strcmp(name, "InitializeCriticalSection") == 0))
-            return cs_tramp;
-        if (gpi_tramp && name && std::strcmp(name, "GetProductInfo") == 0)
-            return gpi_tramp;
+        struct GpaEntry { const char* name; void (*fn)(ac::CPUContext&); uint64_t tramp; };
+        static std::mutex g_gpa_mtx;
+        static GpaEntry kEntries[] = {
+            {"InitializeCriticalSectionEx",           &gpa_tramp<sh_InitializeCriticalSectionEx>,    0},
+            {"InitializeCriticalSectionAndSpinCount", &gpa_tramp<sh_InitializeCriticalSectionEx>,    0},
+            {"InitializeCriticalSection",             &gpa_tramp<sh_InitializeCriticalSectionEx>,    0},
+            {"GetProductInfo",                        &get_product_info_tramp,                       0},
+            {"FlsAlloc",                              &gpa_tramp<sh_FlsAlloc>,                       0},
+            {"FlsFree",                               &gpa_tramp<sh_FlsFree>,                        0},
+            {"FlsGetValue",                           &gpa_tramp<sh_FlsGetValue>,                    0},
+            {"FlsSetValue",                           &gpa_tramp<sh_FlsSetValue>,                    0},
+            {"InitializeConditionVariable",           &gpa_tramp<sh_InitializeConditionVariable>,    0},
+            {"WakeConditionVariable",                 &gpa_tramp<sh_WakeConditionVariable>,          0},
+            {"WakeAllConditionVariable",              &gpa_tramp<sh_WakeAllConditionVariable>,       0},
+            {"SleepConditionVariableCS",              &gpa_tramp<sh_SleepConditionVariableCS>,       0},
+            {"SleepConditionVariableSRW",             &gpa_tramp<sh_SleepConditionVariableSRW>,      0},
+            {"InitializeSRWLock",                     &gpa_tramp<sh_InitializeSRWLock>,              0},
+            {"AcquireSRWLockExclusive",               &gpa_tramp<sh_AcquireSRWLockExclusive>,        0},
+            {"TryAcquireSRWLockExclusive",            &gpa_tramp<sh_TryAcquireSRWLockExclusive>,     0},
+            {"ReleaseSRWLockExclusive",               &gpa_tramp<sh_ReleaseSRWLockExclusive>,        0},
+            {"GetTickCount64",                        &gpa_tramp<sh_GetTickCount64>,                 0},
+            {"GetCurrentProcessorNumber",             &gpa_tramp<sh_GetCurrentProcessorNumber>,      0},
+            {"GetLocaleInfoEx",                       &gpa_tramp<sh_GetLocaleInfoEx>,                0},
+            {"GetUserDefaultLocaleName",              &gpa_tramp<sh_GetUserDefaultLocaleName>,       0},
+            {"IsValidLocaleName",                     &gpa_tramp<sh_IsValidLocaleName>,              0},
+            {"LCIDToLocaleName",                      &gpa_tramp<sh_LCIDToLocaleName>,               0},
+            {"LocaleNameToLCID",                      &gpa_tramp<sh_LocaleNameToLCID>,               0},
+            {"CompareStringEx",                       &gpa_tramp<sh_CompareStringEx>,                0},
+            {"AreFileApisANSI",                       &gpa_tramp<sh_AreFileApisANSI>,                0},
+            {"GetSystemTimePreciseAsFileTime",        &gpa_tramp<sh_GetSystemTimePreciseAsFileTime>, 0},
+            {"GetLogicalProcessorInformation",        &gpa_tramp<sh_GetLogicalProcessorInformation>, 0},
+            {"GetCurrentPackageId",                   &gpa_tramp<sh_GetCurrentPackageId>,            0},
+            {"CreateEventExW",                        &gpa_tramp<sh_CreateEventExW>,                 0},
+            {"CreateSemaphoreW",                      &gpa_tramp<sh_CreateSemaphoreW>,               0},
+            {"CreateSemaphoreExW",                    &gpa_tramp<sh_CreateSemaphoreExW>,             0},
+            {"CreateDXGIFactory",                     &gpa_tramp<sh_CreateDXGIFactory1>,             0},
+            {"GetNativeSystemInfo",                   &gpa_tramp<sh_GetSystemInfo>,                  0},
+            {"RegOpenKeyExW",                         &gpa_tramp<sh_RegOpenKeyExW>,                  0},
+        };
+        if (name) {
+            for (auto& e : kEntries) {
+                if (std::strcmp(name, e.name) == 0) {
+                    std::lock_guard<std::mutex> lk(g_gpa_mtx);
+                    if (!e.tramp) e.tramp = ac_host_tramp_alloc(e.fn);
+                    return e.tramp;
+                }
+            }
+        }
     }
     set_last_error(127);
     return 0;
