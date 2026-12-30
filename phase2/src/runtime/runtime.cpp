@@ -21662,6 +21662,106 @@ static void override_00857E6D(CPUContext& c) {
     epilogue_00857AC0(c, entry_rsp);
 }
 
+// postlift295: remaining switch cases of sub_00857AC0 (table 0x008582AC):
+// 0x00857CB2 (nop/epilogue), 0x00857E94 (0x18/0x1D), 0x00857FBE (0x17).
+static void override_00857CB2(CPUContext& c) {
+    epilogue_00857AC0(c, c.rsp);
+}
+
+static void override_00857E94(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t rbx = c.rbx, rsi = c.rsi, rdi = c.rdi;
+    const uint64_t rdx = c.rdx;
+    const uint8_t r9b = (uint8_t)(c.r9 & 0xFFu);
+    const uint8_t r11b = (c.r8 != 0x18ull) ? 1u : 0u;
+    const uint32_t tag_hi = (uint32_t)((rdx >> 55) & 0x3Fu);
+    const bool is_ptr_tag =
+        (tag_hi <= 0x1Eu) &&
+        (((0x507C0000ull >> tag_hi) & 1ull) != 0ull) &&
+        ((rdx & 0x0040000000000000ull) == 0ull) &&
+        (((rdx >> 47) & 1ull) != 0ull);
+    s64(entry_rsp + 0x40ull, rbx);
+    s8(entry_rsp + 0x48ull, r11b);
+    s64(entry_rsp + 0x78ull, entry_rsp + 0x40ull);
+    s64(entry_rsp + 0x80ull, rdx);
+    uint8_t r8b_70 = (uint8_t)(l8(entry_rsp + 0x70ull) | 2u);
+    r8b_70 = (uint8_t)((r8b_70 & 0xFEu) | (is_ptr_tag ? 1u : 0u));
+    s8(entry_rsp + 0x70ull, r8b_70);
+    s64(entry_rsp + 0x30ull, rsi);
+    s8(entry_rsp + 0x38ull, r11b);
+    s64(entry_rsp + 0x88ull, 0ull);
+    s64(entry_rsp + 0x58ull, entry_rsp + 0x30ull);
+    s64(entry_rsp + 0x60ull, rdx);
+    uint8_t r8b_50 = (uint8_t)(l8(entry_rsp + 0x50ull) | 2u);
+    r8b_50 = (uint8_t)((r8b_50 & 0xFEu) | (is_ptr_tag ? 1u : 0u));
+    s8(entry_rsp + 0x50ull, r8b_50);
+    s64(entry_rsp + 0x68ull, 0ull);
+    if (r9b != 0u && ((rdx & 0x0040000000000000ull) == 0ull) && (tag_hi == 0x14u || tag_hi == 0x15u)) {
+        c.rsp = entry_rsp;
+        c.rcx = rdi;
+        c.rdx = rbx;
+        push64(c, 0x00857F8Dull); ac_dispatch(c, 0x00863690ull);
+    }
+    const uint8_t arg6 = l8(entry_rsp + 0xD8ull);
+    const uint64_t arg5 = l64(entry_rsp + 0xD0ull);
+    const uint8_t arg4 = l8(entry_rsp + 0xC8ull);
+    s8(entry_rsp + 0x20ull, arg6);
+    c.rsp = entry_rsp;
+    c.rcx = entry_rsp + 0x70ull;
+    c.rdx = entry_rsp + 0x50ull;
+    c.r8  = (uint64_t)arg4;
+    c.r9  = arg5;
+    push64(c, 0x00857FB9ull); ac_dispatch(c, 0x00886E10ull);
+    epilogue_00857AC0(c, entry_rsp);
+}
+
+static void override_00857FBE(CPUContext& c) {
+    const uint64_t entry_rsp = c.rsp;
+    const uint64_t rbx = c.rbx, rsi = c.rsi, rdi = c.rdi;
+    const uint64_t rdx = c.rdx;
+    const uint8_t r9b = (uint8_t)(c.r9 & 0xFFu);
+    if (r9b != 0u && ((rdx & 0x0040000000000000ull) == 0ull)) {
+        const uint32_t tag_hi = (uint32_t)((rdx >> 55) & 0x3Fu);
+        if (tag_hi == 0x14u || tag_hi == 0x15u) {
+            c.rsp = entry_rsp;
+            c.rcx = rdi;
+            c.rdx = rbx;
+            push64(c, 0x00857FEEull); ac_dispatch(c, 0x00863690ull);
+        }
+    }
+    c.rsp = entry_rsp; c.rcx = rdi; c.rdx = rbx;
+    push64(c, 0x00857FF9ull); ac_dispatch(c, 0x008650A0ull);
+    uint32_t cnt = (uint32_t)c.rax;
+    c.rsp = entry_rsp; c.rcx = rdi; c.rdx = rsi;
+    push64(c, 0x00858006ull); ac_dispatch(c, 0x008650A0ull);
+    if ((uint32_t)c.rax <= cnt) cnt = (uint32_t)c.rax;
+    s32(entry_rsp + 0x30ull, cnt);
+    for (uint32_t i = 0u; i < cnt; ++i) {
+        uint64_t rdi_cur = (i == 0u) ? rdi : l64(entry_rsp + 0xB0ull);
+        const uint64_t hdr = l64(rdi_cur);
+        const uint64_t desc_i = (hdr & 0xE0408000FFFFFFFFull) | ((hdr >> 7) & 0x003F000000000000ull);
+        s64(entry_rsp + 0x40ull, desc_i);
+        c.rsp = entry_rsp; c.rcx = rdi_cur; c.rdx = i; c.r8 = rbx;
+        push64(c, 0x00858055ull); ac_dispatch(c, 0x00864FA0ull);
+        const uint64_t dst_elem = c.rax;
+        rdi_cur = l64(entry_rsp + 0xB0ull);
+        c.rsp = entry_rsp; c.rcx = rdi_cur; c.rdx = i; c.r8 = rsi;
+        push64(c, 0x0085806Aull); ac_dispatch(c, 0x00864FA0ull);
+        const uint64_t src_elem = c.rax;
+        const uint8_t arg4 = l8(entry_rsp + 0xC8ull);
+        const uint64_t arg5 = l64(entry_rsp + 0xD0ull);
+        s8(entry_rsp + 0x28ull, 0u);
+        s64(entry_rsp + 0x20ull, arg5);
+        c.rsp = entry_rsp;
+        c.rcx = entry_rsp + 0x40ull;
+        c.rdx = src_elem;
+        c.r8  = dst_elem;
+        c.r9  = (uint64_t)arg4;
+        push64(c, 0x00858095ull); ac_dispatch(c, 0x00857AC0ull);
+    }
+    epilogue_00857AC0(c, entry_rsp);
+}
+
 // postlift152: mid-chunk switch cases of sub_00857AC0 (table 0x008582AC):
 // 0x00857B35 (0x12/0x1E), 0x00857B5D (0x1C), 0x00857BCF (0x13), 0x00857C12 (0x16).
 static void epilogue_00857AC0(CPUContext& c, uint64_t entry_rsp) {
@@ -22984,7 +23084,63 @@ static void override_01574070(CPUContext& c) {
     c.rsp = orig_rsp + 8ull;
 }
 
+// postlift294: faithful override for PE 0x02387400 (switch table quarantined
+// as invalid_bytes; hit immediately when starting a New Game).
+static void override_02387400(CPUContext& c) {
+    const uint64_t orig_rsp = c.rsp;
+    const uint64_t saved_rbx = c.rbx;
+    const uint64_t saved_rdi = c.rdi;
+    const uint64_t rbx = c.rcx;
+    const uint32_t edi = (uint32_t)c.r8;
+    const uint64_t frame = orig_rsp - 0x38ull;
+    c.rsp = frame;
+    c.rcx = c.rdx;
+    push64(c, 0x02387418ull);
+    ac_dispatch(c, 0x013664F0ull);
+    const uint32_t sw = l32(rbx + 0x124ull);
+    if (sw <= 0x30u) {
+        static constexpr int8_t kMap[49] = {
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,-1, 0,-1,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4,-1, 4, 4, 0, 6,
+            3, 3, 3, 3, 3,-1,-1,-1,-1,-1,-1,-1, 5,-1,-1,-1,
+            0
+        };
+        const int8_t mapped = kMap[sw];
+        if (mapped >= 0) {
+            s64(frame + 0x20ull, 0ull);
+            c.rsp = frame;
+            c.rcx = c.rax + 0xE8ull;
+            c.rdx = (uint64_t)edi;
+            c.r8  = (uint64_t)(uint32_t)mapped;
+            c.r9  = 0ull;
+            push64(c, 0x0238747Eull);
+            ac_dispatch(c, 0x00EA0270ull);
+        }
+    }
+    c.rbx = saved_rbx;
+    c.rdi = saved_rdi;
+    c.rsp = orig_rsp + 8ull;
+}
+
+// postlift296: faithful override for NO_PDATA leaf PE 0x00ADB200 (contains_0xFFFF
+// over uint16_t[ecx] at rdx; failed leaf_dispatch on movdqu [rdx+rax*2]).
+static void override_00ADB200(CPUContext& c) {
+    const uint32_t count = (uint32_t)c.rcx;
+    const uint64_t ptr = c.rdx;
+    bool found = false;
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (l16(ptr + (uint64_t)i * 2ull) == 0xFFFFu) {
+            found = true;
+            break;
+        }
+    }
+    c.rax = found ? 1ull : 0ull;
+    c.rsp += 8ull;
+}
+
 static const AcRvaOverride kRvaOverrides[] = {
+    {0x00ADB200u, &override_00ADB200},
+    {0x02387400u, &override_02387400},
     {0x013638B0u, &override_013638B0},
     {0x0154FB10u, &override_0154FB10},
     {0x01574070u, &override_01574070},
@@ -23826,9 +23982,12 @@ static const AcRvaOverride kRvaOverrides[] = {
     {0x00857BCFu, &override_00857BCF},
     {0x00857C12u, &override_00857C12},
     {0x00857C85u, &override_00857C85},
+    {0x00857CB2u, &override_00857CB2},
     {0x00857CEEu, &override_00857CEE},
     {0x00857E46u, &override_00857E46},
     {0x00857E6Du, &override_00857E6D},
+    {0x00857E94u, &override_00857E94},
+    {0x00857FBEu, &override_00857FBE},
     {0x008580C2u, &override_008580C2},
     {0x00A465D0u, &override_00A465D0},
     {0x00A49F00u, &override_00A49F00},
