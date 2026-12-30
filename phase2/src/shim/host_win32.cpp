@@ -380,6 +380,11 @@ extern "C" uint64_t sh_GetFileAttributesExW(CPUContext&, uint64_t* a) {
     std::string path = resolve_asset_path(raw);
     struct stat st;
     if (stat(path.c_str(), &st) != 0) {
+        if (is_asset_log_path(raw) || is_asset_log_path(path)) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "GetFileAttributesExW miss raw='%s' resolved='%s' errno=%d",
+                                raw.c_str(), path.c_str(), errno);
+        }
         set_last_error((uint32_t)win_error_from_errno(errno));
         return 0;
     }
