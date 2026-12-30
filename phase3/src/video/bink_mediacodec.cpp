@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <queue>
 #include <string>
+#include <unordered_set>
 #include <vector>
 #include <cctype>
 #include <cstring>
@@ -167,6 +168,13 @@ struct BinkHandle {
 // Global Bink handles (unique_ptr keeps &bink->guest pointer stable across push_back)
 static std::mutex g_bink_mutex;
 static std::vector<std::unique_ptr<BinkHandle>> g_binks;
+static std::unordered_set<std::string> g_bink_warned_missing; // log-once per missing/bad clip (capped at 256)
+
+static bool should_log_missing_locked(const std::string& key) {
+    if (g_bink_warned_missing.count(key)) return false;
+    if (g_bink_warned_missing.size() < 256) g_bink_warned_missing.insert(key);
+    return true;
+}
 
 static BinkHandle* lookup_bink_locked(uint64_t handle) {
     if (!handle) return nullptr;
@@ -227,35 +235,52 @@ static void bink_decoder_loop(BinkHandle* bink) {
         owns_format = true;
     }
 
+    auto fail_decoder = [&](const char* reason, int code, const char* detail) {
+        if (bink->codec) {
+            AMediaCodec_delete(bink->codec);
+            bink->codec = nullptr;
+        }
+        {
+            std::lock_guard<std::mutex> lk(bink->frame_mutex);
+            bink->error = true;
+            bink->eof = true;
+            bink->playing = false;
+            bink->frame_cv.notify_all();
+        }
+#if defined(__ANDROID__)
+        bool do_log = false;
+        {
+            std::lock_guard<std::mutex> glk(g_bink_mutex);
+            do_log = should_log_missing_locked(std::string("dec:") + bink->clip_name);
+        }
+        if (do_log) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "BinkDecode: %s st=%d detail=%s clip=%s [STUB:quick-eof]",
+                                reason, code, detail ? detail : "", bink->clip_name.c_str());
+        }
+#else
+        (void)reason; (void)code; (void)detail;
+#endif
+        bink->thread_running = false;
+    };
+
     bink->codec = AMediaCodec_createDecoderByType(mime);
     if (!bink->codec) {
-#if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkDecode: no decoder for mime=%s", mime);
-#endif
-        bink->error = true;
         if (owns_format) AMediaFormat_delete(format);
-        bink->thread_running = false;
+        fail_decoder("no decoder", -1, mime);
         return;
     }
 
     media_status_t status = AMediaCodec_configure(bink->codec, format, bink->surface, nullptr, 0);
     if (owns_format) AMediaFormat_delete(format);
     if (status != AMEDIA_OK) {
-#if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkDecode: configure failed status=%d mime=%s", (int)status, mime);
-#endif
-        bink->error = true;
-        bink->thread_running = false;
+        fail_decoder("configure failed", (int)status, mime);
         return;
     }
 
     status = AMediaCodec_start(bink->codec);
     if (status != AMEDIA_OK) {
-#if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_WARN, "ACOrigins", "BinkDecode: start failed status=%d", (int)status);
-#endif
-        bink->error = true;
-        bink->thread_running = false;
+        fail_decoder("start failed", (int)status, mime);
         return;
     }
 #if defined(__ANDROID__)
@@ -598,12 +623,20 @@ static std::string to_lower_copy(const std::string& s) {
 }
 
 static std::string normalize_bink_rel_path(const char* filename) {
-    std::string s = filename ? filename : "";
-    for (char& ch : s) if (ch == '\\') ch = '/';
+    std::string raw = filename ? filename : "";
+    while (!raw.empty() && std::isspace((unsigned char)raw.front())) raw.erase(0, 1);
+    while (!raw.empty() && std::isspace((unsigned char)raw.back())) raw.pop_back();
+    std::string s;
+    s.reserve(raw.size() + 8);
+    for (char ch : raw) {
+        if (ch == '\\') ch = '/';
+        if (ch == '/' && !s.empty() && s.back() == '/') continue;
+        s.push_back(ch);
+    }
     while (s.rfind("./", 0) == 0) s.erase(0, 2);
 
     std::string lo = to_lower_copy(s);
-    // Strip drive prefix (e.g. "C:/videos/en/Epilepsy.bk2") or absolute path through "/videos/".
+    // Strip drive prefix (e.g. "C:/videos/<locale>/<clip>.bk2") or absolute path through "/videos/" or "/dlc_".
     if (s.size() >= 3 && std::isalpha((unsigned char)s[0]) && s[1] == ':' && s[2] == '/') {
         s.erase(0, 3);
         while (!s.empty() && s[0] == '/') s.erase(0, 1);
@@ -613,11 +646,20 @@ static std::string normalize_bink_rel_path(const char* filename) {
         if (pos != std::string::npos) {
             s.erase(0, pos + 8);
             lo = to_lower_copy(s);
+        } else {
+            size_t dpos = lo.rfind("/dlc_");
+            if (dpos != std::string::npos) {
+                s.erase(0, dpos + 1);
+                lo = to_lower_copy(s);
+            }
         }
     }
-    while (lo.rfind("videos/", 0) == 0) {
-        s.erase(0, 7);
-        lo = to_lower_copy(s);
+    const bool is_dlc_rel = (lo.rfind("dlc_", 0) == 0);
+    if (!is_dlc_rel) {
+        while (lo.rfind("videos/", 0) == 0) {
+            s.erase(0, 7);
+            lo = to_lower_copy(s);
+        }
     }
     while (!s.empty() && s[0] == '/') s.erase(0, 1);
 
@@ -627,47 +669,50 @@ static std::string normalize_bink_rel_path(const char* filename) {
             s = s.substr(0, s.size() - 4) + ".mp4";
         }
     }
-    return "videos/" + s;
+    return is_dlc_rel ? s : ("videos/" + s);
 }
 
 static std::string find_case_insensitive_file(const std::string& path) {
-    if (path.empty()) return {};
-    size_t slash = path.find_last_of('/');
-    if (slash == std::string::npos) return path;
-    std::string dir_path = path.substr(0, slash);
-    std::string base = path.substr(slash + 1);
-    if (dir_path.empty() || base.empty()) return path;
-    DIR* dir = opendir(dir_path.c_str());
-    if (!dir) {
-        // One level up (e.g. "en/" vs "EN/")
-        size_t pslash = dir_path.find_last_of('/');
-        if (pslash == std::string::npos) return path;
-        std::string pdir_path = dir_path.substr(0, pslash);
-        std::string sub = dir_path.substr(pslash + 1);
-        DIR* pdir = opendir(pdir_path.c_str());
-        if (!pdir) return path;
-        std::string resolved_sub;
-        while (struct dirent* ent = readdir(pdir)) {
-            if (strcasecmp(ent->d_name, sub.c_str()) == 0) {
-                resolved_sub = pdir_path + "/" + ent->d_name;
+    if (path.empty() || path[0] != '/') return {};
+    // Split relative to the asset root ("/files/") when present so multi-level mixed-case subdirs resolve cleanly.
+    std::string cur;
+    std::string tail;
+    size_t marker = path.find("/files/");
+    if (marker != std::string::npos) {
+        cur = path.substr(0, marker + 6);
+        tail = path.substr(marker + 7);
+    } else {
+        size_t slash = path.find_last_of('/');
+        if (slash == std::string::npos) return {};
+        cur = path.substr(0, slash);
+        tail = path.substr(slash + 1);
+    }
+    std::vector<std::string> parts;
+    size_t pos = 0;
+    while (pos < tail.size() && parts.size() < 8) {
+        size_t next = tail.find('/', pos);
+        std::string seg = (next == std::string::npos) ? tail.substr(pos) : tail.substr(pos, next - pos);
+        if (!seg.empty()) parts.push_back(std::move(seg));
+        if (next == std::string::npos) break;
+        pos = next + 1;
+    }
+    if (parts.empty()) return {};
+    for (const std::string& seg : parts) {
+        DIR* dir = opendir(cur.c_str());
+        if (!dir) return {};
+        std::string matched;
+        while (struct dirent* ent = readdir(dir)) {
+            if (strcasecmp(ent->d_name, seg.c_str()) == 0) {
+                matched = ent->d_name;
                 break;
             }
         }
-        closedir(pdir);
-        if (resolved_sub.empty()) return path;
-        dir_path = resolved_sub;
-        dir = opendir(dir_path.c_str());
-        if (!dir) return path;
+        closedir(dir);
+        if (matched.empty()) return {};
+        cur += "/";
+        cur += matched;
     }
-    std::string found = path;
-    while (struct dirent* ent = readdir(dir)) {
-        if (strcasecmp(ent->d_name, base.c_str()) == 0) {
-            found = dir_path + "/" + ent->d_name;
-            break;
-        }
-    }
-    closedir(dir);
-    return found;
+    return cur;
 }
 
 // BinkOpen: Open a Bink file (we map to .mp4 in asset_root/videos/ with mods/ override)
@@ -703,7 +748,7 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
     int open_err = errno;
     if (fd < 0) {
         std::string ci_path = find_case_insensitive_file(path);
-        if (ci_path != path) {
+        if (!ci_path.empty() && ci_path != path) {
             fd = open_fd(ci_path, file_sz);
             open_err = errno;
             if (fd >= 0) path = std::move(ci_path);
@@ -718,7 +763,7 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
     }
     if (status != AMEDIA_OK) {
         if (bink->media_fd >= 0) { close(bink->media_fd); bink->media_fd = -1; }
-        // File not found - quick-EOF blank handle so boot/cutscenes never stall
+        // File not found - quick-EOF blank handle so boot/cutscenes never stall (no eager 8 MB alloc).
         AMediaExtractor_delete(bink->extractor);
         bink->extractor = nullptr;
         bink->width = 1920;
@@ -728,11 +773,12 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
         bink->frame_count = 0;
         bink->playing = false;
         bink->eof = true;
-        generate_blank_frame(bink.get());
 #if defined(__ANDROID__)
-        __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                            "BinkOpen: missing/unreadable mp4, quick-EOF blank handle: %s (from '%s' fd=%d sz=%lld err=%d st=%d) [STUB:quick-eof]",
-                            path.c_str(), filename, fd, (long long)file_sz, open_err, (int)status);
+        if (should_log_missing_locked(rel_path)) {
+            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                "BinkOpen: missing/unreadable mp4, quick-EOF handle: %s (raw='%s' fd=%d sz=%lld err=%d st=%d) [STUB:quick-eof]",
+                                path.c_str(), filename, fd, (long long)file_sz, open_err, (int)status);
+        }
 #endif
     } else {
         // Get video track (and count audio tracks for honest status logging)
@@ -776,19 +822,21 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
 
         if (!found_video) {
 #if defined(__ANDROID__)
-            __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
-                                "BinkOpen: no video track in %s (audio_tracks=%u), quick-EOF blank handle [STUB:quick-eof]",
-                                path.c_str(), audio_tracks);
+            if (should_log_missing_locked(std::string("novid:") + rel_path)) {
+                __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
+                                    "BinkOpen: no video track in %s (raw='%s' audio_tracks=%u), quick-EOF handle [STUB:quick-eof]",
+                                    path.c_str(), filename, audio_tracks);
+            }
 #endif
             AMediaExtractor_delete(bink->extractor);
             bink->extractor = nullptr;
+            if (bink->media_fd >= 0) { close(bink->media_fd); bink->media_fd = -1; }
             bink->width = 1920;
             bink->height = 1080;
             bink->fps_num = 30;
             bink->fps_den = 1;
             bink->playing = false;
             bink->eof = true;
-            generate_blank_frame(bink.get());
         } else {
             // postlift198: Open a fresh O_RDONLY fd (not dup) so video/audio extractors never share seek offsets.
             if (audio_tracks > 0 && !path.empty()) {
@@ -835,11 +883,10 @@ AC_EXPORT uint64_t BinkOpen(const char* filename, uint32_t flags) {
             bink->playing = true;
             bink->eof = false;
             bink->current_frame = 0;
-            generate_blank_frame(bink.get()); // fallback buffer if BinkCopyToBuffer precedes decode
 #if defined(__ANDROID__)
             __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
-                                "BinkOpen: opened %s (%ux%u @ %u/%u fps, flags=0x%x, mime=%s, est_frames=%u, audio_tracks=%u %s) [REAL:video-open]",
-                                path.c_str(), bink->width, bink->height, bink->fps_num, bink->fps_den,
+                                "BinkOpen: opened %s (raw='%s' %ux%u @ %u/%u fps, flags=0x%x, mime=%s, est_frames=%u, audio_tracks=%u %s) [REAL:video-open]",
+                                path.c_str(), filename, bink->width, bink->height, bink->fps_num, bink->fps_den,
                                 flags, bink->video_mime.c_str(), bink->frame_count, audio_tracks,
                                 bink->has_audio ? "[REAL:aac->aaudio]" : "[STUB:no-audio]");
 #endif
@@ -1042,13 +1089,16 @@ AC_EXPORT int BinkCopyToBuffer(uint64_t handle, void* buffer, uint32_t pitch, ui
     BinkHandle* bink = lookup_bink_locked(handle);
     if (!bink) return 0;
 
-    // Copy current frame to buffer (assume B8G8R8A8 32-bit); guard empty buffers.
+    // Copy current frame to buffer (assume B8G8R8A8 32-bit); lazily allocate blank buffer on demand.
+    const size_t need_bytes = (size_t)bink->width * bink->height * 4u;
     const bool use_decoded = !bink->current_frame_data.empty() &&
-                             bink->current_frame_data.size() >= (size_t)bink->width * bink->height * 4u;
-    const uint8_t* src = use_decoded ? bink->current_frame_data.data() : bink->blank_frame.data();
-    if (!src || (!use_decoded && bink->blank_frame.size() < (size_t)bink->width * bink->height * 4u)) {
-        return 0;
+                             bink->current_frame_data.size() >= need_bytes;
+    if (!use_decoded && bink->blank_frame.size() < need_bytes) {
+        if (need_bytes == 0) return 0;
+        bink->blank_frame.assign(need_bytes, 0);
     }
+    const uint8_t* src = use_decoded ? bink->current_frame_data.data() : bink->blank_frame.data();
+    if (!src) return 0;
     uint8_t* dst = static_cast<uint8_t*>(buffer);
     uint32_t copy_height = std::min(height, bink->height);
     uint32_t copy_width = std::min(pitch / 4, bink->width);

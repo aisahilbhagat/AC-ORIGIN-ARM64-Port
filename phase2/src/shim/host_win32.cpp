@@ -356,11 +356,54 @@ extern "C" uint64_t sh_CopyFileW(CPUContext&, uint64_t* a) {
     char buf[65536]; size_t n; while ((n = std::fread(buf, 1, sizeof buf, fi)) > 0) std::fwrite(buf, 1, n, fo);
     std::fclose(fi); std::fclose(fo); return 1;
 }
+static bool eq_ascii_ci(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i])) return false;
+    }
+    return true;
+}
+
+static bool try_stat_video_mp4_sidecar(const std::string& resolved, struct stat& st) {
+    if (resolved.size() < 4) return false;
+    std::string ext = resolved.substr(resolved.size() - 4);
+    for (char& ch : ext) ch = (char)std::tolower((unsigned char)ch);
+    if (ext != ".bk2" && ext != ".bik") return false;
+    std::string mp4 = resolved.substr(0, resolved.size() - 4) + ".mp4";
+    if (stat(mp4.c_str(), &st) == 0) return true;
+    size_t marker = mp4.find("/files/");
+    if (marker == std::string::npos) return false;
+    std::string cur = mp4.substr(0, marker + 6);
+    std::string tail = mp4.substr(marker + 7);
+    size_t pos = 0;
+    int depth = 0;
+    while (pos < tail.size() && depth < 8) {
+        size_t next = tail.find('/', pos);
+        std::string seg = (next == std::string::npos) ? tail.substr(pos) : tail.substr(pos, next - pos);
+        if (!seg.empty()) {
+            DIR* d = opendir(cur.c_str());
+            if (!d) return false;
+            std::string hit;
+            while (struct dirent* ent = readdir(d)) {
+                if (eq_ascii_ci(ent->d_name, seg)) { hit = ent->d_name; break; }
+            }
+            closedir(d);
+            if (hit.empty()) return false;
+            cur += "/";
+            cur += hit;
+            ++depth;
+        }
+        if (next == std::string::npos) break;
+        pos = next + 1;
+    }
+    return depth > 0 && stat(cur.c_str(), &st) == 0;
+}
+
 static uint64_t get_file_attrs(uint64_t p, bool wide) {
     std::string raw = path_of(p, wide);
     std::string path = resolve_asset_path(raw);
     struct stat st;
-    if (stat(path.c_str(), &st) != 0) {
+    if (stat(path.c_str(), &st) != 0 && !try_stat_video_mp4_sidecar(path, st)) {
         if (is_asset_log_path(raw) || is_asset_log_path(path)) {
             __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
                                 "GetFileAttributes miss raw='%s' resolved='%s' errno=%d",
@@ -379,7 +422,7 @@ extern "C" uint64_t sh_GetFileAttributesExW(CPUContext&, uint64_t* a) {
     std::string raw = path_of(a[0], true);
     std::string path = resolve_asset_path(raw);
     struct stat st;
-    if (stat(path.c_str(), &st) != 0) {
+    if (stat(path.c_str(), &st) != 0 && !try_stat_video_mp4_sidecar(path, st)) {
         if (is_asset_log_path(raw) || is_asset_log_path(path)) {
             __android_log_print(ANDROID_LOG_WARN, "ACOrigins",
                                 "GetFileAttributesExW miss raw='%s' resolved='%s' errno=%d",
