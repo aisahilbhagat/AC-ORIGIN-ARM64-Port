@@ -1534,13 +1534,235 @@ extern "C" uint64_t sh_UPLAY_OVERLAY_Show(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_OVERLAY_SetShopUrl(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_OVERLAY_ShowShopUrl(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_OVERLAY_ShowNotification(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_SAVE_GetSavegames(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_SAVE_Open(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_SAVE_Close(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_SAVE_Read(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_SAVE_Write(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_SAVE_SetName(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_UPLAY_SAVE_Remove(CPUContext&, uint64_t*) { return 0; }
+// postlift275: [REAL:local-save] Local-file UPLAY_SAVE_* persistence under <asset_root>/saves/
+// Verified Uplay R1 ABI against ACOrigins.exe (0x87BCAD..0x87CE19):
+//   - UPLAY_SAVE_GameList { uint32_t count, pad; UPLAY_SAVE_Game** list; }
+//   - UPLAY_SAVE_Game     { uint32_t id, pad; const char* nameUtf8; uint32_t size, pad; }
+//   - UPLAY_SAVE_Buffer   { void* ptr; uint32_t size, pad; }  (passed by ptr in Read/Write!)
+//   - UPLAY_GetOverlappedOperationResult(ov, outResult) -> *outResult = 0 (Ok), returns 1.
+struct UplaySaveGameGuest {
+    uint32_t id;
+    uint32_t pad0;
+    uint64_t name_ptr;
+    uint32_t size;
+    uint32_t pad1;
+};
+struct UplaySaveListGuest {
+    uint32_t count;
+    uint32_t pad0;
+    uint64_t list_ptr;
+};
+struct UplaySaveHandle {
+    uint32_t slot_id = 0;
+    int fd = -1;
+    bool writable = false;
+};
+static std::mutex g_uplay_save_mtx;
+static std::unordered_map<uint32_t, UplaySaveHandle> g_uplay_save_handles;
+static uint32_t g_uplay_next_handle = 1u;
+static std::vector<std::unique_ptr<UplaySaveGameGuest>> g_uplay_save_games;
+static std::vector<std::string> g_uplay_save_names;
+static std::vector<uint64_t> g_uplay_save_ptrs;
+static UplaySaveListGuest g_uplay_save_list{};
+
+static std::string uplay_save_dir() {
+    const char* root = asset_root();
+    std::string dir = (root && root[0]) ? std::string(root) : std::string("/data/local/tmp/");
+    if (!dir.empty() && dir.back() != '/') dir.push_back('/');
+    dir += "saves";
+    ::mkdir(dir.c_str(), 0755);
+    return dir;
+}
+static std::string uplay_save_path(uint32_t slot_id, const char* ext) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "/slot_%u.%s", slot_id, ext);
+    return uplay_save_dir() + buf;
+}
+static uint32_t uplay_pick_free_slot_locked() {
+    for (uint32_t id = 1u; id <= 64u; ++id) {
+        struct stat st{};
+        if (::stat(uplay_save_path(id, "save").c_str(), &st) != 0) return id;
+    }
+    return 1u;
+}
+static void uplay_save_log(const char* fmt, ...) {
+    static std::atomic<uint32_t> s_cnt{0};
+    if (s_cnt.fetch_add(1u) >= 64u) return;
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    __android_log_print(ANDROID_LOG_INFO, "ACOrigins", "%s", msg);
+}
+static inline void uplay_mark_ov_done(uint64_t ov) {
+    // Keep overlapped pointer touched cleanly; HasOverlappedOperationCompleted returns 1.
+    (void)ov;
+}
+
+extern "C" uint64_t sh_UPLAY_SAVE_GetSavegames(CPUContext&, uint64_t* a) {
+    if (!a[0]) return 0;
+    std::lock_guard<std::mutex> lk(g_uplay_save_mtx);
+    const std::string dir_path = uplay_save_dir();
+    g_uplay_save_games.clear();
+    g_uplay_save_names.clear();
+    g_uplay_save_ptrs.clear();
+    std::vector<uint32_t> ids;
+    if (DIR* dp = ::opendir(dir_path.c_str())) {
+        while (struct dirent* de = ::readdir(dp)) {
+            uint32_t id = 0;
+            char tail[16]{};
+            if (std::sscanf(de->d_name, "slot_%u.%15s", &id, tail) == 2 && std::strcmp(tail, "save") == 0) {
+                ids.push_back(id);
+            }
+        }
+        ::closedir(dp);
+    }
+    std::sort(ids.begin(), ids.end());
+    g_uplay_save_names.reserve(ids.size());
+    g_uplay_save_games.reserve(ids.size());
+    g_uplay_save_ptrs.reserve(ids.size());
+    for (uint32_t id : ids) {
+        struct stat st{};
+        const std::string sp = uplay_save_path(id, "save");
+        if (::stat(sp.c_str(), &st) != 0) continue;
+        std::string name;
+        const std::string np = uplay_save_path(id, "name");
+        if (FILE* nf = std::fopen(np.c_str(), "rb")) {
+            char nbuf[256]{};
+            const size_t nr = std::fread(nbuf, 1, sizeof(nbuf) - 1, nf);
+            std::fclose(nf);
+            name.assign(nbuf, nr);
+        }
+        if (name.empty()) {
+            char defname[32];
+            std::snprintf(defname, sizeof(defname), "Save %u", id);
+            name = defname;
+        }
+        g_uplay_save_names.push_back(std::move(name));
+        auto g = std::make_unique<UplaySaveGameGuest>();
+        g->id = id;
+        g->pad0 = 0;
+        g->name_ptr = (uint64_t)(uintptr_t)g_uplay_save_names.back().c_str();
+        g->size = (uint32_t)std::min<uint64_t>((uint64_t)st.st_size, 0xFFFFFFFFull);
+        g->pad1 = 0;
+        g_uplay_save_ptrs.push_back((uint64_t)(uintptr_t)g.get());
+        g_uplay_save_games.push_back(std::move(g));
+    }
+    g_uplay_save_list.count = (uint32_t)g_uplay_save_ptrs.size();
+    g_uplay_save_list.pad0 = 0;
+    g_uplay_save_list.list_ptr = g_uplay_save_ptrs.empty() ? 0ull : (uint64_t)(uintptr_t)g_uplay_save_ptrs.data();
+    s64(a[0], (uint64_t)(uintptr_t)&g_uplay_save_list);
+    uplay_mark_ov_done(a[1]);
+    uplay_save_log("[REAL:local-save] UPLAY_SAVE_GetSavegames -> count=%u dir=%s", g_uplay_save_list.count, dir_path.c_str());
+    return 1;
+}
+extern "C" uint64_t sh_UPLAY_SAVE_Open(CPUContext&, uint64_t* a) {
+    uint32_t slot_id = U32(a, 0);
+    const uint32_t mode = U32(a, 1); // 0=Read, 1=Write
+    if (!a[2]) return 0;
+    std::lock_guard<std::mutex> lk(g_uplay_save_mtx);
+    if (mode != 0u && slot_id == 0xFFFFFFFFu) slot_id = uplay_pick_free_slot_locked();
+    const std::string sp = uplay_save_path(slot_id, "save");
+    const int flags = (mode == 0u) ? O_RDONLY : (O_CREAT | O_RDWR | O_TRUNC);
+    const int fd = ::open(sp.c_str(), flags, 0644);
+    if (fd < 0) {
+        uplay_save_log("[REAL:local-save] UPLAY_SAVE_Open slot=%u mode=%u FAILED errno=%d", slot_id, mode, errno);
+        return 0;
+    }
+    const uint32_t h = g_uplay_next_handle++;
+    if (g_uplay_next_handle == 0u) g_uplay_next_handle = 1u;
+    g_uplay_save_handles[h] = {slot_id, fd, mode != 0u};
+    s32(a[2], h);
+    uplay_mark_ov_done(a[3]);
+    uplay_save_log("[REAL:local-save] UPLAY_SAVE_Open slot=%u mode=%u -> h=%u", slot_id, mode, h);
+    return 1;
+}
+extern "C" uint64_t sh_UPLAY_SAVE_Close(CPUContext&, uint64_t* a) {
+    const uint32_t h = U32(a, 0);
+    std::lock_guard<std::mutex> lk(g_uplay_save_mtx);
+    auto it = g_uplay_save_handles.find(h);
+    if (it == g_uplay_save_handles.end()) return 0;
+    if (it->second.fd >= 0) ::close(it->second.fd);
+    uplay_save_log("[REAL:local-save] UPLAY_SAVE_Close h=%u slot=%u", h, it->second.slot_id);
+    g_uplay_save_handles.erase(it);
+    return 1;
+}
+extern "C" uint64_t sh_UPLAY_SAVE_Read(CPUContext&, uint64_t* a) {
+    const uint32_t h = U32(a, 0);
+    const uint32_t nreq = U32(a, 1);
+    const uint32_t off = U32(a, 2);
+    const uint64_t buf_desc = a[3]; // UPLAY_SAVE_Buffer* { void* ptr; uint32_t size; }
+    const uint64_t out_read = a[4];
+    const uint64_t ov = a[5];
+    if (!buf_desc || !out_read) return 0;
+    const uint64_t dst_ptr = l64(buf_desc + 0);
+    const uint32_t dst_cap = l32(buf_desc + 8);
+    if (!dst_ptr) return 0;
+    const uint32_t to_read = std::min(nreq, dst_cap);
+    std::lock_guard<std::mutex> lk(g_uplay_save_mtx);
+    auto it = g_uplay_save_handles.find(h);
+    if (it == g_uplay_save_handles.end() || it->second.fd < 0) return 0;
+    const ssize_t nr = ::pread(it->second.fd, guest_buf(dst_ptr), to_read, (off_t)off);
+    if (nr < 0) {
+        uplay_save_log("[REAL:local-save] UPLAY_SAVE_Read h=%u off=%u req=%u FAILED errno=%d", h, off, to_read, errno);
+        return 0;
+    }
+    s32(out_read, (uint32_t)nr);
+    uplay_mark_ov_done(ov);
+    uplay_save_log("[REAL:local-save] UPLAY_SAVE_Read h=%u off=%u req=%u -> %zd", h, off, to_read, nr);
+    return 1;
+}
+extern "C" uint64_t sh_UPLAY_SAVE_Write(CPUContext&, uint64_t* a) {
+    const uint32_t h = U32(a, 0);
+    const uint32_t nreq = U32(a, 1);
+    const uint64_t buf_desc = a[2]; // UPLAY_SAVE_Buffer* { const void* ptr; uint32_t size; }
+    const uint64_t ov = a[3];
+    if (!buf_desc) return 0;
+    const uint64_t src_ptr = l64(buf_desc + 0);
+    const uint32_t src_sz = l32(buf_desc + 8);
+    if (!src_ptr && nreq > 0u) return 0;
+    const uint32_t to_write = std::min(nreq, src_sz);
+    std::lock_guard<std::mutex> lk(g_uplay_save_mtx);
+    auto it = g_uplay_save_handles.find(h);
+    if (it == g_uplay_save_handles.end() || it->second.fd < 0) return 0;
+    uint32_t done = 0;
+    const uint8_t* p = (const uint8_t*)guest_buf(src_ptr);
+    while (done < to_write) {
+        const ssize_t nw = ::write(it->second.fd, p + done, to_write - done);
+        if (nw <= 0) {
+            uplay_save_log("[REAL:local-save] UPLAY_SAVE_Write h=%u req=%u FAILED errno=%d", h, to_write, errno);
+            return 0;
+        }
+        done += (uint32_t)nw;
+    }
+    uplay_mark_ov_done(ov);
+    uplay_save_log("[REAL:local-save] UPLAY_SAVE_Write h=%u slot=%u wrote=%u", h, it->second.slot_id, done);
+    return 1;
+}
+extern "C" uint64_t sh_UPLAY_SAVE_SetName(CPUContext&, uint64_t* a) {
+    const uint32_t h = U32(a, 0);
+    const std::string name = a[1] ? read_ansi(a[1]) : std::string();
+    std::lock_guard<std::mutex> lk(g_uplay_save_mtx);
+    auto it = g_uplay_save_handles.find(h);
+    if (it == g_uplay_save_handles.end()) return 0;
+    const std::string np = uplay_save_path(it->second.slot_id, "name");
+    if (FILE* nf = std::fopen(np.c_str(), "wb")) {
+        if (!name.empty()) std::fwrite(name.data(), 1, name.size(), nf);
+        std::fclose(nf);
+    }
+    uplay_save_log("[REAL:local-save] UPLAY_SAVE_SetName h=%u slot=%u name='%s'", h, it->second.slot_id, name.c_str());
+    return 1;
+}
+extern "C" uint64_t sh_UPLAY_SAVE_Remove(CPUContext&, uint64_t* a) {
+    const uint32_t slot_id = U32(a, 0);
+    std::lock_guard<std::mutex> lk(g_uplay_save_mtx);
+    ::unlink(uplay_save_path(slot_id, "save").c_str());
+    ::unlink(uplay_save_path(slot_id, "name").c_str());
+    uplay_mark_ov_done(a[1]);
+    uplay_save_log("[REAL:local-save] UPLAY_SAVE_Remove slot=%u", slot_id);
+    return 1;
+}
 extern "C" uint64_t sh_UPLAY_ACH_GetAchievements(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_ACH_ReleaseAchievementList(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_ACH_EarnAchievement(CPUContext&, uint64_t*) { return 0; }
@@ -1550,7 +1772,10 @@ extern "C" uint64_t sh_UPLAY_INSTALLER_Init(CPUContext&, uint64_t*) { return 0; 
 extern "C" uint64_t sh_UPLAY_INSTALLER_UpdateInstallOrder(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_INSTALLER_AreChunksInstalled(CPUContext&, uint64_t*) { return 1; }
 extern "C" uint64_t sh_UPLAY_HasOverlappedOperationCompleted(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_UPLAY_GetOverlappedOperationResult(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_UPLAY_GetOverlappedOperationResult(CPUContext&, uint64_t* a) {
+    if (a[1]) s32(a[1], 0u); // UPLAY_OverlappedResult_Ok
+    return 1;
+}
 extern "C" uint64_t sh_UPLAY_PARTY_Init(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_UPLAY_WIN_RefreshActions(CPUContext&, uint64_t*) { return 0; }
 
