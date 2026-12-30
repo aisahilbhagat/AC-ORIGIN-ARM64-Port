@@ -91,19 +91,34 @@ static void zero_guest(uint64_t a, size_t n) { if (a) std::memset(guest_buf(a), 
 
 // Resolve game asset paths using asset_root (checking mods/ first) for .forge,
 // video, known asset subdirectories, and bare loose root files.
+static void ensure_parent_dirs(const std::string& full_path) {
+    size_t pos = full_path.find('/');
+    while ((pos = full_path.find('/', pos + 1)) != std::string::npos) {
+        std::string sub = full_path.substr(0, pos);
+        if (!sub.empty()) ::mkdir(sub.c_str(), 0755);
+    }
+}
+
 static std::string resolve_asset_path(const std::string& path) {
-    // Map virtual Windows game-root paths (e.g. "C:/DataPC_assets.forge") into asset_root.
+    // Map virtual Windows game-root & Documents paths into asset_root.
     std::string norm = path;
     if (norm.size() >= 3 && std::isalpha((unsigned char)norm[0]) && norm[1] == ':' && norm[2] == '/') {
         std::string tail = norm.substr(3);
         while (!tail.empty() && tail[0] == '/') tail.erase(0, 1);
+        std::string tlo = tail;
+        for (char& ch : tlo) ch = (char)std::tolower((unsigned char)ch);
+        if (tlo.rfind("users/player/documents/", 0) == 0) {
+            const char* root = asset_root();
+            if (root && *root) {
+                return std::string(root) + "documents/" + tail.substr(23);
+            }
+            return path;
+        }
         if (tail.find('/') == std::string::npos && !tail.empty()) {
             norm = tail;
-        } else if (tail.rfind("data/", 0) == 0 || tail.rfind("Data/", 0) == 0 ||
-                   tail.rfind("forge/", 0) == 0 || tail.rfind("Forge/", 0) == 0 ||
-                   tail.rfind("videos/", 0) == 0 || tail.rfind("Videos/", 0) == 0 ||
-                   tail.rfind("sound", 0) == 0 || tail.rfind("Sound", 0) == 0 ||
-                   tail.rfind("audio/", 0) == 0 || tail.rfind("Audio/", 0) == 0) {
+        } else if (tlo.rfind("data/", 0) == 0 || tlo.rfind("forge/", 0) == 0 ||
+                   tlo.rfind("videos/", 0) == 0 || tlo.rfind("sound", 0) == 0 ||
+                   tlo.rfind("audio/", 0) == 0 || tlo.rfind("dlc_", 0) == 0) {
             norm = tail;
         } else {
             return path;
@@ -126,7 +141,7 @@ static std::string resolve_asset_path(const std::string& path) {
     static const char* prefixes[] = {
         "data/", "Data/", "forge/", "Forge/", "videos/", "Videos/",
         "textures/", "Textures/", "audio/", "Audio/", "sound/", "Sound/",
-        "sounddata/", "Sounddata/"
+        "sounddata/", "Sounddata/", "dlc_"
     };
     for (const char* p : prefixes) {
         if (norm.rfind(p, 0) == 0) {
@@ -156,7 +171,7 @@ extern "C" uint64_t sh_CreateFileA(CPUContext&, uint64_t* a) { return acshim::cr
 static bool is_asset_log_path(const std::string& p) {
     std::string lo = p;
     for (char& ch : lo) ch = (char)std::tolower((unsigned char)ch);
-    static const char* kTerms[] = {".forge", ".pck", ".bin", ".lang", ".bk2", ".bik", ".mp4", "forge/", "data/", "sound", "video"};
+    static const char* kTerms[] = {".forge", ".pck", ".bin", ".lang", ".bk2", ".bik", ".mp4", ".ini", ".map", ".cfg", ".xml", ".json", ".save", "forge/", "data/", "sound", "video", "dlc_"};
     for (const char* t : kTerms) if (lo.find(t) != std::string::npos) return true;
     return false;
 }
@@ -166,6 +181,7 @@ uint64_t create_file(uint64_t* a, bool wide) {
     std::string path = resolve_asset_path(raw);
     uint32_t access = U32(a, 1), disp = U32(a, 4);
     bool want_write = (access & 0x40000000u) != 0;
+    if (want_write && !path.empty() && path[0] == '/') ensure_parent_dirs(path);
     const char* mode = "rb";
     if (want_write) {
         switch (disp) {
@@ -389,13 +405,15 @@ extern "C" uint64_t sh_SetEndOfFile(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_GetFileInformationByHandle(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_CreateDirectoryA(CPUContext&, uint64_t* a) {
-    std::string p = path_of(a[0], false);
+    std::string p = resolve_asset_path(path_of(a[0], false));
+    if (!p.empty() && p[0] == '/') ensure_parent_dirs(p + "/_");
     if (mkdir(p.c_str(), 0777) == 0) return 1;
     set_last_error(errno == EEXIST ? 183 : (uint32_t)win_error_from_errno(errno));
     return 0;
 }
 extern "C" uint64_t sh_CreateDirectoryW(CPUContext&, uint64_t* a) {
-    std::string p = path_of(a[0], true);
+    std::string p = resolve_asset_path(path_of(a[0], true));
+    if (!p.empty() && p[0] == '/') ensure_parent_dirs(p + "/_");
     if (mkdir(p.c_str(), 0777) == 0) return 1;
     set_last_error(errno == EEXIST ? 183 : (uint32_t)win_error_from_errno(errno));
     return 0;
