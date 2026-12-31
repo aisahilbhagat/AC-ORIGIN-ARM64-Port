@@ -590,6 +590,10 @@ constexpr uint64_t kObjGeometryShaderLocal       = 27;
 constexpr uint64_t kObjHullShaderLocal           = 28;
 constexpr uint64_t kObjDomainShaderLocal         = 29;
 constexpr uint64_t kObjQueryLocal                = 30;
+constexpr uint64_t kObjOutputLocal               = 31;
+constexpr uint32_t kOutputSlots                  = 19;
+static const AcGuid IID_IDXGIOutput_ =
+    {0xAE02EEDB, 0xC735, 0x4690, {0x8D,0x52,0x5A,0x8D,0xC2,0x02,0x13,0xAA}};
 
 VkState* g = nullptr;
 std::recursive_mutex g_mtx;
@@ -599,6 +603,7 @@ uint64_t g_device_obj = 0;
 uint64_t g_context_obj = 0;
 uint64_t g_factory_obj = 0;
 uint64_t g_adapter_obj = 0;
+uint64_t g_output_obj = 0;
 uint64_t g_swapchain_obj = 0;
 uint64_t g_dxgi_device_obj = 0;
 uint32_t g_max_frame_latency = 3;
@@ -609,8 +614,10 @@ std::atomic<uint64_t> g_present_count{0};
 std::atomic<uint64_t> g_last_present_qpc{0};
 
 constexpr uint32_t kDxgiErrorNotFound = 0x887A0002u;
+constexpr uint32_t kDxgiErrorMoreData = 0x887A0003u;
 extern uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots];
 extern uint64_t adapter_vtbl[kAdapterSlots];
+extern uint64_t output_vtbl[kOutputSlots];
 void build_vtables();
 
 // ---------------------------------------------------------------------
@@ -631,7 +638,7 @@ uint64_t make_obj(uint64_t vtbl, uint64_t kind, uint64_t aux = 0) {
     o->self = reinterpret_cast<uint64_t>(o);
     o->aux = aux;
     if (g && kind != kObjDevice && kind != kObjFactory && kind != kObjAdapter &&
-        kind != kObjSwapChain && kind != kObjDXGIDevice) {
+        kind != kObjOutputLocal && kind != kObjSwapChain && kind != kObjDXGIDevice) {
         g->obj_refcnt[o->self] = 1u;
     }
     return o->self;
@@ -643,6 +650,7 @@ const AcGuid* primary_iid(uint64_t kind) {
         case kObjContext:      return &IID_ID3D11DeviceContext_;
         case kObjFactory:      return &IID_IDXGIFactory1_;
         case kObjAdapter:      return &IID_IDXGIAdapter1_;
+        case kObjOutputLocal:  return &IID_IDXGIOutput_;
         case kObjSwapChain:    return &IID_IDXGISwapChain_;
         case kObjDXGIDevice:   return &IID_IDXGIDevice1_;
         case kObjBuffer:       return &IID_ID3D11Buffer_;
@@ -2741,7 +2749,7 @@ HRESULT tramp_qi(ac::CPUContext& c) { return query_interface_impl(c); }
 static bool is_singleton_obj(uint64_t h) {
     if (!h) return true;
     if (h == g_device_obj || h == g_context_obj || h == g_factory_obj ||
-        h == g_adapter_obj || h == g_swapchain_obj || h == g_dxgi_device_obj) {
+        h == g_adapter_obj || h == g_output_obj || h == g_swapchain_obj || h == g_dxgi_device_obj) {
         return true;
     }
     if (g) {
@@ -6966,11 +6974,14 @@ HRESULT tramp_getbuffer(ac::CPUContext& c) {
 }
 HRESULT tramp_getdesc(ac::CPUContext& c) {
     // sizeof(DXGI_SWAP_CHAIN_DESC) == 0x48 on Win64 (0x60 overflowed caller's 0x88 obj at rsi+0x30!).
+    static std::atomic<uint32_t> s_logs{0};
     auto* desc = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
     if (desc) {
         std::memset(desc, 0, 0x48);
         const uint32_t w = (g && g->guest_w) ? g->guest_w : 1920u;
         const uint32_t h = (g && g->guest_h) ? g->guest_h : 1080u;
+        const uint32_t rr_num = 60u;
+        const uint32_t rr_den = 1u;
         const uint32_t fmt = 87u; // DXGI_FORMAT_B8G8R8A8_UNORM (matches GetBuffer)
         const uint32_t samp = 1u;
         const uint32_t usage = 0x20u; // DXGI_USAGE_RENDER_TARGET_OUTPUT
@@ -6978,11 +6989,16 @@ HRESULT tramp_getdesc(ac::CPUContext& c) {
         const int32_t windowed = 1;
         std::memcpy(desc + 0x00, &w, 4);
         std::memcpy(desc + 0x04, &h, 4);
+        std::memcpy(desc + 0x08, &rr_num, 4);
+        std::memcpy(desc + 0x0C, &rr_den, 4);
         std::memcpy(desc + 0x10, &fmt, 4);
         std::memcpy(desc + 0x1C, &samp, 4);
         std::memcpy(desc + 0x24, &usage, 4);
         std::memcpy(desc + 0x28, &bufs, 4);
         std::memcpy(desc + 0x38, &windowed, 4);
+        if (s_logs.fetch_add(1u, std::memory_order_relaxed) < 2u) {
+            VKLOG("SwapChain::GetDesc -> %ux%u @ %u/%u Hz fmt=%u windowed=%d", w, h, rr_num, rr_den, fmt, windowed);
+        }
     }
     c.rax = S_OK;
     return S_OK;
@@ -7044,11 +7060,159 @@ HRESULT tramp_enum_adapters(ac::CPUContext& c) {
     c.rax = g_adapter_obj ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return g_adapter_obj ? S_OK : E_FAIL;
 }
-HRESULT tramp_adapter_enum_outputs(ac::CPUContext& c) {
+static uint64_t ensure_output_obj_locked() {
+    if (!g_output_obj) {
+        g_output_obj = make_obj(reinterpret_cast<uint64_t>(output_vtbl), kObjOutputLocal);
+    }
+    return g_output_obj;
+}
+HRESULT tramp_sc_get_containing_output(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    static uint32_t s_logs = 0;
+    auto* pp = reinterpret_cast<uint64_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    *pp = ensure_output_obj_locked();
+    if (s_logs < 2u) {
+        ++s_logs;
+        VKLOG("SwapChain::GetContainingOutput -> 0x%llx", (unsigned long long)*pp);
+    }
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return *pp ? S_OK : E_FAIL;
+}
+HRESULT tramp_output_get_parent(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
     auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
-    if (pp) *pp = 0;
-    c.rax = kDxgiErrorNotFound;
-    return (HRESULT)kDxgiErrorNotFound;
+    if (!pp) { c.rax = (uint32_t)E_POINTER; return E_POINTER; }
+    if (!g_adapter_obj) g_adapter_obj = make_obj(reinterpret_cast<uint64_t>(adapter_vtbl), kObjAdapter);
+    *pp = g_adapter_obj;
+    c.rax = g_adapter_obj ? (uint32_t)S_OK : (uint32_t)E_NOINTERFACE;
+    return g_adapter_obj ? S_OK : E_NOINTERFACE;
+}
+HRESULT tramp_output_get_desc(ac::CPUContext& c) {
+    static std::atomic<uint32_t> s_logs{0};
+    auto* desc = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
+    if (!desc) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    // Win64 DXGI_OUTPUT_DESC == 0x60 (96 B): DeviceName[32]@0x00, DesktopCoordinates@0x40,
+    // AttachedToDesktop@0x50, Rotation@0x54, Monitor@0x58.
+    std::memset(desc, 0, 0x60);
+    static const char16_t kDevName[] = u"\\\\.\\DISPLAY1";
+    std::memcpy(desc + 0x00, kDevName, sizeof(kDevName));
+    const int32_t right = (int32_t)((g && g->guest_w) ? g->guest_w : 1920u);
+    const int32_t bottom = (int32_t)((g && g->guest_h) ? g->guest_h : 1080u);
+    const int32_t attached = 1;
+    const uint32_t rotation = 1u; // DXGI_MODE_ROTATION_IDENTITY
+    const uint64_t hmon = 0x9101ull;
+    std::memcpy(desc + 0x48, &right, 4);
+    std::memcpy(desc + 0x4C, &bottom, 4);
+    std::memcpy(desc + 0x50, &attached, 4);
+    std::memcpy(desc + 0x54, &rotation, 4);
+    std::memcpy(desc + 0x58, &hmon, 8);
+    if (s_logs.fetch_add(1u, std::memory_order_relaxed) < 2u) {
+        VKLOG("Output::GetDesc -> \\\\.\\DISPLAY1 %dx%d attached=1 rot=IDENTITY", right, bottom);
+    }
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_output_get_display_mode_list(ac::CPUContext& c) {
+    static std::atomic<uint32_t> s_logs{0};
+    const uint32_t enum_fmt = (uint32_t)c.rdx;
+    const uint32_t flags = (uint32_t)c.r8;
+    auto* pnum = reinterpret_cast<uint32_t*>(c.r9 ? xlate(c.r9) : 0);
+    const uint64_t pdesc_va = host_arg(c, 4);
+    auto* pdesc = reinterpret_cast<uint8_t*>(pdesc_va ? xlate(pdesc_va) : 0);
+    if (!pnum) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    const bool fmt_ok = (enum_fmt == 28u || enum_fmt == 29u || enum_fmt == 87u ||
+                         enum_fmt == 91u || enum_fmt == 24u);
+    static const uint32_t kModes[][2] = { {1280u, 720u}, {1920u, 1080u} };
+    const uint32_t total = fmt_ok ? 2u : 0u;
+    if (s_logs.fetch_add(1u, std::memory_order_relaxed) < 4u) {
+        VKLOG("Output::GetDisplayModeList fmt=%u flags=0x%x pDesc=%d inNum=%u -> total=%u",
+              enum_fmt, flags, pdesc ? 1 : 0, *pnum, total);
+    }
+    if (!pdesc) {
+        *pnum = total;
+        c.rax = S_OK;
+        return S_OK;
+    }
+    const uint32_t cap = *pnum;
+    const uint32_t write_n = (cap < total) ? cap : total;
+    for (uint32_t i = 0; i < write_n; ++i) {
+        uint8_t* m = pdesc + (size_t)i * 28u;
+        std::memset(m, 0, 28u);
+        const uint32_t w = kModes[i][0], h = kModes[i][1];
+        const uint32_t rr_num = 60u, rr_den = 1u;
+        std::memcpy(m + 0x00, &w, 4);
+        std::memcpy(m + 0x04, &h, 4);
+        std::memcpy(m + 0x08, &rr_num, 4);
+        std::memcpy(m + 0x0C, &rr_den, 4);
+        std::memcpy(m + 0x10, &enum_fmt, 4);
+    }
+    *pnum = write_n;
+    const HRESULT hr = (cap < total) ? (HRESULT)kDxgiErrorMoreData : S_OK;
+    c.rax = (uint32_t)hr;
+    return hr;
+}
+HRESULT tramp_output_find_closest_mode(ac::CPUContext& c) {
+    static std::atomic<uint32_t> s_logs{0};
+    const auto* req = reinterpret_cast<const uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
+    auto* out = reinterpret_cast<uint8_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (!req || !out) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    std::memcpy(out, req, 28u);
+    uint32_t w = 0, h = 0, rr_n = 0, rr_d = 0, fmt = 0;
+    std::memcpy(&w, out + 0x00, 4);
+    std::memcpy(&h, out + 0x04, 4);
+    std::memcpy(&rr_n, out + 0x08, 4);
+    std::memcpy(&rr_d, out + 0x0C, 4);
+    std::memcpy(&fmt, out + 0x10, 4);
+    if (w == 0u) w = (g && g->guest_w) ? g->guest_w : 1920u;
+    if (h == 0u) h = (g && g->guest_h) ? g->guest_h : 1080u;
+    if (rr_n == 0u || rr_d == 0u) { rr_n = 60u; rr_d = 1u; }
+    if (fmt == 0u) fmt = 87u;
+    std::memcpy(out + 0x00, &w, 4);
+    std::memcpy(out + 0x04, &h, 4);
+    std::memcpy(out + 0x08, &rr_n, 4);
+    std::memcpy(out + 0x0C, &rr_d, 4);
+    std::memcpy(out + 0x10, &fmt, 4);
+    if (s_logs.fetch_add(1u, std::memory_order_relaxed) < 2u) {
+        VKLOG("Output::FindClosestMatchingMode -> %ux%u @ %u/%u Hz fmt=%u", w, h, rr_n, rr_d, fmt);
+    }
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_output_wait_vblank(ac::CPUContext& c) {
+    static std::atomic<uint32_t> s_logs{0};
+    if (s_logs.fetch_add(1u, std::memory_order_relaxed) < 2u) {
+        VKLOG("Output::WaitForVBlank -> S_OK");
+    }
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_output_unimpl(ac::CPUContext& c) {
+    static std::atomic<uint32_t> s_logs{0};
+    if (s_logs.fetch_add(1u, std::memory_order_relaxed) < 4u) {
+        VKLOG("Output::unimpl method called -> E_NOTIMPL");
+    }
+    c.rax = (uint32_t)E_NOTIMPL;
+    return E_NOTIMPL;
+}
+HRESULT tramp_adapter_enum_outputs(ac::CPUContext& c) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    static uint32_t s_logs = 0;
+    const uint32_t idx = (uint32_t)c.rdx;
+    auto* pp = reinterpret_cast<uint64_t*>(c.r8 ? xlate(c.r8) : 0);
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    if (idx != 0u) {
+        *pp = 0;
+        c.rax = kDxgiErrorNotFound;
+        return (HRESULT)kDxgiErrorNotFound;
+    }
+    *pp = ensure_output_obj_locked();
+    if (s_logs < 2u) {
+        ++s_logs;
+        VKLOG("Adapter::EnumOutputs(0) -> 0x%llx (\\\\.\\DISPLAY1 60/1 Hz)", (unsigned long long)*pp);
+    }
+    c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return *pp ? S_OK : E_FAIL;
 }
 HRESULT fill_adapter_desc(uint64_t dst_addr, bool desc1) {
     auto* dst = reinterpret_cast<uint8_t*>(dst_addr ? xlate(dst_addr) : 0);
@@ -7209,6 +7373,7 @@ uint64_t ctx_vtbl[kContextSlots]{};
 uint64_t sc_vtbl[kSwapChainSlots]{};
 uint64_t fac_vtbl[kFactorySlots]{};
 uint64_t adapter_vtbl[kAdapterSlots]{};
+uint64_t output_vtbl[kOutputSlots]{};
 uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots]{};
 uint64_t child_vtbl[kChildSlots]{};
 std::once_flag vtbl_once;
@@ -7398,6 +7563,7 @@ void build_vtables() {
         sc_vtbl[kScGetBuffer] = host_stub(tramp_getbuffer);
         sc_vtbl[kScGetDesc] = host_stub(tramp_getdesc);
         sc_vtbl[kScResizeBuffers] = host_stub(tramp_resize_buffers);
+        sc_vtbl[kScGetContainingOutput] = host_stub(tramp_sc_get_containing_output);
         sc_vtbl[kScGetFrameStatistics] = host_stub(tramp_get_frame_stats);
         sc_vtbl[kScGetLastPresentCount] = host_stub(tramp_get_last_present);
         sc_vtbl[kScGetFullscreenState] = host_stub(tramp_get_fullscreen_state);
@@ -7422,6 +7588,22 @@ void build_vtables() {
         adapter_vtbl[kAdpGetDesc] = host_stub(tramp_adapter_get_desc);
         adapter_vtbl[kAdpCheckInterfaceSupport] = host_stub(tramp_adapter_check_iface);
         adapter_vtbl[kAdpGetDesc1] = host_stub(tramp_adapter_get_desc1);
+
+        for (auto& s : output_vtbl) s = host_stub(tramp_ok);
+        output_vtbl[0] = host_stub(tramp_qi);
+        output_vtbl[1] = host_stub(tramp_addref);
+        output_vtbl[2] = host_stub(tramp_release);
+        output_vtbl[6] = host_stub(tramp_output_get_parent);
+        output_vtbl[7] = host_stub(tramp_output_get_desc);
+        output_vtbl[8] = host_stub(tramp_output_get_display_mode_list);
+        output_vtbl[9] = host_stub(tramp_output_find_closest_mode);
+        output_vtbl[10] = host_stub(tramp_output_wait_vblank);
+        output_vtbl[13] = host_stub(tramp_output_unimpl); // GetGammaControlCapabilities
+        output_vtbl[14] = host_stub(tramp_output_unimpl); // SetGammaControl
+        output_vtbl[15] = host_stub(tramp_output_unimpl); // GetGammaControl
+        output_vtbl[16] = host_stub(tramp_output_unimpl); // SetDisplaySurface
+        output_vtbl[17] = host_stub(tramp_output_unimpl); // GetDisplaySurfaceData
+        output_vtbl[18] = host_stub(tramp_get_frame_stats);
 
         for (auto& s : child_vtbl) s = host_stub(tramp_ok);
         child_vtbl[0] = host_stub(tramp_qi);

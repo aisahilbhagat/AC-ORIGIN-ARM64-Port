@@ -961,10 +961,141 @@ extern "C" uint64_t sh_SystemParametersInfoA(CPUContext&, uint64_t*) { return 1;
 extern "C" uint64_t sh_GetProcessWindowStation(CPUContext&, uint64_t*) { return 0x9100; }
 extern "C" uint64_t sh_GetUserObjectInformationW(CPUContext&, uint64_t*) { return 0; }
 extern "C" uint64_t sh_GetDisplayConfigBufferSizes(CPUContext&, uint64_t* a) {
-    if (a[1]) s32(a[1], 1); if (a[2]) s32(a[2], 0); return 0;
+    static uint32_t s_logs = 0;
+    if (a[1]) s32(a[1], 1u); // 1 active path
+    if (a[2]) s32(a[2], 2u); // 2 modes: [0]=TARGET, [1]=SOURCE
+    if (s_logs < 2u) {
+        ++s_logs;
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "GetDisplayConfigBufferSizes flags=0x%x -> paths=1 modes=2", (uint32_t)a[0]);
+    }
+    return 0;
 }
-extern "C" uint64_t sh_QueryDisplayConfig(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_DisplayConfigGetDeviceInfo(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_QueryDisplayConfig(CPUContext&, uint64_t* a) {
+    static uint32_t s_logs = 0;
+    const uint32_t flags = (uint32_t)a[0];
+    const uint32_t in_paths = a[1] ? l32(a[1]) : 0u;
+    const uint32_t in_modes = a[3] ? l32(a[3]) : 0u;
+    if (s_logs < 3u) {
+        ++s_logs;
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "QueryDisplayConfig flags=0x%x in_paths=%u in_modes=%u topo_ptr=0x%llx",
+                            flags, in_paths, in_modes, (unsigned long long)a[5]);
+    }
+    if (!a[1] || !a[2] || !a[3] || !a[4]) return 87; // ERROR_INVALID_PARAMETER
+    if (in_paths < 1u || in_modes < 2u) return 122;   // ERROR_INSUFFICIENT_BUFFER
+    // DISPLAYCONFIG_PATH_INFO (72 B = 0x48 on Win64; LUID alignment is 4).
+    const uint64_t p = a[2];
+    zero_guest(p, 72u);
+    s32(p + 0x00, 1u);   // sourceInfo.adapterId.LowPart (matches DXGI_ADAPTER_DESC luid_lo=1)
+    s32(p + 0x04, 0u);   // sourceInfo.adapterId.HighPart
+    s32(p + 0x08, 0u);   // sourceInfo.id
+    s32(p + 0x0C, 1u);   // sourceInfo.modeInfoIdx -> mode[1] (SOURCE)
+    s32(p + 0x10, 1u);   // sourceInfo.statusFlags = DISPLAYCONFIG_SOURCE_IN_USE
+    s32(p + 0x14, 1u);   // targetInfo.adapterId.LowPart
+    s32(p + 0x18, 0u);   // targetInfo.adapterId.HighPart
+    s32(p + 0x1C, 0u);   // targetInfo.id
+    s32(p + 0x20, 0u);   // targetInfo.modeInfoIdx -> mode[0] (TARGET)
+    s32(p + 0x24, 11u);  // targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+    s32(p + 0x28, 1u);   // targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY
+    s32(p + 0x2C, 1u);   // targetInfo.scaling = DISPLAYCONFIG_SCALING_IDENTITY
+    s32(p + 0x30, 60u);  // targetInfo.refreshRate.Numerator
+    s32(p + 0x34, 1u);   // targetInfo.refreshRate.Denominator
+    s32(p + 0x38, 1u);   // targetInfo.scanLineOrdering = PROGRESSIVE
+    s32(p + 0x3C, 1u);   // targetInfo.targetAvailable = TRUE
+    s32(p + 0x40, 1u);   // targetInfo.statusFlags = DISPLAYCONFIG_TARGET_IN_USE
+    s32(p + 0x44, 1u);   // flags = DISPLAYCONFIG_PATH_ACTIVE
+    // DISPLAYCONFIG_MODE_INFO (64 B = 0x40 each): [0]=TARGET, [1]=SOURCE.
+    const uint64_t m0 = a[4];
+    zero_guest(m0, 128u);
+    // mode[0]: TARGET (DISPLAYCONFIG_VIDEO_SIGNAL_INFO at +0x10)
+    s32(m0 + 0x00, 2u);            // infoType = DISPLAYCONFIG_MODE_INFO_TYPE_TARGET
+    s32(m0 + 0x04, 0u);            // id
+    s32(m0 + 0x08, 1u);            // adapterId.LowPart
+    s64(m0 + 0x10, 124416000ull);  // pixelRate (1920*1080*60)
+    s32(m0 + 0x18, 67500u);        // hSyncFreq.Numerator
+    s32(m0 + 0x1C, 1u);            // hSyncFreq.Denominator
+    s32(m0 + 0x20, 60u);           // vSyncFreq.Numerator
+    s32(m0 + 0x24, 1u);            // vSyncFreq.Denominator
+    s32(m0 + 0x28, 1920u);         // activeSize.cx
+    s32(m0 + 0x2C, 1080u);         // activeSize.cy
+    s32(m0 + 0x30, 2200u);         // totalSize.cx
+    s32(m0 + 0x34, 1125u);         // totalSize.cy
+    s32(m0 + 0x38, 255u);          // videoStandard = D3DKMDT_VSS_OTHER
+    s32(m0 + 0x3C, 1u);            // scanLineOrdering = PROGRESSIVE
+    // mode[1]: SOURCE (DISPLAYCONFIG_SOURCE_MODE at +0x10)
+    const uint64_t m1 = a[4] + 64u;
+    s32(m1 + 0x00, 1u);            // infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE
+    s32(m1 + 0x04, 0u);            // id
+    s32(m1 + 0x08, 1u);            // adapterId.LowPart
+    s32(m1 + 0x10, 1920u);         // width
+    s32(m1 + 0x14, 1080u);         // height
+    s32(m1 + 0x18, 4u);            // pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP
+    s32(m1 + 0x1C, 0u);            // position.x
+    s32(m1 + 0x20, 0u);            // position.y
+    s32(a[1], 1u);
+    s32(a[3], 2u);
+    if (a[5]) s32(a[5], 1u);       // DISPLAYCONFIG_TOPOLOGY_INTERNAL
+    return 0;
+}
+extern "C" uint64_t sh_DisplayConfigGetDeviceInfo(CPUContext&, uint64_t* a) {
+    if (!a[0]) return 87; // ERROR_INVALID_PARAMETER
+    const uint64_t pkt = a[0];
+    const uint32_t type = l32(pkt + 0x00);
+    const uint32_t size = l32(pkt + 0x04);
+    static uint32_t s_seen_mask = 0;
+    if (type < 32u) {
+        if (!(s_seen_mask & (1u << type))) {
+            s_seen_mask |= (1u << type);
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "DisplayConfigGetDeviceInfo type=%u size=%u", type, size);
+        }
+    } else {
+        static uint32_t s_hi_logs = 0;
+        if (s_hi_logs < 4u) {
+            ++s_hi_logs;
+            __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                                "DisplayConfigGetDeviceInfo type=%u size=%u", type, size);
+        }
+    }
+    if (type == 1u && size >= 84u) { // DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME
+        zero_guest(pkt + 0x14, 64u);
+        write_wide(pkt + 0x14, u"\\\\.\\DISPLAY1", 32u);
+        return 0;
+    }
+    if (type == 2u && size >= 420u) { // DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME
+        zero_guest(pkt + 0x14, size - 0x14);
+        s32(pkt + 0x14, 1u);  // flags.friendlyNameFromEdid = 1
+        s32(pkt + 0x18, 11u); // outputTechnology = INTERNAL
+        s16(pkt + 0x1C, 0x004Cu);
+        s16(pkt + 0x1E, 0x0730u);
+        s32(pkt + 0x20, 0u);  // connectorInstance
+        write_wide(pkt + 0x24, u"Legion Y700 Display", 64u);
+        write_wide(pkt + 0xA4, u"\\\\?\\DISPLAY#AC00730#1", 128u);
+        return 0;
+    }
+    if (type == 3u && size >= 28u) { // DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE
+        zero_guest(pkt + 0x14, size - 0x14);
+        s32(pkt + 0x14, 1920u); // width
+        s32(pkt + 0x18, 1080u); // height
+        if (size >= 80u) {
+            // targetMode.targetVideoSignalInfo starts at +0x20 (8-byte aligned).
+            s64(pkt + 0x20, 124416000ull);
+            s32(pkt + 0x28, 67500u); s32(pkt + 0x2C, 1u);
+            s32(pkt + 0x30, 60u);    s32(pkt + 0x34, 1u);
+            s32(pkt + 0x38, 1920u);  s32(pkt + 0x3C, 1080u);
+            s32(pkt + 0x40, 2200u);  s32(pkt + 0x44, 1125u);
+            s32(pkt + 0x48, 255u);   s32(pkt + 0x4C, 1u);
+        }
+        return 0;
+    }
+    if (type == 4u && size >= 276u) { // DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME
+        zero_guest(pkt + 0x14, 256u);
+        write_wide(pkt + 0x14, u"\\\\?\\PCI#VEN_5143&DEV_0730", 128u);
+        return 0;
+    }
+    return 50; // ERROR_NOT_SUPPORTED (avoids returning uninitialized buffers)
+}
 extern "C" uint64_t sh_MonitorFromPoint(CPUContext&, uint64_t*) { return 0x9101; }
 extern "C" uint64_t sh_MonitorFromWindow(CPUContext&, uint64_t*) { return 0x9101; }
 extern "C" uint64_t sh_GetMonitorInfoA(CPUContext&, uint64_t* a) {
@@ -973,8 +1104,58 @@ extern "C" uint64_t sh_GetMonitorInfoA(CPUContext&, uint64_t* a) {
 }
 extern "C" uint64_t sh_GetMonitorInfoW(CPUContext& c, uint64_t* a) { return sh_GetMonitorInfoA(c, a); }
 extern "C" uint64_t sh_EnumDisplayMonitors(CPUContext&, uint64_t*) { return 1; }
-extern "C" uint64_t sh_EnumDisplayDevicesA(CPUContext&, uint64_t*) { return 0; }
-extern "C" uint64_t sh_EnumDisplaySettingsW(CPUContext&, uint64_t*) { return 0; }
+extern "C" uint64_t sh_EnumDisplayDevicesA(CPUContext&, uint64_t* a) {
+    static uint32_t s_logs = 0;
+    const uint32_t dev_num = (uint32_t)a[1];
+    const uint64_t dd = a[2];
+    if (s_logs < 4u) {
+        ++s_logs;
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "EnumDisplayDevicesA dev='%s' idx=%u flags=0x%x",
+                            a[0] ? guest_cstr(a[0]) : "(null)", dev_num, (uint32_t)a[3]);
+    }
+    if (!dd || dev_num != 0u) return 0;
+    const uint32_t cb = l32(dd);
+    if (cb < 0xA8u) return 0;
+    const uint32_t clear_n = (cb < 424u) ? cb : 424u;
+    zero_guest(dd + 4, clear_n - 4);
+    if (!a[0]) {
+        write_ansi(dd + 0x04, "\\\\.\\DISPLAY1", 32u);
+        write_ansi(dd + 0x24, "Qualcomm Adreno (TM) 730", 128u);
+        s32(dd + 0xA4, 5u); // DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE
+    } else {
+        write_ansi(dd + 0x04, "\\\\.\\DISPLAY1\\Monitor0", 32u);
+        write_ansi(dd + 0x24, "Legion Y700 Display", 128u);
+        s32(dd + 0xA4, 1u); // DISPLAY_DEVICE_ACTIVE
+    }
+    return 1;
+}
+extern "C" uint64_t sh_EnumDisplaySettingsW(CPUContext&, uint64_t* a) {
+    static uint32_t s_logs = 0;
+    const uint32_t mode = (uint32_t)a[1];
+    const uint64_t dm = a[2];
+    if (s_logs < 4u) {
+        ++s_logs;
+        __android_log_print(ANDROID_LOG_INFO, "ACOrigins",
+                            "EnumDisplaySettingsW mode=0x%x dm=0x%llx", mode, (unsigned long long)dm);
+    }
+    if (!dm) return 0;
+    uint32_t w = 0, h = 0;
+    if (mode == 0xFFFFFFFFu || mode == 0xFFFFFFFEu || mode == 0u) { w = 1920u; h = 1080u; }
+    else if (mode == 1u) { w = 1280u; h = 720u; }
+    else return 0;
+    // DEVMODEW (220 B = 0xDC).
+    zero_guest(dm, 220u);
+    write_wide(dm + 0x00, u"\\\\.\\DISPLAY1", 32u);
+    s16(dm + 0x40, 0x0401u);     // dmSpecVersion
+    s16(dm + 0x44, 220u);        // dmSize
+    s32(dm + 0x48, 0x005C0000u); // DM_BITSPERPEL|DM_PELSWIDTH|DM_PELSHEIGHT|DM_DISPLAYFREQUENCY
+    s32(dm + 0xA8, 32u);         // dmBitsPerPel
+    s32(dm + 0xAC, w);           // dmPelsWidth
+    s32(dm + 0xB0, h);           // dmPelsHeight
+    s32(dm + 0xB8, 60u);         // dmDisplayFrequency
+    return 1;
+}
 
 // ------------------------------------------------------------- gdi
 extern "C" uint64_t sh_CreateCompatibleDC(CPUContext&, uint64_t*) { return 0x9201; }
