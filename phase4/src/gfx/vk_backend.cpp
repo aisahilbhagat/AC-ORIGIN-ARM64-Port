@@ -33,6 +33,10 @@
 #define VKERR(...) __android_log_print(ANDROID_LOG_ERROR, "ACOrigins-VK", __VA_ARGS__)
 
 namespace acshim {
+
+// Shared 10 MHz monotonic QPC clock (matches host_core.cpp sh_QueryPerformanceCounter).
+uint64_t now_qpc();
+
 namespace {
 
 // ---------------------------------------------------------------------
@@ -335,6 +339,14 @@ struct RasterStateMeta {
 struct DepthStencilMeta {
     uint8_t desc_bytes[56]{};
 };
+struct QueryMeta {
+    uint32_t query_type = 0;
+    uint32_t misc_flags = 0;
+    bool is_predicate = false;
+    bool is_counter = false;
+    uint32_t begin_count = 0;
+    uint64_t end_qpc = 0;
+};
 struct PipeLayoutKey {
     VkDescriptorSetLayout dsl0 = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl1 = VK_NULL_HANDLE;
@@ -543,6 +555,8 @@ struct VkState {
     std::unordered_map<uint64_t, BlendStateMeta> blend_states;
     std::unordered_map<uint64_t, RasterStateMeta> rs_states;
     std::unordered_map<uint64_t, DepthStencilMeta> ds_states;
+    std::unordered_map<uint64_t, QueryMeta> queries;
+    std::unordered_set<uint64_t> logged_query_types;
     std::unordered_map<uint64_t, VkDescriptorSetLayout> dsl_cache;
     std::unordered_map<PipeLayoutKey, VkPipelineLayout, PipeLayoutKeyHash> pl_cache;
     std::unordered_map<uint64_t, VkPipeline> gfx_pipe_cache;
@@ -575,6 +589,7 @@ constexpr uint64_t kObjUAVLocal                  = 26;
 constexpr uint64_t kObjGeometryShaderLocal       = 27;
 constexpr uint64_t kObjHullShaderLocal           = 28;
 constexpr uint64_t kObjDomainShaderLocal         = 29;
+constexpr uint64_t kObjQueryLocal                = 30;
 
 VkState* g = nullptr;
 std::recursive_mutex g_mtx;
@@ -590,6 +605,8 @@ uint32_t g_max_frame_latency = 3;
 int32_t  g_gpu_thread_priority = 0;
 uint64_t g_shader_fallback_total = 0;
 uint64_t g_shader_fallback_last_present_logged = 0;
+std::atomic<uint64_t> g_present_count{0};
+std::atomic<uint64_t> g_last_present_qpc{0};
 
 constexpr uint32_t kDxgiErrorNotFound = 0x887A0002u;
 extern uint64_t dxgi_dev_vtbl[kDxgiDeviceSlots];
@@ -2856,6 +2873,8 @@ static void drain_retired_locked() {
             g->rs_states.erase(h);
         } else if (kind == kObjDepthStencil) {
             g->ds_states.erase(h);
+        } else if (kind == kObjQueryLocal) {
+            g->queries.erase(h);
         } else if (kind == kObjCommandList) {
             auto cit = g->cmd_lists.find(h);
             if (cit != g->cmd_lists.end()) {
@@ -3525,6 +3544,115 @@ HRESULT tramp_create_state(ac::CPUContext& c) {
     *pp = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjSampler);
     c.rax = *pp ? (uint32_t)S_OK : (uint32_t)E_FAIL;
     return *pp ? S_OK : E_FAIL;
+}
+static HRESULT create_query_impl(ac::CPUContext& c, bool is_predicate, bool is_counter) {
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    if (!c.rdx) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    const auto* desc = reinterpret_cast<const uint32_t*>(xlate(c.rdx));
+    const uint32_t qtype = desc[0];
+    const uint32_t misc = desc[1];
+    if (g) {
+        const uint64_t key = (uint64_t(is_predicate ? 1u : (is_counter ? 2u : 0u)) << 32) | qtype;
+        if (g->logged_query_types.insert(key).second) {
+            VKLOG("CreateQuery%s type=%u misc=0x%x",
+                  is_predicate ? "(Predicate)" : (is_counter ? "(Counter)" : ""),
+                  qtype, misc);
+        }
+    }
+    if (!c.r8) { c.rax = (uint32_t)S_FALSE; return S_FALSE; }
+    auto* pp = reinterpret_cast<uint64_t*>(xlate(c.r8));
+    if (!pp) { c.rax = (uint32_t)E_INVALIDARG; return E_INVALIDARG; }
+    const uint64_t h = make_obj(reinterpret_cast<uint64_t>(vk_child_vtbl()), kObjQueryLocal, qtype);
+    if (h && g) {
+        QueryMeta qm{};
+        qm.query_type = qtype;
+        qm.misc_flags = misc;
+        qm.is_predicate = is_predicate;
+        qm.is_counter = is_counter;
+        g->queries[h] = qm;
+    }
+    *pp = h;
+    c.rax = h ? (uint32_t)S_OK : (uint32_t)E_FAIL;
+    return h ? S_OK : E_FAIL;
+}
+HRESULT tramp_create_query(ac::CPUContext& c) { return create_query_impl(c, false, false); }
+HRESULT tramp_create_predicate(ac::CPUContext& c) { return create_query_impl(c, true, false); }
+HRESULT tramp_create_counter(ac::CPUContext& c) { return create_query_impl(c, false, true); }
+HRESULT tramp_begin_query(ac::CPUContext& c) {
+    if (!c.rdx) { c.rax = S_OK; return S_OK; }
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    if (g) {
+        auto it = g->queries.find(c.rdx);
+        if (it != g->queries.end()) it->second.begin_count++;
+    }
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_end_query(ac::CPUContext& c) {
+    if (!c.rdx) { c.rax = S_OK; return S_OK; }
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    if (g) {
+        auto it = g->queries.find(c.rdx);
+        if (it != g->queries.end()) it->second.end_qpc = now_qpc();
+    }
+    c.rax = S_OK;
+    return S_OK;
+}
+HRESULT tramp_get_data(ac::CPUContext& c) {
+    const uint64_t qh = c.rdx;
+    uint8_t* dst = reinterpret_cast<uint8_t*>(c.r8 ? xlate(c.r8) : 0);
+    const uint32_t data_size = (uint32_t)c.r9;
+    std::lock_guard<std::recursive_mutex> lk(g_mtx);
+    bool found = false;
+    QueryMeta qm{};
+    if (g && qh) {
+        auto it = g->queries.find(qh);
+        if (it != g->queries.end()) {
+            qm = it->second;
+            found = true;
+        }
+    }
+    if (dst && data_size > 0u) {
+        std::memset(dst, 0, data_size);
+        if (found && !qm.is_predicate && !qm.is_counter) {
+            if (qm.query_type == 0u) { // D3D11_QUERY_EVENT
+                if (data_size >= 4u) {
+                    const uint32_t one = 1u;
+                    std::memcpy(dst, &one, 4);
+                }
+            } else if (qm.query_type == 2u) { // D3D11_QUERY_TIMESTAMP
+                if (data_size >= 8u) {
+                    const uint64_t ts = qm.end_qpc ? qm.end_qpc : now_qpc();
+                    std::memcpy(dst, &ts, 8);
+                }
+            } else if (qm.query_type == 3u) { // D3D11_QUERY_TIMESTAMP_DISJOINT
+                if (data_size >= 8u) {
+                    const uint64_t freq = 10000000ull; // matches now_qpc() / QueryPerformanceFrequency
+                    std::memcpy(dst, &freq, 8);
+                }
+                // Disjoint BOOL at +8 stays 0 (FALSE) from memset above.
+            } else if (g) {
+                const uint64_t key = (0x80ull << 32) | qm.query_type;
+                if (g->logged_query_types.insert(key).second) {
+                    VKLOG("GetData unhandled query type=%u size=%u (zero-filled)", qm.query_type, data_size);
+                }
+            }
+        } else if (found && g) {
+            const uint64_t key = ((qm.is_predicate ? 0x81ull : 0x82ull) << 32) | qm.query_type;
+            if (g->logged_query_types.insert(key).second) {
+                VKLOG("GetData %s type=%u size=%u (zero-filled)",
+                      qm.is_predicate ? "predicate" : "counter", qm.query_type, data_size);
+            }
+        } else if (g) {
+            const uint64_t key = (0x83ull << 32) | (qh & 0xFFFFFFFFull);
+            if (g->logged_query_types.size() < 256u && g->logged_query_types.insert(key).second) {
+                VKLOG("GetData unknown handle=0x%llx size=%u (zero-filled)",
+                      (unsigned long long)qh, data_size);
+            }
+        }
+    }
+    c.rax = S_OK;
+    return S_OK;
 }
 HRESULT tramp_create_sampler(ac::CPUContext& c) {
     std::lock_guard<std::recursive_mutex> lk(g_mtx);
@@ -6797,6 +6925,8 @@ HRESULT tramp_present(ac::CPUContext& c) {
     }
     ++frame;
     vk_backend_present();
+    g_present_count.fetch_add(1u, std::memory_order_relaxed);
+    g_last_present_qpc.store(now_qpc(), std::memory_order_relaxed);
     return S_OK;
 }
 HRESULT tramp_getbuffer(ac::CPUContext& c) {
@@ -6859,14 +6989,28 @@ HRESULT tramp_getdesc(ac::CPUContext& c) {
 }
 HRESULT tramp_resize_buffers(ac::CPUContext& c) { c.rax = S_OK; return S_OK; }
 HRESULT tramp_get_last_present(ac::CPUContext& c) {
+    const uint32_t pc = (uint32_t)g_present_count.load(std::memory_order_relaxed);
     auto* count = reinterpret_cast<uint32_t*>(c.rdx ? xlate(c.rdx) : 0);
-    if (count) *count = 0;
+    if (count) *count = pc;
     c.rax = S_OK;
     return S_OK;
 }
 HRESULT tramp_get_frame_stats(ac::CPUContext& c) {
+    const uint32_t pc = (uint32_t)g_present_count.load(std::memory_order_relaxed);
+    uint64_t qpc = g_last_present_qpc.load(std::memory_order_relaxed);
+    if (qpc == 0ull) qpc = now_qpc();
     auto* stats = reinterpret_cast<uint8_t*>(c.rdx ? xlate(c.rdx) : 0);
-    if (stats) std::memset(stats, 0, 0x18);
+    if (stats) {
+        // x64 DXGI_FRAME_STATISTICS is 32 bytes (0x20):
+        //   +0x00 PresentCount, +0x04 PresentRefreshCount, +0x08 SyncRefreshCount,
+        //   +0x0C pad, +0x10 SyncQPCTime (10 MHz), +0x18 SyncGPUTime (10 MHz).
+        std::memset(stats, 0, 0x20);
+        std::memcpy(stats + 0x00, &pc, 4);
+        std::memcpy(stats + 0x04, &pc, 4);
+        std::memcpy(stats + 0x08, &pc, 4);
+        std::memcpy(stats + 0x10, &qpc, 8);
+        std::memcpy(stats + 0x18, &qpc, 8);
+    }
     c.rax = S_OK;
     return S_OK;
 }
@@ -7172,9 +7316,9 @@ void build_vtables() {
         dev_vtbl[kDevCreateDepthStencilState] = host_stub(tramp_create_depthstencil);
         dev_vtbl[kDevCreateRasterizerState] = host_stub(tramp_create_rasterizer);
         dev_vtbl[kDevCreateSamplerState] = host_stub(tramp_create_sampler);
-        dev_vtbl[kDevCreateQuery] = host_stub(tramp_create_state);
-        dev_vtbl[kDevCreatePredicate] = host_stub(tramp_create_state);
-        dev_vtbl[kDevCreateCounter] = host_stub(tramp_create_state);
+        dev_vtbl[kDevCreateQuery] = host_stub(tramp_create_query);
+        dev_vtbl[kDevCreatePredicate] = host_stub(tramp_create_predicate);
+        dev_vtbl[kDevCreateCounter] = host_stub(tramp_create_counter);
         dev_vtbl[kDevCreateDeferredContext] = host_stub(tramp_create_deferred_context);
         dev_vtbl[kDevCheckFormatSupport] = host_stub(tramp_check_format_support);
         dev_vtbl[kDevCheckMultisampleLevels] = host_stub(tramp_check_msaa);
@@ -7222,6 +7366,9 @@ void build_vtables() {
         ctx_vtbl[kCtxDispatch] = host_stub(tramp_dispatch);
         ctx_vtbl[kCtxClearRenderTargetView] = host_stub(tramp_clear_rtv);
         ctx_vtbl[kCtxClearDepthStencilView] = host_stub(tramp_clear_dsv);
+        ctx_vtbl[kCtxBegin] = host_stub(tramp_begin_query);
+        ctx_vtbl[kCtxEnd] = host_stub(tramp_end_query);
+        ctx_vtbl[kCtxGetData] = host_stub(tramp_get_data);
         ctx_vtbl[kCtxOMSetRenderTargets] = host_stub(tramp_om_set_rt);
         ctx_vtbl[kCtxOMSetRenderTargetsAndUAVs] = host_stub(tramp_om_set_rt_and_uavs);
         ctx_vtbl[kCtxOMSetBlendState] = host_stub(tramp_om_set_blend);

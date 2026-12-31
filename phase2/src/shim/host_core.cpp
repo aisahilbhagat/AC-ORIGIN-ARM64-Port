@@ -227,6 +227,10 @@ uint32_t now_ms() {
     auto d = std::chrono::steady_clock::now() - t_start;
     return (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
 }
+uint64_t now_qpc() {
+    auto d = std::chrono::steady_clock::now() - t_start;
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(d).count() / 100ull;
+}
 static void write_systemtime_from_unix(uint64_t dst, int64_t secs, bool local) {
     if (local) { std::tm tm{}; time_t t = (time_t)secs; localtime_r(&t, &tm); secs = (int64_t)t; }
     // Convert to FILETIME then break down using gmtime/localtime consistently.
